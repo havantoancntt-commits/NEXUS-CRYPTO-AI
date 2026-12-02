@@ -44,12 +44,11 @@ import {
 } from '../engine/types';
 import {
   formatCompactUsd,
-  formatDateOnlyVi,
   formatDurationVi,
   formatPrice,
-  formatShortDateTimeVi,
   toDateInputValue,
 } from '../utils/format';
+import { useLocale } from '../i18n/LocaleContext';
 import { BrowserPushPermission } from '../utils/notifications';
 import { PaperOrderDraft, PaperTradingView } from './PaperTradingView';
 import { PortfolioAllocationChart } from './PortfolioAllocationChart';
@@ -172,6 +171,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
   onAddPosition,
   onDeletePosition,
 }) => {
+  const { locale, t, td, fmtDateOnly, fmtShortDateTime } = useLocale();
   const [subTab, setSubTab] = useState<'3d' | 'portfolio' | 'correlation' | 'paper' | 'data' | 'alerts'>(
     paperDraft ? 'paper' : priceAlertDraft ? 'alerts' : requestedSubTab || '3d'
   );
@@ -283,9 +283,14 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
     <div className="space-y-5 min-w-0 max-w-full">
       <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
         <div className="min-w-0">
-          <h2 className="text-lg font-bold text-stone-100">Workspace — Chỉ huy 3D, Rủi ro Danh mục &amp; Hệ thống</h2>
+          <h2 className="text-lg font-bold text-stone-100">
+            {t('Workspace — Chỉ huy 3D, Rủi ro Danh mục & Hệ thống', 'Workspace — 3D Command, Portfolio Risk & Telemetry')}
+          </h2>
           <p className="text-xs text-stone-400">
-            Trung tâm tương tác 3D/2D, Quản trị Danh mục, Dữ liệu On-chain/Tin tức và Cảnh báo Bảo mật
+            {t(
+              'Trung tâm tương tác 3D/2D, Quản trị Danh mục, Dữ liệu On-chain/Tin tức và Cảnh báo Bảo mật',
+              'Interactive 3D/2D Nexus Core, Portfolio Governance, On-chain/News Feeds & Security Alerts'
+            )}
           </p>
         </div>
 
@@ -302,47 +307,47 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
             }`}
           >
             {focusMode ? <Eye className="w-3.5 h-3.5" /> : <Focus className="w-3.5 h-3.5 text-amber-400" />}
-            <span>{focusMode ? 'Đang bật: Chế độ tập trung' : 'Chế độ tập trung'}</span>
+            <span>{focusMode ? t('Đang bật: Chế độ tập trung', 'Focus Mode: ON') : t('Chế độ tập trung', 'Focus Mode')}</span>
           </button>
 
           <div className="flex flex-wrap items-center gap-1 w-full sm:w-auto max-w-full min-w-0 rounded-lg border border-stone-800 bg-[#12100E] p-1">
             {[
-              { id: '3d' as const, label: focusMode ? 'Phân tích AI (Tập trung)' : 'Lõi 3D / 2D', icon: Cpu },
+              { id: '3d' as const, label: focusMode ? t('Phân tích AI (Tập trung)', 'AI Deep Focus') : t('Lõi 3D / 2D', '3D / 2D Core'), icon: Cpu },
               {
                 id: 'paper' as const,
-                label: `Mô phỏng (${paperSummary.openCount + paperSummary.pendingCount})`,
+                label: `${t('Mô phỏng', 'Paper Trade')} (${paperSummary.openCount + paperSummary.pendingCount})`,
                 icon: CandlestickChart,
               },
-              { id: 'portfolio' as const, label: 'Danh mục & Rủi ro', icon: Calculator },
-              { id: 'correlation' as const, label: 'Ma trận Tương quan', icon: Network },
-              { id: 'data' as const, label: 'On-chain & Tin tức', icon: Database },
+              { id: 'portfolio' as const, label: t('Danh mục & Rủi ro', 'Portfolio & Risk'), icon: Calculator },
+              { id: 'correlation' as const, label: t('Ma trận Tương quan', 'Correlation Matrix'), icon: Network },
+              { id: 'data' as const, label: t('On-chain & Tin tức', 'On-chain & News'), icon: Database },
               {
                 id: 'alerts' as const,
-                label: `Cảnh báo (${alerts.filter((a) => !a.acknowledged).length})`,
+                label: `${t('Cảnh báo', 'Alerts')} (${alerts.filter((a) => !a.acknowledged).length})`,
                 icon: Bell,
               },
-            ].map((t) => (
+            ].map((tabOpt) => (
               <button
-                key={t.id}
+                key={tabOpt.id}
                 type="button"
-                data-testid={`workspace-subtab-${t.id}`}
+                data-testid={`workspace-subtab-${tabOpt.id}`}
                 onClick={() => {
-                  setSubTab(t.id);
-                  onSubTabChange?.(t.id);
+                  setSubTab(tabOpt.id);
+                  onSubTabChange?.(tabOpt.id);
                 }}
                 className={`relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap min-h-[36px] transition-colors ${
-                  subTab === t.id ? 'text-amber-200 font-semibold' : 'text-stone-400 hover:text-stone-200'
+                  subTab === tabOpt.id ? 'text-amber-200 font-semibold' : 'text-stone-400 hover:text-stone-200'
                 }`}
               >
-                {subTab === t.id && (
+                {subTab === tabOpt.id && (
                   <motion.span
                     layoutId="workspace-subtab-pill"
                     transition={{ type: 'spring', stiffness: 460, damping: 34 }}
                     className="absolute inset-0 rounded-md bg-amber-500/20 border border-amber-400/45"
                   />
                 )}
-                <t.icon className="relative z-10 w-3.5 h-3.5" />
-                <span className="relative z-10">{t.label}</span>
+                <tabOpt.icon className="relative z-10 w-3.5 h-3.5" />
+                <span className="relative z-10">{tabOpt.label}</span>
               </button>
             ))}
           </div>
@@ -357,7 +362,11 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
           <div className="flex items-center gap-2 text-amber-100">
             <EyeOff className="w-4 h-4 text-amber-400 shrink-0" />
             <span>
-              <strong>Chế độ tập trung AI đang bật:</strong> Đã ẩn các biểu đồ trực quan phụ trợ (Lõi 3D/2D, Biểu đồ Phân bổ &amp; Radar Rủi ro) để mở rộng không gian đọc phân tích chuyên sâu.
+              <strong>{t('Chế độ tập trung AI đang bật:', 'AI Focus Mode active:')}</strong>{' '}
+              {t(
+                'Đã ẩn các biểu đồ trực quan phụ trợ (Lõi 3D/2D, Biểu đồ Phân bổ & Radar Rủi ro) để mở rộng không gian đọc phân tích chuyên sâu.',
+                'Auxiliary visual canvases (3D/2D Core, Allocation & Risk Radar) are hidden to maximize deep analysis reading space.'
+              )}
             </span>
           </div>
           <button
@@ -365,7 +374,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
             onClick={() => toggleFocusMode(false)}
             className="rounded-md border border-amber-400/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-400/20 whitespace-nowrap"
           >
-            Hiện lại toàn bộ biểu đồ
+            {t('Hiện lại toàn bộ biểu đồ', 'Show All Visuals')}
           </button>
         </div>
       )}
@@ -383,13 +392,16 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                 <BrainCircuit className="w-5 h-5 text-amber-400 shrink-0" />
                 <div>
                   <h3 className="text-base font-bold text-stone-100">
-                    Không gian Phân tích Chuyên sâu 15 AI Agents
+                    {t('Không gian Phân tích Chuyên sâu 15 AI Agents', '15 AI Agents Deep Analysis Workspace')}
                     {latestDebate ? ` · ${latestDebate.symbol} (${latestDebate.timeframe})` : ''}
                   </h3>
                   <p className="text-xs text-stone-400">
                     {latestDebate
-                      ? `Phiên cập nhật ${formatShortDateTimeVi(latestDebate.completedAt)} · ${latestDebate.aiStatusMessage}`
-                      : 'Chế độ tập trung ưu tiên hiển thị lập luận, bằng chứng định lượng và phản biện của hội đồng AI.'}
+                      ? `${t('Phiên cập nhật', 'Session updated')} ${fmtShortDateTime(latestDebate.completedAt)} · ${latestDebate.aiStatusMessage}`
+                      : t(
+                          'Chế độ tập trung ưu tiên hiển thị lập luận, bằng chứng định lượng và phản biện của hội đồng AI.',
+                          'Focus mode prioritizes quantitative theses, verifiable evidence, and adversarial council critiques.'
+                        )}
                   </p>
                 </div>
               </div>
@@ -408,10 +420,10 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                     {latestDebate.finalSignal.direction} ({latestDebate.finalSignal.qualityTier})
                   </span>
                   <span className="rounded-md border border-stone-700 bg-[#0A0908] px-2.5 py-1 text-amber-300">
-                    Tin cậy: {latestDebate.finalSignal.confidenceScore}/100
+                    {t('Tin cậy:', 'Conf:')} {latestDebate.finalSignal.confidenceScore}/100
                   </span>
                   <span className="rounded-md border border-stone-700 bg-[#0A0908] px-2.5 py-1 text-stone-200">
-                    {latestDebate.finalSignal.riskGateVerdict}
+                    {td(latestDebate.finalSignal.riskGateVerdict)}
                   </span>
                 </div>
               )}
@@ -420,25 +432,25 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
             {/* Stance Summary Strip */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs font-mono tabular-nums">
               <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-                <div className="text-stone-400 text-[11px]">Báo cáo AI</div>
+                <div className="text-stone-400 text-[11px]">{t('Báo cáo AI', 'AI Reports')}</div>
                 <div className="mt-0.5 text-base font-bold text-stone-100">{focusSummary.totalReports}/15</div>
               </div>
               <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-                <div className="text-stone-400 text-[11px]">Ủng hộ LONG</div>
+                <div className="text-stone-400 text-[11px]">{t('Ủng hộ LONG', 'Pro-LONG')}</div>
                 <div className="mt-0.5 text-base font-bold text-emerald-400">{focusSummary.longCount}</div>
               </div>
               <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-                <div className="text-stone-400 text-[11px]">Ủng hộ SHORT</div>
+                <div className="text-stone-400 text-[11px]">{t('Ủng hộ SHORT', 'Pro-SHORT')}</div>
                 <div className="mt-0.5 text-base font-bold text-rose-400">{focusSummary.shortCount}</div>
               </div>
               <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-                <div className="text-stone-400 text-[11px]">Quan sát / VETO</div>
+                <div className="text-stone-400 text-[11px]">{t('Quan sát / VETO', 'Watch / VETO')}</div>
                 <div className="mt-0.5 text-base font-bold text-amber-300">
                   {focusSummary.waitCount} / {focusSummary.vetoCount}
                 </div>
               </div>
               <div className="col-span-2 sm:col-span-1 rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-                <div className="text-stone-400 text-[11px]">Độ tin cậy TB</div>
+                <div className="text-stone-400 text-[11px]">{t('Độ tin cậy TB', 'Avg Confidence')}</div>
                 <div className="mt-0.5 text-base font-bold text-amber-300">{focusSummary.avgConfidence}%</div>
               </div>
             </div>
@@ -446,11 +458,13 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
             {latestDebate && (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
                 <div className="rounded-xl border border-stone-800 bg-[#0A0908] p-3.5 space-y-2">
-                  <div className="font-semibold text-amber-300">Luận điểm Tổng hợp Hội đồng AI</div>
+                  <div className="font-semibold text-amber-300">
+                    {t('Luận điểm Tổng hợp Hội đồng AI', 'Council Consensus Synthesis')}
+                  </div>
                   <p className="text-stone-200 leading-relaxed">{latestDebate.finalSignal.mainThesis}</p>
                   {latestDebate.finalSignal.confirmationConditions.length > 0 && (
                     <div className="pt-1 text-[11px] text-emerald-300/90 space-y-1">
-                      <div className="font-semibold">Điều kiện xác nhận:</div>
+                      <div className="font-semibold">{t('Điều kiện xác nhận:', 'Confirmation Criteria:')}</div>
                       {latestDebate.finalSignal.confirmationConditions.map((c, idx) => (
                         <div key={idx}>• {c}</div>
                       ))}
@@ -459,7 +473,9 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                 </div>
 
                 <div className="rounded-xl border border-stone-800 bg-[#0A0908] p-3.5 space-y-2">
-                  <div className="font-semibold text-amber-300">Phản biện Đối lập &amp; Kiểm soát Rủi ro</div>
+                  <div className="font-semibold text-amber-300">
+                    {t('Phản biện Đối lập & Kiểm soát Rủi ro', 'Adversarial Counter & Risk Governance')}
+                  </div>
                   <p className="text-stone-200 leading-relaxed">{latestDebate.finalSignal.contrarianThesis}</p>
                   <div className="text-[11px] text-rose-300/90">
                     <strong>Risk Gate:</strong> {latestDebate.finalSignal.riskGateNotes}
@@ -480,16 +496,16 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
           <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-sm font-semibold text-stone-100">
-                Chi tiết Lập luận Chuyên sâu từng AI Agent ({focusEntries.length})
+                {t(`Chi tiết Lập luận Chuyên sâu từng AI Agent (${focusEntries.length})`, `Individual AI Agent Deep Reports (${focusEntries.length})`)}
               </h4>
               <div className="flex items-center gap-1 overflow-x-auto rounded-lg border border-stone-800 bg-[#0A0908] p-1">
                 {(
                   [
-                    { id: 'ALL', label: 'Tất cả (15)' },
-                    { id: 'RING_1', label: 'Vòng 1: Tình báo' },
-                    { id: 'RING_2', label: 'Vòng 2: Định lượng' },
-                    { id: 'RING_3', label: 'Vòng 3: Rủi ro' },
-                    { id: 'RISK_VETO', label: 'Phản biện & Veto' },
+                    { id: 'ALL', label: t('Tất cả (15)', 'All (15)') },
+                    { id: 'RING_1', label: t('Vòng 1: Tình báo', 'Ring 1: Intel') },
+                    { id: 'RING_2', label: t('Vòng 2: Định lượng', 'Ring 2: Quant') },
+                    { id: 'RING_3', label: t('Vòng 3: Rủi ro', 'Ring 3: Risk') },
+                    { id: 'RISK_VETO', label: t('Phản biện & Veto', 'Counter & Veto') },
                   ] as const
                 ).map((f) => (
                   <button
@@ -539,7 +555,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                           {report.stance} · {report.confidence}%
                         </span>
                       ) : (
-                        <span className="text-stone-500">CHỜ PHÂN TÍCH</span>
+                        <span className="text-stone-500">{t('CHỜ PHÂN TÍCH', 'STANDBY')}</span>
                       )}
                     </div>
                   </div>
@@ -562,7 +578,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                         </div>
                       )}
                       <div className="text-[11px] text-stone-500">
-                        Vô hiệu hóa: {report.invalidationCondition}
+                        {t('Vô hiệu hóa:', 'Invalidation:')} {report.invalidationCondition}
                       </div>
                     </div>
                   ) : (
@@ -605,12 +621,14 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
           <div className="lg:col-span-6 rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-4">
             <div className="flex items-center gap-2 border-b border-stone-800/80 pb-2.5">
               <Calculator className="w-4 h-4 text-amber-400" />
-              <h3 className="text-sm font-semibold text-stone-100">Tính toán Kích thước Vị thế & Rủi ro Thanh lý</h3>
+              <h3 className="text-sm font-semibold text-stone-100">
+                {t('Tính toán Kích thước Vị thế & Rủi ro Thanh lý', 'Position Sizer & Liquidation Risk Calculator')}
+              </h3>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
               <div>
-                <label htmlFor="ps-eq" className="block text-stone-400 mb-1">Vốn tài khoản ($)</label>
+                <label htmlFor="ps-eq" className="block text-stone-400 mb-1">{t('Vốn tài khoản ($)', 'Account Equity ($)')}</label>
                 <input
                   id="ps-eq"
                   type="number"
@@ -620,7 +638,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                 />
               </div>
               <div>
-                <label htmlFor="ps-risk" className="block text-stone-400 mb-1">Rủi ro/Lệnh (%)</label>
+                <label htmlFor="ps-risk" className="block text-stone-400 mb-1">{t('Rủi ro/Lệnh (%)', 'Risk/Trade (%)')}</label>
                 <input
                   id="ps-risk"
                   type="number"
@@ -631,7 +649,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                 />
               </div>
               <div>
-                <label htmlFor="ps-lev" className="block text-stone-400 mb-1">Đòn bẩy (x)</label>
+                <label htmlFor="ps-lev" className="block text-stone-400 mb-1">{t('Đòn bẩy (x)', 'Leverage (x)')}</label>
                 <input
                   id="ps-lev"
                   type="number"
@@ -643,7 +661,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                 />
               </div>
               <div>
-                <label htmlFor="ps-entry" className="block text-stone-400 mb-1">Giá Entry ($)</label>
+                <label htmlFor="ps-entry" className="block text-stone-400 mb-1">{t('Giá Entry ($)', 'Entry Price ($)')}</label>
                 <input
                   id="ps-entry"
                   type="number"
@@ -695,19 +713,21 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
 
             <div className="grid grid-cols-2 gap-2.5 text-xs font-mono tabular-nums rounded-lg border border-stone-800 bg-[#0A0908] p-3">
               <div>
-                <div className="text-stone-400 text-[11px]">Số tiền chịu rủi ro</div>
+                <div className="text-stone-400 text-[11px]">{t('Số tiền chịu rủi ro', 'Capital at Risk')}</div>
                 <div className="text-sm font-bold text-rose-300">${sizing.riskAmountUsd} ({sizing.slDistancePct}% SL)</div>
               </div>
               <div>
-                <div className="text-stone-400 text-[11px]">Khối lượng lệnh</div>
-                <div className="text-sm font-bold text-amber-300">{sizing.positionSizeUnits} đơn vị</div>
+                <div className="text-stone-400 text-[11px]">{t('Khối lượng lệnh', 'Position Size')}</div>
+                <div className="text-sm font-bold text-amber-300">
+                  {sizing.positionSizeUnits} {t('đơn vị', 'units')}
+                </div>
               </div>
               <div>
-                <div className="text-stone-400 text-[11px]">Giá trị danh nghĩa / Ký quỹ</div>
+                <div className="text-stone-400 text-[11px]">{t('Giá trị danh nghĩa / Ký quỹ', 'Notional / Margin')}</div>
                 <div className="text-stone-100">${sizing.positionNotionalUsd} / ${sizing.requiredMarginUsd}</div>
               </div>
               <div>
-                <div className="text-stone-400 text-[11px]">Thanh lý ước tính · R:R</div>
+                <div className="text-stone-400 text-[11px]">{t('Thanh lý ước tính · R:R', 'Est. Liq Price · R:R')}</div>
                 <div className="text-amber-300">{formatPrice(sizing.estimatedLiquidationPrice)} · 1:{sizing.riskReward}</div>
               </div>
             </div>
@@ -726,25 +746,27 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
             <div className="flex items-center justify-between border-b border-stone-800/80 pb-2.5">
               <div className="flex items-center gap-2">
                 <Shield className="w-4 h-4 text-emerald-400" />
-                <h3 className="text-sm font-semibold text-stone-100">Danh mục Đang theo dõi</h3>
+                <h3 className="text-sm font-semibold text-stone-100">
+                  {t('Danh mục Đang theo dõi', 'Tracked Portfolio Positions')}
+                </h3>
               </div>
               <span className="text-xs font-mono text-stone-300">
-                Điểm rủi ro: {liveRiskSummary?.portfolioRiskScore ?? 0}/100
+                {t('Điểm rủi ro:', 'Risk Score:')} {liveRiskSummary?.portfolioRiskScore ?? 0}/100
               </span>
             </div>
 
             {liveRiskSummary && (
               <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
                 <div className="rounded-lg bg-[#0A0908] border border-stone-800 p-2.5">
-                  <div className="text-stone-400 text-[11px]">Tổng Exposure</div>
+                  <div className="text-stone-400 text-[11px]">{t('Tổng Exposure', 'Total Exposure')}</div>
                   <div className="font-bold text-stone-100">{formatCompactUsd(liveRiskSummary.totalNotionalUsd)}</div>
                 </div>
                 <div className="rounded-lg bg-[#0A0908] border border-stone-800 p-2.5">
-                  <div className="text-stone-400 text-[11px]">Đòn bẩy thực</div>
+                  <div className="text-stone-400 text-[11px]">{t('Đòn bẩy thực', 'Net Leverage')}</div>
                   <div className="font-bold text-amber-300">{liveRiskSummary.exposureRatio}x</div>
                 </div>
                 <div className="rounded-lg bg-[#0A0908] border border-stone-800 p-2.5">
-                  <div className="text-stone-400 text-[11px]">Rủi ro tại SL</div>
+                  <div className="text-stone-400 text-[11px]">{t('Rủi ro tại SL', 'Risk at SL')}</div>
                   <div className="font-bold text-rose-400">${liveRiskSummary.totalRiskAtSlUsd}</div>
                 </div>
               </div>
@@ -753,7 +775,12 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 text-stone-300">
                 <Network className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Kiểm tra tương quan giá &amp; rủi ro lây lan hệ thống giữa các đồng coin đầu bảng</span>
+                <span>
+                  {t(
+                    'Kiểm tra tương quan giá & rủi ro lây lan hệ thống giữa các đồng coin đầu bảng',
+                    'Inspect cross-asset price correlation & systemic contagion risk across top pairs'
+                  )}
+                </span>
               </div>
               <button
                 type="button"
@@ -763,7 +790,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                 }}
                 className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-400/20 whitespace-nowrap"
               >
-                Mở Ma trận Tương quan
+                {t('Mở Ma trận Tương quan', 'Open Correlation Matrix')}
               </button>
             </div>
 
@@ -775,14 +802,14 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-amber-300 font-semibold">
                     <ShieldAlert className="w-4 h-4 shrink-0" />
-                    <span>Đã ẩn Biểu đồ Phân bổ &amp; Radar Rủi ro (Chế độ tập trung)</span>
+                    <span>{t('Đã ẩn Biểu đồ Phân bổ & Radar Rủi ro (Chế độ tập trung)', 'Allocation & Risk Radar Charts Hidden (Focus Mode)')}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => toggleFocusMode(false)}
                     className="text-[11px] font-medium text-stone-300 hover:text-amber-300 underline underline-offset-2"
                   >
-                    Hiện biểu đồ
+                    {t('Hiện biểu đồ', 'Show Charts')}
                   </button>
                 </div>
                 {liveRiskSummary && liveRiskSummary.alerts.length > 0 ? (
@@ -793,7 +820,10 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                   </div>
                 ) : (
                   <div className="text-[11px] text-stone-400">
-                    Tỷ trọng rủi ro danh mục hiện nằm trong ngưỡng an toàn; ưu tiên theo dõi khuyến nghị từ AG-11 Risk Gate.
+                    {t(
+                      'Tỷ trọng rủi ro danh mục hiện nằm trong ngưỡng an toàn; ưu tiên theo dõi khuyến nghị từ AG-11 Risk Gate.',
+                      'Portfolio risk exposure sits within safe bounds; monitor AG-11 Risk Gate guardrails.'
+                    )}
                   </div>
                 )}
               </div>
@@ -810,14 +840,14 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
 
             <form onSubmit={handleAddPos} className="grid grid-cols-2 sm:grid-cols-7 gap-2 text-xs">
               <input
-                aria-label="Mã coin"
+                aria-label={t('Mã coin', 'Symbol')}
                 value={newSym}
                 onChange={(e) => setNewSym(e.target.value)}
                 placeholder="BTCUSDT"
                 className="rounded-lg border border-stone-700 bg-[#0A0908] px-2.5 py-2 text-stone-100 min-h-[40px]"
               />
               <select
-                aria-label="Chiều vị thế"
+                aria-label={t('Chiều vị thế', 'Position Side')}
                 value={newSide}
                 onChange={(e) => setNewSide(e.target.value as 'LONG' | 'SHORT')}
                 className="rounded-lg border border-stone-700 bg-[#0A0908] px-2 py-2 text-stone-100 min-h-[40px]"
@@ -826,21 +856,21 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                 <option value="SHORT">SHORT</option>
               </select>
               <input
-                aria-label="Giá vào"
+                aria-label={t('Giá vào', 'Entry Price')}
                 type="number"
                 step="any"
                 value={newEntry}
                 onChange={(e) => setNewEntry(e.target.value)}
-                placeholder="Giá vào"
+                placeholder={t('Giá vào', 'Entry')}
                 className="rounded-lg border border-stone-700 bg-[#0A0908] px-2.5 py-2 font-mono text-stone-100 min-h-[40px]"
               />
               <input
-                aria-label="Số lượng"
+                aria-label={t('Số lượng', 'Quantity')}
                 type="number"
                 step="any"
                 value={newQty}
                 onChange={(e) => setNewQty(e.target.value)}
-                placeholder="KL"
+                placeholder={t('KL', 'Qty')}
                 className="rounded-lg border border-stone-700 bg-[#0A0908] px-2.5 py-2 font-mono text-stone-100 min-h-[40px]"
               />
               <input
@@ -853,7 +883,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                 className="rounded-lg border border-stone-700 bg-[#0A0908] px-2.5 py-2 font-mono text-stone-100 min-h-[40px]"
               />
               <input
-                aria-label="Ngày mở vị thế"
+                aria-label={t('Ngày mở vị thế', 'Opened Date')}
                 type="date"
                 value={newOpenedDate}
                 onChange={(e) => setNewOpenedDate(e.target.value)}
@@ -864,13 +894,16 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                 className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1 rounded-lg nexus-cta-gold px-3 py-2 font-semibold min-h-[40px]"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Thêm</span>
+                <span>{t('Thêm', 'Add')}</span>
               </button>
             </form>
 
             {positions.length === 0 ? (
               <p className="text-xs text-stone-400 py-4 text-center">
-                Danh mục đang trống. Thêm vị thế thủ công để hệ thống đo lường mức độ tập trung và rủi ro thanh lý.
+                {t(
+                  'Danh mục đang trống. Thêm vị thế thủ công để hệ thống đo lường mức độ tập trung và rủi ro thanh lý.',
+                  'Portfolio is empty. Add manual positions to measure concentration and liquidation exposure.'
+                )}
               </p>
             ) : (
               <div className="space-y-2">
@@ -888,10 +921,10 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                           {p.symbol} · {p.side} ({p.leverage}x)
                         </div>
                         <div className="text-[11px] font-mono tabular-nums text-stone-400">
-                          KL: {p.quantity} · Entry {formatPrice(p.entryPrice)} · SL {formatPrice(p.stopLoss)}
+                          {t('KL:', 'Qty:')} {p.quantity} · Entry {formatPrice(p.entryPrice)} · SL {formatPrice(p.stopLoss)}
                         </div>
                         <div className="text-[11px] font-mono tabular-nums text-stone-500 mt-0.5">
-                          Mở: {formatDateOnlyVi(p.openedAt)} · Giữ {formatDurationVi(Math.max(0, Date.now() - p.openedAt))}
+                          {t('Mở:', 'Opened:')} {fmtDateOnly(p.openedAt)} · {t('Giữ', 'Held')} {formatDurationVi(Math.max(0, Date.now() - p.openedAt), locale)}
                         </div>
                       </div>
                       <div className="flex items-center gap-3">
@@ -900,7 +933,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                         </span>
                         <button
                           type="button"
-                          aria-label={`Xóa vị thế ${p.symbol}`}
+                          aria-label={t(`Xóa vị thế ${p.symbol}`, `Delete position ${p.symbol}`)}
                           onClick={() => onDeletePosition(p.id)}
                           className="p-1.5 text-stone-400 hover:text-rose-400"
                         >
@@ -920,25 +953,27 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           {!focusMode && (
           <div className="lg:col-span-5 rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-3 text-xs">
-            <h3 className="text-sm font-semibold text-stone-100">Trạng thái Nguồn Dữ liệu & On-chain</h3>
+            <h3 className="text-sm font-semibold text-stone-100">
+              {t('Trạng thái Nguồn Dữ liệu & On-chain', 'Data Sources & On-Chain Telemetry')}
+            </h3>
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 space-y-1.5 font-mono">
               <div className="flex justify-between">
-                <span className="text-stone-400">Phí Mempool BTC (Nhanh)</span>
-                <span className="text-stone-100">{global?.btcMempoolFastFeeSat ?? 'Chưa nối'} sat/vB</span>
+                <span className="text-stone-400">{t('Phí Mempool BTC (Nhanh)', 'BTC Mempool Fee (Fast)')}</span>
+                <span className="text-stone-100">{global?.btcMempoolFastFeeSat ?? t('Chưa nối', 'Offline')} sat/vB</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-stone-400">Hashrate mạng BTC</span>
-                <span className="text-stone-100">{global?.btcHashrateEh ?? 'Chưa nối'} EH/s</span>
+                <span className="text-stone-400">{t('Hashrate mạng BTC', 'BTC Network Hashrate')}</span>
+                <span className="text-stone-100">{global?.btcHashrateEh ?? t('Chưa nối', 'Offline')} EH/s</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-stone-400">Giao dịch BTC 24h</span>
-                <span className="text-stone-100">{global?.btcTx24h?.toLocaleString('en-US') ?? 'Chưa nối'}</span>
+                <span className="text-stone-400">{t('Giao dịch BTC 24h', 'BTC 24h Transactions')}</span>
+                <span className="text-stone-100">{global?.btcTx24h?.toLocaleString('en-US') ?? t('Chưa nối', 'Offline')}</span>
               </div>
             </div>
             <p className="text-stone-300 leading-relaxed">{global?.onChainNote}</p>
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 space-y-2">
               <div className="flex items-center justify-between text-xs font-semibold text-stone-200">
-                <span>Ma trận Sức khỏe Đa nguồn (Real-time)</span>
+                <span>{t('Ma trận Sức khỏe Đa nguồn (Real-time)', 'Multi-Source Health Matrix (Real-time)')}</span>
                 <span className="font-mono text-[11px] text-amber-400">
                   {sourcesHealth.filter((s) => s.status === 'ONLINE').length}/{sourcesHealth.length} ONLINE
                 </span>
@@ -972,14 +1007,20 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 flex items-start gap-2">
               <Lock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               <div className="text-stone-400 leading-relaxed">
-                <strong className="text-stone-200">Kiến trúc Bảo mật:</strong> Toàn bộ khóa AI Gemini và Proxy dữ liệu chạy độc quyền tại máy chủ Express (`server.ts`), không lộ thông tin xác thực ra trình duyệt và không tự động thực thi lệnh giao dịch thật.
+                <strong className="text-stone-200">{t('Kiến trúc Bảo mật:', 'Security Architecture:')}</strong>{' '}
+                {t(
+                  'Toàn bộ khóa AI Gemini và Proxy dữ liệu chạy độc quyền tại máy chủ Express (server.ts), không lộ thông tin xác thực ra trình duyệt và không tự động thực thi lệnh giao dịch thật.',
+                  'All Gemini AI keys and exchange data proxies run strictly server-side without exposing credentials to the browser or auto-executing real trades.'
+                )}
               </div>
             </div>
           </div>
           )}
 
           <div className={`${focusMode ? 'lg:col-span-12' : 'lg:col-span-7'} rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-3`}>
-            <h3 className="text-sm font-semibold text-stone-100">Nguồn Tin tức Crypto Thực tế (RSS Live)</h3>
+            <h3 className="text-sm font-semibold text-stone-100">
+              {t('Nguồn Tin tức Crypto Thực tế (RSS Live)', 'Live Crypto News Feed (RSS)')}
+            </h3>
             <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
               {news.map((n) => (
                 <a
@@ -992,14 +1033,14 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                   <div className="text-xs font-medium text-stone-100">{n.title}</div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-stone-400">
                     <span className={n.impact === 'TÍCH CỰC' ? 'text-emerald-400' : n.impact === 'TIÊU CỰC' ? 'text-rose-400' : 'text-stone-400'}>
-                      Tác động: {n.impact}
+                      {t('Tác động:', 'Impact:')} {td(n.impact)}
                     </span>
                     <span>·</span>
-                    <span>{n.horizon}</span>
+                    <span>{td(n.horizon)}</span>
                     <span>·</span>
                     <span>{n.source}</span>
                     <span>·</span>
-                    <span className="font-mono">{n.ageMinutes} phút trước</span>
+                    <span className="font-mono">{n.ageMinutes} {t('phút trước', 'm ago')}</span>
                   </div>
                 </a>
               ))}

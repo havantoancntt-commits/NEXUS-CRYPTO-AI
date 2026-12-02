@@ -138,7 +138,7 @@ async function startServer() {
       if (overview.btcTicker) priceMap.BTCUSDT = overview.btcTicker.price;
       if (overview.ethTicker) priceMap.ETHUSDT = overview.ethTicker.price;
       for (const [sym, tick] of getAllLiveTicks().entries()) {
-        if (!priceMap[sym]) priceMap[sym] = tick.price;
+        if (tick.price > 0) priceMap[sym] = tick.price;
       }
 
       const { signals } = updateSignalsWithLivePrices(priceMap);
@@ -650,6 +650,9 @@ async function startServer() {
       const { tickers } = await fetchAllTickers();
       const priceMap: Record<string, number> = {};
       for (const t of tickers) priceMap[t.symbol] = t.price;
+      for (const [sym, tick] of getAllLiveTicks().entries()) {
+        if (tick.price > 0) priceMap[sym] = tick.price;
+      }
       const riskSummary = analyzePortfolioRisk(positions, priceMap, accountEquityUsd);
       res.json({ positions, accountEquityUsd, priceMap, riskSummary });
     } catch (err) {
@@ -659,30 +662,94 @@ async function startServer() {
 
   app.post('/api/portfolio', (req, res) => {
     const body = req.body as Partial<PortfolioPosition> & { accountEquityUsd?: number; onlyEquity?: boolean };
-    if (body.onlyEquity && typeof body.accountEquityUsd === 'number' && body.accountEquityUsd > 0) {
-      const updated = updateAccountEquity(body.accountEquityUsd);
+    if (body.onlyEquity) {
+      const eq = Number(body.accountEquityUsd);
+      if (!Number.isFinite(eq) || eq <= 0) {
+        res.status(400).json({ error: 'Vốn tài khoản (accountEquityUsd) phải lớn hơn 0.' });
+        return;
+      }
+      const updated = updateAccountEquity(eq);
       res.json(updated);
       return;
     }
-    if (!body.symbol || !body.entryPrice || !body.quantity || !body.stopLoss) {
-      res.status(400).json({ error: 'Thiếu thông tin vị thế bắt buộc (Mã, Giá vào, Khối lượng, Stop Loss).' });
+
+    const symbol = String(body.symbol || '').toUpperCase().trim();
+    const side: 'LONG' | 'SHORT' = body.side === 'SHORT' ? 'SHORT' : 'LONG';
+    const entryPrice = Number(body.entryPrice);
+    const quantity = Number(body.quantity);
+    const stopLoss = Number(body.stopLoss);
+    const rawLeverage = body.leverage !== undefined ? Number(body.leverage) : 1;
+
+    if (
+      !symbol ||
+      !Number.isFinite(entryPrice) ||
+      entryPrice <= 0 ||
+      !Number.isFinite(quantity) ||
+      quantity <= 0 ||
+      !Number.isFinite(stopLoss) ||
+      stopLoss <= 0
+    ) {
+      res.status(400).json({
+        error: 'Thông tin vị thế bắt buộc không hợp lệ (Mã, Giá vào > 0, Khối lượng > 0, Stop Loss > 0).',
+      });
       return;
     }
+
+    if (!Number.isFinite(rawLeverage) || rawLeverage < 1 || rawLeverage > 50) {
+      res.status(400).json({ error: 'Đòn bẩy danh mục phải nằm trong khoảng 1x – 50x.' });
+      return;
+    }
+
+    const takeProfit =
+      body.takeProfit !== undefined
+        ? Number(body.takeProfit)
+        : side === 'SHORT'
+        ? entryPrice * 0.95
+        : entryPrice * 1.05;
+
+    if (!Number.isFinite(takeProfit) || takeProfit <= 0) {
+      res.status(400).json({ error: 'Take Profit phải lớn hơn 0.' });
+      return;
+    }
+
+    if (side === 'LONG') {
+      if (stopLoss >= entryPrice || takeProfit <= entryPrice) {
+        res.status(400).json({
+          error: 'Vị thế LONG yêu cầu Stop Loss < Giá vào < Take Profit.',
+        });
+        return;
+      }
+    } else {
+      if (stopLoss <= entryPrice || takeProfit >= entryPrice) {
+        res.status(400).json({
+          error: 'Vị thế SHORT yêu cầu Take Profit < Giá vào < Stop Loss.',
+        });
+        return;
+      }
+    }
+
+    const safeEquity =
+      body.accountEquityUsd !== undefined &&
+      Number.isFinite(Number(body.accountEquityUsd)) &&
+      Number(body.accountEquityUsd) > 0
+        ? Number(body.accountEquityUsd)
+        : undefined;
+
     const pos: PortfolioPosition = {
       id: `POS-${Date.now().toString(36).toUpperCase()}`,
-      symbol: String(body.symbol).toUpperCase(),
-      side: body.side === 'SHORT' ? 'SHORT' : 'LONG',
-      entryPrice: Number(body.entryPrice),
-      quantity: Number(body.quantity),
-      leverage: Math.max(1, Number(body.leverage) || 1),
-      stopLoss: Number(body.stopLoss),
-      takeProfit: Number(body.takeProfit) || Number(body.entryPrice) * 1.05,
+      symbol,
+      side,
+      entryPrice,
+      quantity,
+      leverage: Math.round(rawLeverage),
+      stopLoss,
+      takeProfit,
       openedAt:
         Number.isFinite(Number(body.openedAt)) && Number(body.openedAt) > 0
           ? Number(body.openedAt)
           : Date.now(),
     };
-    const updated = addPortfolioPosition(pos, body.accountEquityUsd);
+    const updated = addPortfolioPosition(pos, safeEquity);
     res.json(updated);
   });
 
@@ -907,7 +974,16 @@ async function startServer() {
   });
 
   app.post('/api/paper-trading/reset', (req, res) => {
-    const initialBalanceUsd = Number(req.body?.initialBalanceUsd) || 10000;
+    const rawBalance = req.body?.initialBalanceUsd;
+    let initialBalanceUsd = 10000;
+    if (rawBalance !== undefined) {
+      const parsed = Number(rawBalance);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        res.status(400).json({ error: 'Số dư khởi tạo tài khoản mô phỏng phải lớn hơn 0.' });
+        return;
+      }
+      initialBalanceUsd = parsed;
+    }
     const account = resetPaperAccountRecord(initialBalanceUsd);
     res.json({
       account,

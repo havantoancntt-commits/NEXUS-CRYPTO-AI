@@ -1702,7 +1702,7 @@ export interface MarketCapDirectoryEntry {
   marketCapRank: number;
 }
 
-function normalizeBaseAssetForCapLookup(baseAsset: string): string {
+export function normalizeBaseAssetForCapLookup(baseAsset: string): string {
   const upper = baseAsset.toUpperCase().trim();
   return upper.replace(/^(10000|1000|1M)/, '');
 }

@@ -3,6 +3,7 @@ import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { computePortfolioAllocation } from '../engine/portfolio';
 import { PortfolioPosition } from '../engine/types';
 import { formatCompactUsd } from '../utils/format';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface PortfolioAllocationChartProps {
   positions: PortfolioPosition[];
@@ -13,6 +14,7 @@ export const PortfolioAllocationChart: React.FC<PortfolioAllocationChartProps> =
   positions,
   priceMap,
 }) => {
+  const { t } = useLocale();
   const slices = useMemo(
     () => computePortfolioAllocation(positions, priceMap),
     [positions, priceMap]
@@ -29,7 +31,10 @@ export const PortfolioAllocationChart: React.FC<PortfolioAllocationChartProps> =
         data-testid="portfolio-allocation-empty"
         className="rounded-lg border border-stone-800/90 bg-[#0A0908] px-4 py-6 text-center text-xs text-stone-400"
       >
-        Chưa có vị thế nào trong danh mục để vẽ biểu đồ phân bổ tài sản theo giá trực tiếp.
+        {t(
+          'Chưa có vị thế nào trong danh mục để vẽ biểu đồ phân bổ tài sản theo giá trực tiếp.',
+          'No open positions yet to plot live portfolio asset allocation.'
+        )}
       </div>
     );
   }
@@ -40,8 +45,12 @@ export const PortfolioAllocationChart: React.FC<PortfolioAllocationChartProps> =
       className="rounded-lg border border-stone-800/90 bg-[#0A0908] p-3.5"
     >
       <div className="mb-2 flex items-center justify-between text-xs">
-        <span className="font-semibold text-stone-200">Phân bổ Tài sản (Theo giá trực tiếp)</span>
-        <span className="font-mono text-[11px] text-stone-400">{slices.length} tài sản</span>
+        <span className="font-semibold text-stone-200">
+          {t('Phân bổ Tài sản (Theo giá trực tiếp)', 'Asset Allocation (Live Mark)')}
+        </span>
+        <span className="font-mono text-[11px] text-stone-400">
+          {slices.length} {t('tài sản', 'assets')}
+        </span>
       </div>
 
       <div className="flex flex-col sm:flex-row items-center gap-4">
@@ -77,14 +86,14 @@ export const PortfolioAllocationChart: React.FC<PortfolioAllocationChartProps> =
                 formatter={(value, _name, item) => {
                   const num = Number(value) || 0;
                   const pct = (item?.payload as { sharePct?: number } | undefined)?.sharePct ?? 0;
-                  return [`${formatCompactUsd(num)} (${pct}%)`, 'Giá trị'];
+                  return [`${formatCompactUsd(num)} (${pct}%)`, t('Giá trị', 'Notional')];
                 }}
               />
             </PieChart>
           </ResponsiveContainer>
 
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-            <span className="text-[10px] text-stone-400">Tổng Exposure</span>
+            <span className="text-[10px] text-stone-400">{t('Tổng Exposure', 'Total Exposure')}</span>
             <span className="text-sm font-bold font-mono tabular-nums text-stone-100">
               {formatCompactUsd(totalNotional)}
             </span>

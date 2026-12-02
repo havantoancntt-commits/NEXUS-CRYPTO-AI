@@ -31,6 +31,7 @@ import {
   ScatterScaleMode,
 } from '../engine/liquidityScatter';
 import { ScannerRow } from '../engine/types';
+import { useLocale } from '../i18n/LocaleContext';
 import { formatCompactUsd, formatPct, formatPrice } from '../utils/format';
 
 interface ScannerLiquidityScatterPanelProps {
@@ -44,6 +45,7 @@ interface CustomTooltipProps {
 }
 
 const ScatterTooltip: React.FC<CustomTooltipProps> = ({ active, payload }) => {
+  const { t, td } = useLocale();
   if (!active || !payload || payload.length === 0) return null;
   const pt = payload[0]?.payload;
   if (!pt) return null;
@@ -72,23 +74,23 @@ const ScatterTooltip: React.FC<CustomTooltipProps> = ({ active, payload }) => {
 
       <div className="mt-2 space-y-1.5 font-mono tabular-nums">
         <div className="flex items-center justify-between gap-4">
-          <span className="text-stone-400 font-sans">Giá hiện tại</span>
+          <span className="text-stone-400 font-sans">{t('Giá hiện tại', 'Current Price')}</span>
           <span className="text-stone-100 font-semibold">{formatPrice(pt.price)}</span>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <span className="text-stone-400 font-sans">Vốn hóa (MCap)</span>
+          <span className="text-stone-400 font-sans">{t('Vốn hóa (MCap)', 'Market Cap')}</span>
           <span className="text-stone-200">{formatCompactUsd(pt.marketCapUsd)}</span>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <span className="text-stone-400 font-sans">Khối lượng 24h</span>
+          <span className="text-stone-400 font-sans">{t('Khối lượng 24h', '24h Volume')}</span>
           <span className="text-amber-300 font-semibold">{formatCompactUsd(pt.volume24hUsd)}</span>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <span className="text-stone-400 font-sans">Vol 24h / Vốn hóa</span>
+          <span className="text-stone-400 font-sans">{t('Vol 24h / Vốn hóa', 'Vol 24h / MCap')}</span>
           <span className="text-amber-300 font-semibold">{pt.turnoverRatioPct.toFixed(2)}%</span>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <span className="text-stone-400 font-sans">So với kỳ vọng OLS</span>
+          <span className="text-stone-400 font-sans">{t('So với kỳ vọng OLS', 'vs OLS Expected')}</span>
           <span className={pt.isSurge ? 'text-emerald-400 font-bold' : 'text-stone-200'}>
             {pt.liquiditySurgeRatio.toFixed(2)}x ({pt.liquidityZScore >= 0 ? '+' : ''}
             {pt.liquidityZScore.toFixed(2)}σ)
@@ -108,9 +110,9 @@ const ScatterTooltip: React.FC<CustomTooltipProps> = ({ active, payload }) => {
               : 'bg-stone-800/70 text-stone-300 border border-stone-700'
           }`}
         >
-          {pt.anomalyTier}
+          {td(pt.anomalyTier)}
         </span>
-        <span className="text-[10px] text-amber-400">Nhấp chấm để phân tích sâu</span>
+        <span className="text-[10px] text-amber-400">{t('Nhấp chấm để phân tích sâu', 'Click dot to inspect')}</span>
       </div>
     </div>
   );
@@ -158,6 +160,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
   rows,
   onOpenCoin,
 }) => {
+  const { t } = useLocale();
   const [scaleMode, setScaleMode] = useState<ScatterScaleMode>('LOG');
   const [cohortFilter, setCohortFilter] = useState<ScatterCohortFilter>('ALL');
 
@@ -232,11 +235,14 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
           <div className="flex flex-wrap items-center gap-2">
             <Crosshair className="w-4 h-4 text-amber-400 shrink-0" />
             <h3 className="text-base font-bold text-stone-100">
-              Phân tán Vốn hóa vs. Khối lượng 24h — Phát hiện Đột biến Thanh khoản
+              {t('Phân tán Vốn hóa vs. Khối lượng 24h — Phát hiện Đột biến Thanh khoản', 'Market Cap vs. 24h Volume Scatter — Liquidity Surge Detector')}
             </h3>
           </div>
           <p className="text-xs text-stone-400">
-            Đối chiếu tỷ lệ xoay vòng vốn (Vol 24h / MCap) và độ lệch chuẩn hồi quy Log-Log OLS để bắt sớm dòng tiền đổ vào trước khi giá bứt phá.
+            {t(
+              'Đối chiếu tỷ lệ xoay vòng vốn (Vol 24h / MCap) và độ lệch chuẩn hồi quy Log-Log OLS để bắt sớm dòng tiền đổ vào trước khi giá bứt phá.',
+              'Contrasts turnover ratio (24h Vol / MCap) against Log-Log OLS regression Z-score to detect early institutional inflows before price breakouts.'
+            )}
           </p>
         </div>
 
@@ -245,8 +251,8 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
           <div className="inline-flex items-center rounded-lg border border-stone-800 bg-[#0A0908] p-1 self-start max-w-full overflow-x-auto">
             {(
               [
-                { id: 'LOG', label: 'Log-Log (Chuẩn)' },
-                { id: 'LINEAR', label: 'Tuyến tính' },
+                { id: 'LOG', label: t('Log-Log (Chuẩn)', 'Log-Log (Std)') },
+                { id: 'LINEAR', label: t('Tuyến tính', 'Linear') },
               ] as const
             ).map((opt) => (
               <button
@@ -269,9 +275,9 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
           <div className="inline-flex items-center rounded-lg border border-stone-800 bg-[#0A0908] p-1 self-start max-w-full overflow-x-auto">
             {(
               [
-                { id: 'ALL', label: 'Tất cả' },
-                { id: 'SURGE_ONLY', label: 'Đột biến' },
-                { id: 'MID_SMALL_CAP', label: 'Vốn hóa <$10B' },
+                { id: 'ALL', label: t('Tất cả', 'All') },
+                { id: 'SURGE_ONLY', label: t('Đột biến', 'Surge Only') },
+                { id: 'MID_SMALL_CAP', label: t('Vốn hóa <$10B', 'MCap <$10B') },
               ] as const
             ).map((opt) => (
               <button
@@ -296,7 +302,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Tài sản Khớp Vốn hóa</span>
+            <span>{t('Tài sản Khớp Vốn hóa', 'Cap-Matched Assets')}</span>
             <Layers className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           </div>
           <div className="mt-1 font-mono tabular-nums">
@@ -305,14 +311,14 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
               <span className="text-xs font-normal text-stone-500">/{analysis.totalScannerCoins}</span>
             </div>
             <div className="text-[11px] text-stone-400 truncate">
-              TB Vol/MCap {analysis.avgTurnoverPct.toFixed(1)}%
+              {t('TB Vol/MCap', 'Avg Vol/MCap')} {analysis.avgTurnoverPct.toFixed(1)}%
             </div>
           </div>
         </div>
 
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Đột biến (&gt;+1.0σ · ≥3%)</span>
+            <span>{t('Đột biến (>+1.0σ · ≥3%)', 'Surge (>+1.0σ · ≥3%)')}</span>
             <Flame className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           </div>
           <div className="mt-1 font-mono tabular-nums">
@@ -321,17 +327,17 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
                 analysis.surgeCount > 0 ? 'text-emerald-400' : 'text-stone-200'
               }`}
             >
-              {analysis.surgeCount} coin
+              {analysis.surgeCount} {t('coin', 'coins')}
             </div>
             <div className="text-[11px] text-stone-400 truncate">
-              Trung vị {analysis.medianTurnoverPct.toFixed(1)}%
+              {t('Trung vị', 'Median')} {analysis.medianTurnoverPct.toFixed(1)}%
             </div>
           </div>
         </div>
 
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Dòng tiền Dẫn đầu</span>
+            <span>{t('Dòng tiền Dẫn đầu', 'Top Inflow Leader')}</span>
             <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           </div>
           {leadSurge ? (
@@ -354,7 +360,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
 
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Hồi quy Log-Log OLS</span>
+            <span>{t('Hồi quy Log-Log OLS', 'Log-Log OLS Fit')}</span>
             <Activity className="w-3.5 h-3.5 text-orange-400 shrink-0" />
           </div>
           <div className="mt-1 font-mono tabular-nums">
@@ -362,7 +368,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
               R² {analysis.regressionRSquared.toFixed(2)}
             </div>
             <div className="text-[11px] text-stone-400 truncate">
-              Độ dốc β = {analysis.regressionSlopeBeta.toFixed(2)}
+              {t('Độ dốc', 'Slope')} β = {analysis.regressionSlopeBeta.toFixed(2)}
             </div>
           </div>
         </div>
@@ -371,7 +377,10 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
       {/* Main Chart + Top Surges Panel */}
       {analysis.plottedCount === 0 ? (
         <div className="rounded-xl border border-stone-800 bg-[#0A0908] p-8 text-center text-xs text-stone-400">
-          Chưa đủ dữ liệu Vốn hóa thực tế từ CoinGecko / CoinPaprika để dựng biểu đồ phân tán. Vui lòng thử làm mới dữ liệu sàn sau ít giây.
+          {t(
+            'Chưa đủ dữ liệu Vốn hóa thực tế từ CoinGecko / CoinPaprika để dựng biểu đồ phân tán. Vui lòng thử làm mới dữ liệu sàn sau ít giây.',
+            'Insufficient live Market Cap data from CoinGecko / CoinPaprika to render scatter plot. Please refresh shortly.'
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
@@ -380,7 +389,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
             <div className="h-[340px] sm:h-[400px] w-full">
               {plottedPoints.length === 0 ? (
                 <div className="h-full flex items-center justify-center text-xs text-stone-400">
-                  Không có đồng coin nào thỏa điều kiện lọc hiện tại. Hãy chọn &ldquo;Tất cả&rdquo; để xem toàn cảnh.
+                  {t('Không có đồng coin nào thỏa điều kiện lọc hiện tại. Hãy chọn “Tất cả” để xem toàn cảnh.', 'No assets match the current filter. Select “All” to view all plotted pairs.')}
                 </div>
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
@@ -389,7 +398,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
                     <XAxis
                       type="number"
                       dataKey="xPlot"
-                      name="Vốn hóa thị trường"
+                      name={t('Vốn hóa thị trường', 'Market Cap')}
                       domain={axesDomains.xDomain}
                       ticks={logXTicks}
                       tickFormatter={formatXAxisTick}
@@ -399,8 +408,8 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
                       label={{
                         value:
                           scaleMode === 'LOG'
-                            ? 'Vốn hóa thị trường (USD · Thang Log10)'
-                            : 'Vốn hóa thị trường (USD · Tuyến tính)',
+                            ? t('Vốn hóa thị trường (USD · Thang Log10)', 'Market Cap (USD · Log10 Scale)')
+                            : t('Vốn hóa thị trường (USD · Tuyến tính)', 'Market Cap (USD · Linear Scale)'),
                         position: 'insideBottom',
                         offset: -14,
                         fill: '#64748b',
@@ -410,7 +419,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
                     <YAxis
                       type="number"
                       dataKey="yPlot"
-                      name="Khối lượng 24h"
+                      name={t('Khối lượng 24h', '24h Volume')}
                       domain={axesDomains.yDomain}
                       ticks={logYTicks}
                       tickFormatter={formatYAxisTick}
@@ -443,7 +452,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
                     )}
 
                     <Scatter
-                      name="Đột biến + Giá tăng"
+                      name={t('Đột biến + Giá tăng', 'Surge + Up')}
                       data={groupedSeries.surgeBull}
                       fill="#10b981"
                       fillOpacity={0.9}
@@ -456,7 +465,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
                     </Scatter>
 
                     <Scatter
-                      name="Đột biến + Áp lực bán"
+                      name={t('Đột biến + Áp lực bán', 'Surge + Sell Pressure')}
                       data={groupedSeries.surgeBear}
                       fill="#f59e0b"
                       fillOpacity={0.9}
@@ -469,7 +478,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
                     </Scatter>
 
                     <Scatter
-                      name="Ổn định · Xanh"
+                      name={t('Ổn định · Xanh', 'Balanced · Up')}
                       data={groupedSeries.normalBull}
                       fill="#06b6d4"
                       fillOpacity={0.72}
@@ -482,7 +491,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
                     </Scatter>
 
                     <Scatter
-                      name="Ổn định · Đỏ"
+                      name={t('Ổn định · Đỏ', 'Balanced · Down')}
                       data={groupedSeries.normalBear}
                       fill="#f43f5e"
                       fillOpacity={0.68}
@@ -493,7 +502,7 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
                     />
 
                     <Scatter
-                      name="Thanh khoản mỏng"
+                      name={t('Thanh khoản mỏng', 'Thin Liquidity')}
                       data={groupedSeries.thin}
                       fill="#64748b"
                       fillOpacity={0.55}
@@ -512,36 +521,39 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border border-emerald-200 inline-block" />
-                  <span className="text-stone-300">Đột biến · Tăng</span>
+                  <span className="text-stone-300">{t('Đột biến · Tăng', 'Surge · Up')}</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-amber-500 border border-amber-200 inline-block" />
-                  <span className="text-stone-300">Đột biến · Xả/Biến động</span>
+                  <span className="text-stone-300">{t('Đột biến · Xả/Biến động', 'Surge · Volatile')}</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" />
-                  <span>Cân bằng · Xanh</span>
+                  <span>{t('Cân bằng · Xanh', 'Balanced · Green')}</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" />
-                  <span>Cân bằng · Đỏ</span>
+                  <span>{t('Cân bằng · Đỏ', 'Balanced · Red')}</span>
                 </span>
                 {scaleMode === 'LOG' && (
                   <>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-4 border-t-2 border-dashed border-orange-400 inline-block" />
-                      <span>Kỳ vọng OLS</span>
+                      <span>{t('Kỳ vọng OLS', 'OLS Baseline')}</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-4 border-t-2 border-dashed border-amber-400 inline-block" />
-                      <span>Ngưỡng +1.0σ</span>
+                      <span>{t('Ngưỡng +1.0σ', '+1.0σ Threshold')}</span>
                     </span>
                   </>
                 )}
               </div>
               {analysis.missingCapCount > 0 && (
                 <span className="text-[10px] text-stone-500">
-                  Kích thước chấm tỷ lệ với Vol/MCap · {analysis.missingCapCount} cặp chưa có Vốn hóa ngoài Top 250
+                  {t(
+                    `Kích thước chấm tỷ lệ với Vol/MCap · ${analysis.missingCapCount} cặp chưa có Vốn hóa ngoài Top 250`,
+                    `Bubble size scales with Vol/MCap · ${analysis.missingCapCount} pairs outside Top 250 MCap omitted`
+                  )}
                 </span>
               )}
             </div>
@@ -553,10 +565,10 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
               <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-stone-800">
                 <div>
                   <h4 className="text-xs font-bold uppercase tracking-wider text-stone-200">
-                    Top Phát hiện Đột biến Sớm
+                    {t('Top Phát hiện Đột biến Sớm', 'Early Liquidity Surge Watchlist')}
                   </h4>
                   <p className="text-[11px] text-stone-400 mt-0.5">
-                    Xếp hạng theo độ lệch Z-score thanh khoản &amp; Turnover %
+                    {t('Xếp hạng theo độ lệch Z-score thanh khoản & Turnover %', 'Ranked by liquidity Z-score & Turnover %')}
                   </p>
                 </div>
                 <span className="rounded border border-stone-700 bg-stone-800/80 px-2 py-0.5 font-mono text-[10px] text-stone-300 whitespace-nowrap">
@@ -616,7 +628,11 @@ export const ScannerLiquidityScatterPanel: React.FC<ScannerLiquidityScatterPanel
             </div>
 
             <div className="rounded-lg border border-stone-800/80 bg-[#12100E]/70 px-3 py-2 text-[11px] text-stone-400">
-              <span className="text-stone-200 font-semibold">Mẹo đọc nhanh:</span> Các chấm nằm cao phía trên đường nét đứt vàng (+1.15σ) có khối lượng giao dịch 24h vượt xa quy mô vốn hóa chuẩn — dấu hiệu sớm của dòng tiền đầu cơ hoặc tích lũy tổ chức.
+              <span className="text-stone-200 font-semibold">{t('Mẹo đọc nhanh:', 'Quick Read:')}</span>{' '}
+              {t(
+                'Các chấm nằm cao phía trên đường nét đứt vàng (+1.15σ) có khối lượng giao dịch 24h vượt xa quy mô vốn hóa chuẩn — dấu hiệu sớm của dòng tiền đầu cơ hoặc tích lũy tổ chức.',
+                'Dots well above the amber dashed threshold (+1.15σ) show 24h volume far exceeding market-cap peers — an early tell of speculative rotation or institutional accumulation.'
+              )}
             </div>
           </div>
         </div>

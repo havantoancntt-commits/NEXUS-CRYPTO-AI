@@ -2,8 +2,8 @@ import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { BellRing, Crosshair, X } from 'lucide-react';
 import { AlertEvent } from '../engine/types';
-import { formatFullDateTimeVi } from '../utils/format';
 import { PaperOrderDraft } from './PaperTradingView';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface PushToastStackProps {
   toasts: AlertEvent[];
@@ -18,6 +18,7 @@ export const PushToastStack: React.FC<PushToastStackProps> = ({
   onOpenCoin,
   onOpenPaperTrade,
 }) => {
+  const { t: tr, fmtFullDateTime } = useLocale();
   return (
     <div
       aria-live="polite"
@@ -42,13 +43,13 @@ export const PushToastStack: React.FC<PushToastStackProps> = ({
                   <div className="font-bold text-stone-100 leading-snug">{t.title}</div>
                   <div className="mt-0.5 text-stone-300 leading-relaxed">{t.message}</div>
                   <div className="mt-1 font-mono tabular-nums text-[10px] text-stone-400">
-                    {formatFullDateTimeVi(t.timestamp)}
+                    {fmtFullDateTime(t.timestamp)}
                   </div>
                 </div>
               </div>
               <button
                 type="button"
-                aria-label="Đóng thông báo"
+                aria-label={tr('Đóng thông báo', 'Dismiss notification')}
                 onClick={() => onDismiss(t.id)}
                 className="p-1 text-stone-400 hover:text-white shrink-0"
               >
@@ -66,7 +67,7 @@ export const PushToastStack: React.FC<PushToastStackProps> = ({
                   }}
                   className="text-amber-300 hover:text-amber-200 font-medium"
                 >
-                  Phân tích {t.symbol}
+                  {tr(`Phân tích ${t.symbol}`, `Analyze ${t.symbol}`)}
                 </button>
                 <button
                   type="button"
@@ -80,7 +81,7 @@ export const PushToastStack: React.FC<PushToastStackProps> = ({
                   className="inline-flex items-center gap-1 rounded bg-emerald-600/20 border border-emerald-500/40 px-2 py-0.5 text-emerald-300 font-semibold hover:bg-emerald-600/30"
                 >
                   <Crosshair className="w-3 h-3" />
-                  <span>Vào lệnh</span>
+                  <span>{tr('Vào lệnh', 'Trade')}</span>
                 </button>
               </div>
             )}

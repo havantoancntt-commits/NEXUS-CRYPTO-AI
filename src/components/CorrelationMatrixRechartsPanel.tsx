@@ -27,7 +27,8 @@ import {
   ScannerRow,
 } from '../engine/types';
 import { fetchJsonSafe } from '../utils/api';
-import { formatPct, formatRelativeTimeVi } from '../utils/format';
+import { formatPct } from '../utils/format';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface CorrelationMatrixRechartsPanelProps {
   scannerRows: ScannerRow[];
@@ -35,18 +36,13 @@ interface CorrelationMatrixRechartsPanelProps {
   onSummaryChange?: (summary: CorrelationMatrixSummary) => void;
 }
 
-const WINDOW_OPTIONS: Array<{ id: CorrelationWindow; label: string }> = [
-  { id: '24h', label: '24H (1H)' },
-  { id: '7d', label: '7 Ngày (4H)' },
-  { id: '30d', label: '30 Ngày (1D)' },
-];
-
 interface MatrixTooltipProps {
   active?: boolean;
   payload?: Array<{ payload: CorrelationMatrixCell }>;
 }
 
 const MatrixCellTooltip: React.FC<MatrixTooltipProps> = ({ active, payload }) => {
+  const { t, td } = useLocale();
   if (!active || !payload || payload.length === 0) return null;
   const cell = payload[0]?.payload;
   if (!cell) return null;
@@ -74,16 +70,16 @@ const MatrixCellTooltip: React.FC<MatrixTooltipProps> = ({ active, payload }) =>
       </div>
       <div className="space-y-1 text-[11px]">
         <div className="flex items-center justify-between gap-3">
-          <span className="text-stone-400">Trạng thái:</span>
-          <span className="font-medium text-stone-200">{cell.regime}</span>
+          <span className="text-stone-400">{t('Trạng thái:', 'Regime:')}</span>
+          <span className="font-medium text-stone-200">{td(cell.regime)}</span>
         </div>
         <div className="flex items-center justify-between gap-3">
-          <span className="text-stone-400">Mẫu nến đối chiếu:</span>
-          <span className="font-mono text-stone-300">{cell.samplePairs} kỳ</span>
+          <span className="text-stone-400">{t('Mẫu nến đối chiếu:', 'Sample Pairs:')}</span>
+          <span className="font-mono text-stone-300">{cell.samplePairs} {t('kỳ', 'bars')}</span>
         </div>
         {!cell.isDiagonal && (
           <div className="pt-1 text-[10px] text-amber-300/90">
-            Nhấp vào ô để đặt {cell.rowAsset} làm tài sản tham chiếu
+            {t(`Nhấp vào ô để đặt ${cell.rowAsset} làm tài sản tham chiếu`, `Click cell to set ${cell.rowAsset} as anchor asset`)}
           </div>
         )}
       </div>
@@ -98,6 +94,7 @@ interface PeerTooltipProps {
 }
 
 const PeerBarTooltip: React.FC<PeerTooltipProps> = ({ active, payload, anchorAsset }) => {
+  const { t, td } = useLocale();
   if (!active || !payload || payload.length === 0) return null;
   const peer = payload[0]?.payload;
   if (!peer) return null;
@@ -109,10 +106,10 @@ const PeerBarTooltip: React.FC<PeerTooltipProps> = ({ active, payload, anchorAss
       </div>
       <div className="mt-1 space-y-0.5 font-mono text-[11px]">
         <div className="text-amber-300">
-          Tương quan (r): {peer.correlation >= 0 ? '+' : ''}
+          {t('Tương quan (r):', 'Correlation (r):')} {peer.correlation >= 0 ? '+' : ''}
           {peer.correlation.toFixed(2)}
         </div>
-        <div className="text-stone-300 font-sans">{peer.regime}</div>
+        <div className="text-stone-300 font-sans">{td(peer.regime)}</div>
         <div className={peer.priceChange24hPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
           24h: {formatPct(peer.priceChange24hPct)}
         </div>
@@ -126,7 +123,17 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
   onOpenCoin,
   onSummaryChange,
 }) => {
+  const { locale, t, td, fmtRelTime } = useLocale();
   const [windowRange, setWindowRange] = useState<CorrelationWindow>('7d');
+  const windowOptions = useMemo<Array<{ id: CorrelationWindow; label: string }>>(
+    () => [
+      { id: '24h', label: '24H (1H)' },
+      { id: '7d', label: t('7 Ngày (4H)', '7D (4H)') },
+      { id: '30d', label: t('30 Ngày (1D)', '30D (1D)') },
+    ],
+    [t]
+  );
+
   const fallbackSummary = useMemo(
     () => buildFallbackCorrelationFromScanner(scannerRows, windowRange, 8),
     [scannerRows, windowRange]
@@ -167,16 +174,20 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
             forceRefresh ? '&refresh=1' : ''
           }`,
           undefined,
-          'Không thể tải ma trận tương quan giá'
+          t('Không thể tải ma trận tương quan giá', 'Unable to load correlation matrix')
         );
         setServerSummary(res);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Lỗi tải ma trận tương quan giá');
+        setError(
+          err instanceof Error
+            ? err.message
+            : t('Lỗi tải ma trận tương quan giá', 'Error loading correlation matrix')
+        );
       } finally {
         setLoading(false);
       }
     },
-    []
+    [t]
   );
 
   useEffect(() => {
@@ -285,7 +296,7 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
   return (
     <section
       data-testid="recharts-correlation-matrix-panel"
-      aria-label="Ma trận Tương quan Giá Top Crypto (Recharts)"
+      aria-label={t('Ma trận Tương quan Giá Top Crypto (Recharts)', 'Cross-Asset Price Correlation Matrix')}
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 min-w-0 max-w-full"
     >
       {/* Header & Controls */}
@@ -294,26 +305,29 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
           <div className="flex flex-wrap items-center gap-2">
             <Network className="w-5 h-5 text-amber-400 shrink-0" />
             <h3 className="text-base font-semibold text-stone-100">
-              Ma trận Tương quan Giá (Correlation Matrix — Recharts)
+              {t('Ma trận Tương quan Giá (Correlation Matrix — Recharts)', 'Cross-Asset Correlation Matrix (Pearson Log-Return)')}
             </h3>
             <span className="text-[11px] font-mono text-stone-400">
-              · Top {activeSummary.assets.length} Coin thanh khoản
+              · {t(`Top ${activeSummary.assets.length} Coin thanh khoản`, `Top ${activeSummary.assets.length} Liquid Coins`)}
             </span>
           </div>
           <p className="mt-1 text-xs text-stone-400">
-            Hệ số tương quan Pearson (r ∈ [-1, +1]) trên log-return giúp nhận diện nhóm tài sản đồng pha và cặp phòng hộ ·{' '}
-            <span className="text-stone-300">{activeSummary.source}</span> · Cập nhật{' '}
-            {formatRelativeTimeVi(activeSummary.generatedAt)}
+            {t(
+              'Hệ số tương quan Pearson (r ∈ [-1, +1]) trên log-return giúp nhận diện nhóm tài sản đồng pha và cặp phòng hộ ·',
+              'Pearson log-return correlation (r ∈ [-1, +1]) surfaces co-moving clusters and hedging pairs ·'
+            )}{' '}
+            <span className="text-stone-300">{activeSummary.source}</span> · {t('Cập nhật', 'Updated')}{' '}
+            {fmtRelTime(activeSummary.generatedAt)}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div
             role="group"
-            aria-label="Chọn khung thời gian tương quan"
+            aria-label={t('Chọn khung thời gian tương quan', 'Select correlation window')}
             className="inline-flex rounded-lg border border-stone-800 bg-[#0A0908] p-0.5"
           >
-            {WINDOW_OPTIONS.map((opt) => (
+            {windowOptions.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
@@ -334,18 +348,18 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
             type="button"
             onClick={() => void loadCorrelation(windowRange, true)}
             disabled={loading}
-            aria-label="Làm mới ma trận tương quan"
+            aria-label={t('Làm mới ma trận tương quan', 'Refresh correlation matrix')}
             className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-50 min-h-[36px]"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-amber-400' : ''}`} />
-            <span>Làm mới</span>
+            <span>{t('Làm mới', 'Refresh')}</span>
           </button>
         </div>
       </div>
 
       {error && (
         <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          {error} — Đang hiển thị ước lượng đồng pha tạm thời từ Market Scanner.
+          {error} — {t('Đang hiển thị ước lượng đồng pha tạm thời từ Market Scanner.', 'Showing live fallback estimates from Market Scanner.')}
         </div>
       )}
 
@@ -353,7 +367,7 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
       <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Cặp Đồng pha Mạnh nhất</span>
+            <span>{t('Cặp Đồng pha Mạnh nhất', 'Strongest Co-Moving Pair')}</span>
             <GitCompareArrows className="w-3.5 h-3.5 text-emerald-400" />
           </div>
           <div className="mt-1 flex items-baseline gap-2">
@@ -363,14 +377,14 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
           </div>
           <div className="mt-0.5 text-[11px] font-mono tabular-nums text-stone-300">
             {activeSummary.strongestPair
-              ? `r = +${activeSummary.strongestPair.correlation.toFixed(2)} · Di chuyển cùng chiều`
-              : 'Đang tính toán'}
+              ? `r = +${activeSummary.strongestPair.correlation.toFixed(2)} · ${t('Di chuyển cùng chiều', 'Moving together')}`
+              : t('Đang tính toán', 'Calculating')}
           </div>
         </div>
 
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Cặp Phân kỳ / Độc lập</span>
+            <span>{t('Cặp Phân kỳ / Độc lập', 'Least Correlated / Hedge Pair')}</span>
             <Unlink2 className="w-3.5 h-3.5 text-amber-400" />
           </div>
           <div className="mt-1 flex items-baseline gap-2">
@@ -380,14 +394,14 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
           </div>
           <div className="mt-0.5 text-[11px] font-mono tabular-nums text-stone-300">
             {activeSummary.weakestPair
-              ? `r = ${activeSummary.weakestPair.correlation >= 0 ? '+' : ''}${activeSummary.weakestPair.correlation.toFixed(2)} · Phân tán rủi ro`
-              : 'Đang tính toán'}
+              ? `r = ${activeSummary.weakestPair.correlation >= 0 ? '+' : ''}${activeSummary.weakestPair.correlation.toFixed(2)} · ${t('Phân tán rủi ro', 'Risk diversification')}`
+              : t('Đang tính toán', 'Calculating')}
           </div>
         </div>
 
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Tương quan TB Toàn rổ</span>
+            <span>{t('Tương quan TB Toàn rổ', 'Basket Mean Correlation')}</span>
             <Network className="w-3.5 h-3.5 text-amber-400" />
           </div>
           <div className="mt-1 text-base sm:text-lg font-bold font-mono tabular-nums text-amber-300">
@@ -396,23 +410,23 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
           </div>
           <div className="mt-0.5 text-[11px] text-stone-400 truncate">
             {activeSummary.avgMarketCorrelation >= 0.65
-              ? 'Thị trường đồng thuận vĩ mô cao'
+              ? t('Thị trường đồng thuận vĩ mô cao', 'High macro beta synchronization')
               : activeSummary.avgMarketCorrelation >= 0.35
-              ? 'Đồng pha vừa phải giữa các nhóm'
-              : 'Dòng tiền phân hóa mạnh'}
+              ? t('Đồng pha vừa phải giữa các nhóm', 'Moderate sector co-movement')
+              : t('Dòng tiền phân hóa mạnh', 'Strong capital decoupling')}
           </div>
         </div>
 
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Cặp Đồng pha (r ≥ 0.70)</span>
+            <span>{t('Cặp Đồng pha (r ≥ 0.70)', 'Tight Pairs (r ≥ 0.70)')}</span>
             <Layers className="w-3.5 h-3.5 text-orange-400" />
           </div>
           <div className="mt-1 text-base sm:text-lg font-bold font-mono tabular-nums text-stone-100">
             {activeSummary.strongPairsCount}/{activeSummary.totalOffDiagonalPairs}
           </div>
           <div className="mt-0.5 text-[11px] text-stone-400 truncate">
-            Cặp tài sản có xu hướng bám sát nhau
+            {t('Cặp tài sản có xu hướng bám sát nhau', 'Asset pairs moving tightly in tandem')}
           </div>
         </div>
       </div>
@@ -425,27 +439,27 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-sm bg-[#881337] border border-[#F43F5E]" />
-                <span>Nghịch (≤ -0.5)</span>
+                <span>{t('Nghịch (≤ -0.5)', 'Inverse (≤ -0.5)')}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-sm bg-[#0F172A] border border-[#334155]" />
-                <span>Độc lập (~0)</span>
+                <span>{t('Độc lập (~0)', 'Uncorrelated (~0)')}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-sm bg-[#0369A1] border border-[#38BDF8]" />
-                <span>Đồng pha (0.35–0.6)</span>
+                <span>{t('Đồng pha (0.35–0.6)', 'Positive (0.35–0.6)')}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-sm bg-[#065F46] border border-[#10B981]" />
-                <span>Rất mạnh (≥ 0.8)</span>
+                <span>{t('Rất mạnh (≥ 0.8)', 'Strong (≥ 0.8)')}</span>
               </span>
             </div>
-            <span className="text-stone-500">Nhấp ô bất kỳ để chọn tài sản tham chiếu</span>
+            <span className="text-stone-500">{t('Nhấp ô bất kỳ để chọn tài sản tham chiếu', 'Click any cell to set anchor asset')}</span>
           </div>
 
           {activeSummary.assets.length < 2 ? (
             <div className="h-[340px] flex items-center justify-center text-xs text-stone-400">
-              Đang đồng bộ dữ liệu nến đa tài sản...
+              {t('Đang đồng bộ dữ liệu nến đa tài sản...', 'Syncing multi-asset candle series...')}
             </div>
           ) : (
             <div
@@ -511,13 +525,13 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <div>
                 <div className="text-xs font-semibold text-stone-100">
-                  Mức độ Đồng pha so với{' '}
+                  {t('Mức độ Đồng pha so với', 'Co-Movement vs')}{' '}
                   <span className="font-mono text-amber-300">
                     {anchorAssetObj?.baseAsset ?? 'BTC'}
                   </span>
                 </div>
                 <div className="text-[11px] text-stone-400">
-                  Chọn đồng làm chuẩn để xem nhóm di chuyển cùng nhau
+                  {t('Chọn đồng làm chuẩn để xem nhóm di chuyển cùng nhau', 'Select anchor asset to rank correlated peers')}
                 </div>
               </div>
               {anchorAssetObj && (
@@ -527,7 +541,7 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
                   data-testid="corr-open-anchor-coin-btn"
                   className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-400/20"
                 >
-                  <span>Phân tích {anchorAssetObj.baseAsset}</span>
+                  <span>{t(`Phân tích ${anchorAssetObj.baseAsset}`, `Analyze ${anchorAssetObj.baseAsset}`)}</span>
                   <ArrowUpRight className="w-3 h-3" />
                 </button>
               )}
@@ -621,7 +635,7 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
           {/* Detected Co-movement Clusters */}
           <div className="border-t border-stone-800/80 pt-3 space-y-2">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
-              Cụm Tài sản Di chuyển Cùng nhau
+              {t('Cụm Tài sản Di chuyển Cùng nhau', 'Detected Co-Movement Clusters')}
             </div>
             {activeSummary.clusters.slice(0, 3).map((cluster) => (
               <div
@@ -638,14 +652,16 @@ export const CorrelationMatrixRechartsPanel: React.FC<CorrelationMatrixRechartsP
                         : 'text-amber-300'
                     }`}
                   >
-                    {cluster.label}
+                    {td(cluster.label)}
                   </span>
                   <span className="font-mono text-[11px] text-stone-300">
-                    r TB {cluster.avgInternalCorr.toFixed(2)}
+                    {t('r TB', 'Avg r')} {cluster.avgInternalCorr.toFixed(2)}
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] text-stone-300 leading-snug">
-                  {cluster.summaryVi}
+                  {locale === 'en'
+                    ? `${cluster.assets.join(' · ')} move tightly in tandem (internal r = ${cluster.avgInternalCorr.toFixed(2)}). Avoid stacking correlated exposure across this cluster.`
+                    : cluster.summaryVi}
                 </p>
               </div>
             ))}

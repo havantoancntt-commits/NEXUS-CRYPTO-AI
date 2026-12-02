@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as d3 from 'd3';
 import { Activity, RefreshCw, Sparkles, TrendingUp } from 'lucide-react';
 import { VolatilityForecastPoint, VolatilityForecastResult } from '../engine/types';
+import { AppLocale } from '../i18n/translations';
+import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
 import { formatPrice } from '../utils/format';
 
@@ -13,16 +15,16 @@ interface VolatilityForecastD3ChartProps {
 
 const FORECAST_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'LINKUSDT'];
 
-function formatClock(ts: number): string {
-  return new Date(ts).toLocaleTimeString('vi-VN', {
+function formatClock(ts: number, locale: AppLocale): string {
+  return new Date(ts).toLocaleTimeString(locale === 'en' ? 'en-US' : 'vi-VN', {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
   });
 }
 
-function formatOffsetLabel(offset: number): string {
-  if (offset === 0) return 'Hiện tại (0h)';
+function formatOffsetLabel(offset: number, locale: AppLocale): string {
+  if (offset === 0) return locale === 'en' ? 'Now (0h)' : 'Hiện tại (0h)';
   return offset > 0 ? `+${offset}h` : `${offset}h`;
 }
 
@@ -31,6 +33,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
   embedded = false,
   onSelectCoin,
 }) => {
+  const { locale, t, td } = useLocale();
   const [selectedSymbol, setSelectedSymbol] = useState<string>(propSymbol || 'BTCUSDT');
   const [forecast, setForecast] = useState<VolatilityForecastResult | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -60,16 +63,16 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
         const body = await fetchJsonSafe<VolatilityForecastResult>(
           `/api/market/volatility-forecast/${encodeURIComponent(sym)}${forceRefresh ? '?refresh=1' : ''}`,
           undefined,
-          'Không thể tải dữ liệu dự báo biến động 24h'
+          t('Không thể tải dữ liệu dự báo biến động 24h', 'Unable to load 24h volatility forecast')
         );
         setForecast(body);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Lỗi kết nối máy chủ dự báo biến động');
+        setError(err instanceof Error ? err.message : t('Lỗi kết nối máy chủ dự báo biến động', 'Volatility forecast server connection error'));
       } finally {
         setLoading(false);
       }
     },
-    []
+    [t]
   );
 
   useEffect(() => {
@@ -303,7 +306,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
       .attr('fill', '#FBBF24')
       .attr('font-size', '10px')
       .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
-      .text('HIỆN TẠI (0h)');
+      .text(t('HIỆN TẠI (0h)', 'NOW (0h)'));
 
     // Anchor node at 0h
     root
@@ -339,7 +342,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
         .attr('fill', '#FBBF24')
         .attr('font-size', '10px')
         .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
-        .text(`Đỉnh +${peakPoint.hourOffset}h (${peakPoint.volatilityPct.toFixed(1)}%)`);
+        .text(`${t('Đỉnh', 'Peak')} +${peakPoint.hourOffset}h (${peakPoint.volatilityPct.toFixed(1)}%)`);
     }
 
     // Axes
@@ -347,7 +350,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
     const xAxis = d3
       .axisBottom<Date>(xScale)
       .ticks(tickCountX)
-      .tickFormat((d) => formatClock(d.getTime()));
+      .tickFormat((d) => formatClock(d.getTime(), locale));
 
     const yAxis = d3
       .axisLeft<number>(yScale)
@@ -430,7 +433,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
         hoverDot.style('opacity', 0);
         setHoveredPoint(null);
       });
-  }, [forecast, chartWidth, embedded, combinedPoints]);
+  }, [forecast, chartWidth, embedded, combinedPoints, locale, t]);
 
   const regimeColor =
     forecast?.regimeLabel === 'BÙNG NỔ'
@@ -443,7 +446,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
 
   return (
     <section
-      aria-label="Biểu đồ dự báo biến động giá 24 giờ D3.js"
+      aria-label={t('Biểu đồ dự báo biến động giá 24 giờ D3.js', 'D3.js 24h Volatility Forecast Chart')}
       data-testid="d3-volatility-section"
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4"
     >
@@ -453,7 +456,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
           <div className="flex flex-wrap items-center gap-2">
             <TrendingUp className="w-5 h-5 text-amber-400" />
             <h3 className="text-base font-semibold text-stone-100">
-              Dự báo Chỉ số Biến động Giá 24h (Volatility Index · D3.js & AI)
+              {t('Dự báo Chỉ số Biến động Giá 24h (Volatility Index · D3.js & AI)', '24h Volatility Index Forecast (D3.js & AI)')}
             </h3>
             {forecast && (
               <span className="text-[11px] font-mono text-amber-300">
@@ -462,13 +465,16 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
             )}
           </div>
           <p className="text-xs text-stone-400 mt-1">
-            Đo lường biến động năm hóa thực tế 24h qua (-24h → 0h) kết hợp mô hình EWMA-Parkinson & AI dự báo 24h tới (0h → +24h).
+            {t(
+              'Đo lường biến động năm hóa thực tế 24h qua (-24h → 0h) kết hợp mô hình EWMA-Parkinson & AI dự báo 24h tới (0h → +24h).',
+              'Realized annualized volatility over the past 24h (-24h → 0h) combined with EWMA-Parkinson & AI forecasting for the next 24h (0h → +24h).'
+            )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {!propSymbol && (
-            <div className="flex items-center gap-1 overflow-x-auto" role="group" aria-label="Chọn cặp coin dự báo biến động">
+            <div className="flex items-center gap-1 overflow-x-auto" role="group" aria-label={t('Chọn cặp coin dự báo biến động', 'Select pair for volatility forecast')}>
               {FORECAST_SYMBOLS.map((sym) => (
                 <button
                   key={sym}
@@ -490,11 +496,11 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
             type="button"
             onClick={() => void loadForecast(selectedSymbol, true)}
             disabled={loading}
-            aria-label="Làm mới dự báo biến động 24h"
+            aria-label={t('Làm mới dự báo biến động 24h', 'Refresh 24h volatility forecast')}
             className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:bg-stone-800 disabled:opacity-50 min-h-[34px]"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${loading ? 'animate-spin' : ''}`} />
-            <span>Làm mới dự báo</span>
+            <span>{t('Làm mới dự báo', 'Refresh Forecast')}</span>
           </button>
         </div>
       </div>
@@ -504,44 +510,44 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
             <div className="text-stone-400 flex items-center justify-between">
-              <span>Biến động hiện tại (0h)</span>
+              <span>{t('Biến động hiện tại (0h)', 'Current Volatility (0h)')}</span>
               <span className="font-mono text-stone-500">{forecast.symbol.replace('USDT', '')}</span>
             </div>
             <div className="mt-1 text-lg font-bold font-mono tabular-nums text-orange-400">
               {forecast.currentVolPct.toFixed(1)}%
             </div>
             <div className="text-[11px] font-mono text-stone-400">
-              Giá: {formatPrice(forecast.currentPrice)}
+              {t('Giá:', 'Price:')} {formatPrice(forecast.currentPrice)}
             </div>
           </div>
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-            <div className="text-stone-400">Đỉnh dự báo 24h tới</div>
+            <div className="text-stone-400">{t('Đỉnh dự báo 24h tới', '24h Forecast Peak')}</div>
             <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-400">
               {forecast.peak24hVolPct.toFixed(1)}%
             </div>
             <div className="text-[11px] font-mono text-stone-400">
-              Mốc đỉnh dự kiến: +{forecast.peakHourOffset}h
+              {t('Mốc đỉnh dự kiến:', 'Projected Peak:')} +{forecast.peakHourOffset}h
             </div>
           </div>
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-            <div className="text-stone-400">Trung bình 24h tới vs 24h qua</div>
+            <div className="text-stone-400">{t('Trung bình 24h tới vs 24h qua', 'Next 24h Avg vs Past 24h')}</div>
             <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
               {forecast.avgForecastVolPct.toFixed(1)}%
             </div>
             <div className="text-[11px] font-mono text-stone-400">
-              Quá khứ 24h: {forecast.historicalAvgVolPct.toFixed(1)}%
+              {t('Quá khứ 24h:', 'Past 24h:')} {forecast.historicalAvgVolPct.toFixed(1)}%
             </div>
           </div>
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-            <div className="text-stone-400">Trạng thái Biến động</div>
+            <div className="text-stone-400">{t('Trạng thái Biến động', 'Volatility Regime')}</div>
             <div className={`mt-1 text-base font-bold ${regimeColor}`}>
-              {forecast.regimeLabel}
+              {td(forecast.regimeLabel)}
             </div>
             <div className="text-[11px] font-mono text-stone-400">
-              {forecast.dataQuality.candlesUsed} nến 1h · {forecast.dataQuality.source}
+              {forecast.dataQuality.candlesUsed} {t('nến 1h', '1h bars')} · {forecast.dataQuality.source}
             </div>
           </div>
         </div>
@@ -552,15 +558,15 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
         <div className="flex flex-wrap items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-4 h-0.5 bg-orange-400 inline-block" />
-            <span>Thực tế 24h qua (-24h → 0h)</span>
+            <span>{t('Thực tế 24h qua (-24h → 0h)', 'Realized Past 24h (-24h → 0h)')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-4 h-0.5 border-t-2 border-dashed border-amber-400 inline-block" />
-            <span>AI Dự báo 24h tới (0h → +24h)</span>
+            <span>{t('AI Dự báo 24h tới (0h → +24h)', 'AI Forecast Next 24h (0h → +24h)')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-2.5 rounded-xs bg-amber-400/25 border border-amber-400/40 inline-block" />
-            <span>Vùng tin cậy (±1σ)</span>
+            <span>{t('Vùng tin cậy (±1σ)', 'Confidence Band (±1σ)')}</span>
           </span>
         </div>
 
@@ -570,7 +576,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
             onClick={() => onSelectCoin(selectedSymbol)}
             className="text-amber-400 hover:text-amber-300 font-medium nexus-pressable"
           >
-            Mở phân tích sâu {selectedSymbol.replace('USDT', '')} →
+            {t(`Mở phân tích sâu ${selectedSymbol.replace('USDT', '')} →`, `Inspect ${selectedSymbol.replace('USDT', '')} →`)}
           </button>
         )}
       </div>
@@ -582,13 +588,13 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
       >
         {loading && !forecast && (
           <div className="h-[260px] flex items-center justify-center text-xs text-stone-400 nexus-skeleton rounded-md">
-            Đang tính toán chuỗi biến động lịch sử và tạo đường cong dự báo 24h...
+            {t('Đang tính toán chuỗi biến động lịch sử và tạo đường cong dự báo 24h...', 'Computing historical volatility series & generating 24h forecast curve...')}
           </div>
         )}
 
         {loading && forecast && forecast.symbol !== selectedSymbol && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0A0908]/75 backdrop-blur-[2px] text-xs font-medium text-amber-200">
-            Đang tổng hợp dữ liệu &amp; dự báo AI 24h cho {selectedSymbol.replace('USDT', '')}...
+            {t(`Đang tổng hợp dữ liệu & dự báo AI 24h cho ${selectedSymbol.replace('USDT', '')}...`, `Synthesizing 24h AI volatility forecast for ${selectedSymbol.replace('USDT', '')}...`)}
           </div>
         )}
 
@@ -604,7 +610,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
               className="inline-flex items-center gap-1.5 rounded-md border border-rose-400/40 bg-rose-900/40 px-3 py-1.5 text-xs font-medium text-rose-100 hover:bg-rose-800/50 transition-colors min-h-[36px]"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Thử lại ngay</span>
+              <span>{t('Thử lại ngay', 'Retry Now')}</span>
             </button>
           </div>
         )}
@@ -615,7 +621,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
               ref={svgRef}
               data-testid="d3-volatility-chart"
               role="img"
-              aria-label={`Biểu đồ đường D3.js dự báo chỉ số biến động 24 giờ cho ${forecast.symbol}`}
+              aria-label={t(`Biểu đồ đường D3.js dự báo chỉ số biến động 24 giờ cho ${forecast.symbol}`, `D3.js 24h volatility forecast chart for ${forecast.symbol}`)}
               className="block w-full select-none"
             />
 
@@ -632,12 +638,12 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
                 className="pointer-events-none absolute z-10 w-[188px] rounded-lg border border-stone-700 bg-[#0B1220]/95 px-3 py-2 text-[11px] shadow-xl backdrop-blur-sm"
               >
                 <div className="flex items-center justify-between font-mono text-stone-300">
-                  <span>{formatOffsetLabel(hoveredPoint.point.hourOffset)}</span>
-                  <span className="text-stone-400">{formatClock(hoveredPoint.point.timestamp)}</span>
+                  <span>{formatOffsetLabel(hoveredPoint.point.hourOffset, locale)}</span>
+                  <span className="text-stone-400">{formatClock(hoveredPoint.point.timestamp, locale)}</span>
                 </div>
                 <div className="mt-1 flex items-center justify-between font-mono tabular-nums">
                   <span className="text-stone-400">
-                    {hoveredPoint.point.kind === 'HISTORICAL' ? 'Thực tế:' : 'Dự báo AI:'}
+                    {hoveredPoint.point.kind === 'HISTORICAL' ? t('Thực tế:', 'Realized:') : t('Dự báo AI:', 'AI Forecast:')}
                   </span>
                   <span
                     className={`font-bold ${
@@ -651,7 +657,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
                   hoveredPoint.point.lowerBandPct !== undefined &&
                   hoveredPoint.point.upperBandPct !== undefined && (
                     <div className="mt-0.5 flex items-center justify-between font-mono tabular-nums text-[10px] text-stone-400">
-                      <span>Dải tin cậy:</span>
+                      <span>{t('Dải tin cậy:', 'Conf. Band:')}</span>
                       <span>
                         {hoveredPoint.point.lowerBandPct.toFixed(1)}% –{' '}
                         {hoveredPoint.point.upperBandPct.toFixed(1)}%
@@ -660,7 +666,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
                   )}
                 {hoveredPoint.point.price !== undefined && hoveredPoint.point.price > 0 && (
                   <div className="mt-0.5 flex items-center justify-between font-mono tabular-nums text-[10px] text-stone-400">
-                    <span>Giá đóng nến:</span>
+                    <span>{t('Giá đóng nến:', 'Close Price:')}</span>
                     <span>{formatPrice(hoveredPoint.point.price)}</span>
                   </div>
                 )}
@@ -676,19 +682,19 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
           <div className="lg:col-span-7 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
             <div className="flex items-center gap-1.5 font-semibold text-amber-300 mb-1">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Nhận định Mô hình Dự báo ({forecast.modelName})</span>
+              <span>{t('Nhận định Mô hình Dự báo', 'Forecast Model Assessment')} ({forecast.modelName})</span>
             </div>
-            <p className="text-stone-300 leading-relaxed">{forecast.aiRationaleVi}</p>
+            <p className="text-stone-300 leading-relaxed">{td(forecast.aiRationaleVi)}</p>
           </div>
           <div className="lg:col-span-5 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
             <div className="flex items-center gap-1.5 font-semibold text-stone-200 mb-1">
               <Activity className="w-3.5 h-3.5 text-amber-400" />
-              <span>Động lực Biến động chính</span>
+              <span>{t('Động lực Biến động chính', 'Key Volatility Drivers')}</span>
             </div>
             <ul className="space-y-1 text-stone-400">
               {forecast.drivers.map((drv, idx) => (
                 <li key={idx} className="leading-snug">
-                  · {drv}
+                  · {td(drv)}
                 </li>
               ))}
             </ul>

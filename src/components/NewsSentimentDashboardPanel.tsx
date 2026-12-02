@@ -28,6 +28,7 @@ import {
   scoreHeadlineText,
 } from '../engine/newsSentiment';
 import { NewsItem } from '../engine/types';
+import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
 
 interface NewsSentimentDashboardPanelProps {
@@ -80,6 +81,7 @@ interface CustomBarTooltipProps {
 }
 
 const DivergingSentimentTooltip: React.FC<CustomBarTooltipProps> = ({ active, payload }) => {
+  const { t, td } = useLocale();
   if (!active || !payload || payload.length === 0) return null;
   const pt = payload[0]?.payload;
   if (!pt) return null;
@@ -88,7 +90,7 @@ const DivergingSentimentTooltip: React.FC<CustomBarTooltipProps> = ({ active, pa
     <div className="max-w-[290px] rounded-xl border border-stone-700 bg-[#12100E]/95 p-3 shadow-2xl backdrop-blur-sm text-xs space-y-1.5">
       <div className="flex items-center justify-between gap-2 border-b border-stone-800 pb-1.5">
         <span className="font-mono text-[11px] text-stone-400">
-          {pt.source} · {pt.category}
+          {pt.source} · {td(pt.category)}
         </span>
         <span className={`font-mono tabular-nums font-bold ${getScoreTextClass(pt.score)}`}>
           {formatSignedScore(pt.score)}
@@ -96,8 +98,10 @@ const DivergingSentimentTooltip: React.FC<CustomBarTooltipProps> = ({ active, pa
       </div>
       <p className="text-stone-100 font-medium leading-snug line-clamp-3">{pt.fullTitle}</p>
       <div className="flex items-center justify-between text-[11px] text-stone-400 pt-0.5">
-        <span className={getScoreTextClass(pt.score)}>{pt.label}</span>
-        <span className="font-mono tabular-nums">{pt.ageMinutes} phút trước</span>
+        <span className={getScoreTextClass(pt.score)}>{td(pt.label)}</span>
+        <span className="font-mono tabular-nums">
+          {pt.ageMinutes} {t('phút trước', 'm ago')}
+        </span>
       </div>
     </div>
   );
@@ -113,6 +117,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
   news,
   onNewsUpdated,
 }) => {
+  const { t, td } = useLocale();
   const [localNews, setLocalNews] = useState<NewsItem[] | null>(null);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -155,13 +160,13 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
       const res = await fetchJsonSafe<{ items?: NewsItem[] }>(
         '/api/news',
         undefined,
-        'Không thể làm mới dữ liệu tiêu đề RSS'
+        t('Không thể làm mới dữ liệu tiêu đề RSS', 'Unable to refresh RSS headline feed')
       );
       const nextItems = Array.isArray(res.items) ? res.items : [];
       setLocalNews(nextItems);
       onNewsUpdated?.(nextItems);
     } catch (err) {
-      setRefreshError(err instanceof Error ? err.message : 'Lỗi kết nối nguồn tin tức');
+      setRefreshError(err instanceof Error ? err.message : t('Lỗi kết nối nguồn tin tức', 'News feed connection error'));
     } finally {
       setRefreshing(false);
     }
@@ -178,7 +183,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
 
   return (
     <section
-      aria-label="Phân tích Tâm lý Thị trường từ Tiêu đề Tin tức thang điểm -1 đến +1"
+      aria-label={t('Phân tích Tâm lý Thị trường từ Tiêu đề Tin tức thang điểm -1 đến +1', 'Headline Market Sentiment Analysis (-1 to +1 Scale)')}
       data-testid="news-sentiment-panel"
       className="scroll-mt-20 rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4 min-w-0 max-w-full overflow-hidden"
     >
@@ -188,11 +193,14 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
           <div className="flex flex-wrap items-center gap-2">
             <Newspaper className="w-5 h-5 text-amber-400 shrink-0" />
             <h3 className="text-base font-semibold text-stone-100">
-              Phân tích Tâm lý Tiêu đề Tin tức (Thang -1.00 đến +1.00)
+              {t('Phân tích Tâm lý Tiêu đề Tin tức (Thang -1.00 đến +1.00)', 'Headline Sentiment Analysis (-1.00 to +1.00 Scale)')}
             </h3>
           </div>
           <p className="text-xs text-stone-400 mt-1">
-            Chấm điểm NLP theo từ khóa định lượng, cụm ngữ cảnh &amp; đảo dấu phủ định từ {summary.totalCount} tiêu đề RSS đa nguồn · -1 Cực kỳ bi quan → +1 Cực kỳ lạc quan
+            {t(
+              `Chấm điểm NLP theo từ khóa định lượng, cụm ngữ cảnh & đảo dấu phủ định từ ${summary.totalCount} tiêu đề RSS đa nguồn · -1 Cực kỳ bi quan → +1 Cực kỳ lạc quan`,
+              `Quantitative NLP scoring with contextual modifiers & negation inversion across ${summary.totalCount} multi-source RSS headlines · -1 Extremely Bearish → +1 Extremely Bullish`
+            )}
           </p>
         </div>
 
@@ -204,13 +212,13 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
           className="nexus-pressable inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[36px]"
         >
           <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${refreshing ? 'animate-spin' : ''}`} />
-          <span>{refreshing ? 'Đang quét RSS...' : 'Làm mới RSS'}</span>
+          <span>{refreshing ? t('Đang quét RSS...', 'Scanning RSS...') : t('Làm mới RSS', 'Refresh RSS')}</span>
         </button>
       </div>
 
       {refreshError && (
         <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 px-3 py-2 text-xs text-amber-200">
-          {refreshError} — vẫn giữ nguyên bộ tiêu đề hiện có.
+          {refreshError} — {t('vẫn giữ nguyên bộ tiêu đề hiện có.', 'retaining existing headlines.')}
         </div>
       )}
 
@@ -219,7 +227,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
         <div className="xl:col-span-5 rounded-xl border border-stone-800/90 bg-[#0A0908] p-4 flex flex-col justify-between space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="text-xs text-stone-400">Chỉ số Tâm lý Tiêu đề (Trọng số)</div>
+              <div className="text-xs text-stone-400">{t('Chỉ số Tâm lý Tiêu đề (Trọng số)', 'Weighted Headline Sentiment Index')}</div>
               <div className="mt-1 flex items-baseline gap-2.5">
                 <span
                   data-testid="news-sentiment-weighted-score"
@@ -231,12 +239,12 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
                   data-testid="news-sentiment-overall-label"
                   className={`text-xs font-semibold ${getScoreTextClass(summary.weightedScore)}`}
                 >
-                  {summary.overallLabel}
+                  {td(summary.overallLabel)}
                 </span>
               </div>
             </div>
             <div className="text-right font-mono tabular-nums text-[11px]">
-              <div className="text-stone-400">TB đơn giản</div>
+              <div className="text-stone-400">{t('TB đơn giản', 'Simple Mean')}</div>
               <div className={`font-semibold mt-0.5 ${getScoreTextClass(summary.meanScore)}`}>
                 {formatSignedScore(summary.meanScore)}
               </div>
@@ -246,11 +254,11 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
           {/* Precision -1.00 .. +1.00 Spectrum Bar */}
           <div className="pt-2 pb-1">
             <div className="relative h-3.5 rounded-full overflow-hidden flex border border-stone-800 bg-stone-900">
-              <div className="w-[20%] bg-rose-500/80" title="-1.00 đến -0.60: Cực kỳ bi quan" />
-              <div className="w-[20%] bg-orange-400/80" title="-0.59 đến -0.20: Bi quan" />
-              <div className="w-[20%] bg-stone-500/60" title="-0.19 đến +0.19: Trung tính" />
-              <div className="w-[20%] bg-emerald-400/75" title="+0.20 đến +0.59: Lạc quan" />
-              <div className="w-[20%] bg-emerald-500/85" title="+0.60 đến +1.00: Cực kỳ lạc quan" />
+              <div className="w-[20%] bg-rose-500/80" title={t('-1.00 đến -0.60: Cực kỳ bi quan', '-1.00 to -0.60: Extremely Bearish')} />
+              <div className="w-[20%] bg-orange-400/80" title={t('-0.59 đến -0.20: Bi quan', '-0.59 to -0.20: Bearish')} />
+              <div className="w-[20%] bg-stone-500/60" title={t('-0.19 đến +0.19: Trung tính', '-0.19 to +0.19: Neutral')} />
+              <div className="w-[20%] bg-emerald-400/75" title={t('+0.20 đến +0.59: Lạc quan', '+0.20 to +0.59: Bullish')} />
+              <div className="w-[20%] bg-emerald-500/85" title={t('+0.60 đến +1.00: Cực kỳ lạc quan', '+0.60 to +1.00: Extremely Bullish')} />
 
               {/* Center 0.00 reference hairline */}
               <div className="absolute left-1/2 top-0 bottom-0 w-px bg-stone-100/70 -translate-x-1/2" />
@@ -262,7 +270,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
               <div
                 className="absolute top-1 -translate-x-1/2 flex flex-col items-center pointer-events-none"
                 style={{ left: `${meanLeftPct}%` }}
-                title={`Trung bình đơn giản: ${formatSignedScore(summary.meanScore)}`}
+                title={`${t('Trung bình đơn giản:', 'Simple Mean:')} ${formatSignedScore(summary.meanScore)}`}
               >
                 <span className="w-2 h-2 rounded-full border border-stone-200 bg-[#0A0908]" />
               </div>
@@ -292,51 +300,51 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400 border-t border-stone-800/80 pt-2.5">
-            <span>Cực kỳ bi quan (-1)</span>
-            <span className="text-stone-300">Trung tính (0)</span>
-            <span>Cực kỳ lạc quan (+1)</span>
+            <span>{t('Cực kỳ bi quan (-1)', 'Extremely Bearish (-1)')}</span>
+            <span className="text-stone-300">{t('Trung tính (0)', 'Neutral (0)')}</span>
+            <span>{t('Cực kỳ lạc quan (+1)', 'Extremely Bullish (+1)')}</span>
           </div>
         </div>
 
         {/* 4 Summary Metrics Grid */}
         <div className="xl:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="rounded-xl border border-stone-800/90 bg-[#0A0908] p-3.5 flex flex-col justify-between">
-            <div className="text-xs text-stone-400">Tổng tiêu đề quét</div>
+            <div className="text-xs text-stone-400">{t('Tổng tiêu đề quét', 'Headlines Scanned')}</div>
             <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-stone-100">
               {summary.totalCount}
             </div>
             <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-400 truncate">
-              +{summary.bullishCount} tích cực · -{summary.bearishCount} tiêu cực
+              +{summary.bullishCount} {t('tích cực', 'bullish')} · -{summary.bearishCount} {t('tiêu cực', 'bearish')}
             </div>
           </div>
 
           <div className="rounded-xl border border-stone-800/90 bg-[#0A0908] p-3.5 flex flex-col justify-between">
-            <div className="text-xs text-stone-400">Tỷ lệ Lạc / Bi quan</div>
+            <div className="text-xs text-stone-400">{t('Tỷ lệ Lạc / Bi quan', 'Bull / Bear Ratio')}</div>
             <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-amber-300">
               {summary.bullBearRatio !== null ? `${summary.bullBearRatio}x` : '—'}
             </div>
             <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-400 truncate">
-              Trung tính: {summary.neutralCount} tin
+              {t('Trung tính:', 'Neutral:')} {summary.neutralCount} {t('tin', 'items')}
             </div>
           </div>
 
           <div className="rounded-xl border border-stone-800/90 bg-[#0A0908] p-3.5 flex flex-col justify-between">
-            <div className="text-xs text-stone-400">Tiêu đề Lạc quan nhất</div>
+            <div className="text-xs text-stone-400">{t('Tiêu đề Lạc quan nhất', 'Most Bullish Headline')}</div>
             <div className="mt-2 text-xl font-bold font-mono tabular-nums text-emerald-400">
               {summary.strongestPositive ? formatSignedScore(summary.strongestPositive.score) : '0.00'}
             </div>
             <div className="mt-1 text-[11px] text-stone-400 line-clamp-2 leading-tight">
-              {summary.strongestPositive?.title || 'Chưa ghi nhận tin tăng giá nổi bật'}
+              {summary.strongestPositive?.title || t('Chưa ghi nhận tin tăng giá nổi bật', 'No standout bullish headlines yet')}
             </div>
           </div>
 
           <div className="rounded-xl border border-stone-800/90 bg-[#0A0908] p-3.5 flex flex-col justify-between">
-            <div className="text-xs text-stone-400">Tiêu đề Bi quan nhất</div>
+            <div className="text-xs text-stone-400">{t('Tiêu đề Bi quan nhất', 'Most Bearish Headline')}</div>
             <div className="mt-2 text-xl font-bold font-mono tabular-nums text-rose-400">
               {summary.strongestNegative ? formatSignedScore(summary.strongestNegative.score) : '0.00'}
             </div>
             <div className="mt-1 text-[11px] text-stone-400 line-clamp-2 leading-tight">
-              {summary.strongestNegative?.title || 'Chưa ghi nhận tin rủi ro nổi bật'}
+              {summary.strongestNegative?.title || t('Chưa ghi nhận tin rủi ro nổi bật', 'No standout bearish headlines yet')}
             </div>
           </div>
         </div>
@@ -348,27 +356,27 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div>
               <h4 className="text-xs font-semibold text-stone-200">
-                Biểu đồ Phân cực Tâm lý theo Chuỗi Tiêu đề Mới nhất
+                {t('Biểu đồ Phân cực Tâm lý theo Chuỗi Tiêu đề Mới nhất', 'Diverging Sentiment Polarity Across Latest Headlines')}
               </h4>
               <p className="text-[11px] text-stone-400">
-                Di chuột hoặc chạm vào cột để xem chi tiết tiêu đề và chọn lọc nhanh
+                {t('Di chuột hoặc chạm vào cột để xem chi tiết tiêu đề và chọn lọc nhanh', 'Hover or tap bars to inspect headline details and cross-filter')}
               </p>
             </div>
             <div className="flex items-center gap-3 text-[11px] font-mono text-stone-400">
               <span className="inline-flex items-center gap-1">
                 <span className="w-2 h-2 rounded-sm bg-emerald-400 inline-block" />
-                <span>Lạc quan (&gt;0)</span>
+                <span>{t('Lạc quan (>0)', 'Bullish (>0)')}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-2 h-2 rounded-sm bg-rose-500 inline-block" />
-                <span>Bi quan (&lt;0)</span>
+                <span>{t('Bi quan (<0)', 'Bearish (<0)')}</span>
               </span>
             </div>
           </div>
 
           {summary.chartSeries.length === 0 ? (
             <div className="h-[220px] flex items-center justify-center text-xs text-stone-400">
-              Chưa có dữ liệu tiêu đề tin tức để vẽ biểu đồ phân cực.
+              {t('Chưa có dữ liệu tiêu đề tin tức để vẽ biểu đồ phân cực.', 'No headline data available for polarity chart.')}
             </div>
           ) : (
             <div className="h-[220px] w-full" data-testid="news-sentiment-diverging-chart">
@@ -425,14 +433,14 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
         <div className="lg:col-span-5 rounded-xl border border-stone-800/90 bg-[#0A0908] p-4 flex flex-col justify-between space-y-4">
           <div className="space-y-2.5">
             <h4 className="text-xs font-semibold text-stone-200">
-              Phân bổ 5 Ngưỡng Tâm lý (-1.00 → +1.00)
+              {t('Phân bổ 5 Ngưỡng Tâm lý (-1.00 → +1.00)', '5-Tier Sentiment Distribution (-1.00 → +1.00)')}
             </h4>
             <div className="space-y-2">
               {summary.distribution.map((bucket) => (
                 <div key={bucket.tier} className="space-y-1">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="text-stone-300 font-medium truncate">
-                      {bucket.tier}{' '}
+                      {td(bucket.tier)}{' '}
                       <span className="font-mono text-[10px] text-stone-500">({bucket.rangeLabel})</span>
                     </span>
                     <span className="font-mono tabular-nums text-stone-200 shrink-0">
@@ -452,14 +460,14 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
 
           {summary.categoryBreakdown.length > 0 && (
             <div className="border-t border-stone-800/80 pt-3 space-y-2">
-              <div className="text-xs font-semibold text-stone-300">Tâm lý theo Nhóm chủ đề</div>
+              <div className="text-xs font-semibold text-stone-300">{t('Tâm lý theo Nhóm chủ đề', 'Sentiment by Topic Category')}</div>
               <div className="grid grid-cols-2 gap-2 text-[11px]">
                 {summary.categoryBreakdown.slice(0, 4).map((cat) => (
                   <div
                     key={cat.category}
                     className="flex items-center justify-between rounded-lg border border-stone-800/80 bg-[#12100E] px-2.5 py-1.5"
                   >
-                    <span className="text-stone-300 truncate">{cat.category} ({cat.count})</span>
+                    <span className="text-stone-300 truncate">{td(cat.category)} ({cat.count})</span>
                     <span className={`font-mono tabular-nums font-semibold ml-1.5 ${getScoreTextClass(cat.avgScore)}`}>
                       {formatSignedScore(cat.avgScore)}
                     </span>
@@ -479,14 +487,14 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
             <div
               className="flex flex-wrap items-center rounded-lg border border-stone-800 bg-[#12100E] p-1 gap-1 max-w-full"
               role="group"
-              aria-label="Lọc tiêu đề theo mức tâm lý"
+              aria-label={t('Lọc tiêu đề theo mức tâm lý', 'Filter headlines by sentiment tier')}
             >
               {(
                 [
-                  { id: 'ALL', label: `Tất cả (${summary.totalCount})` },
-                  { id: 'POSITIVE', label: `Lạc quan (${summary.bullishCount})` },
-                  { id: 'NEUTRAL', label: `Trung tính (${summary.neutralCount})` },
-                  { id: 'NEGATIVE', label: `Bi quan (${summary.bearishCount})` },
+                  { id: 'ALL', label: `${t('Tất cả', 'All')} (${summary.totalCount})` },
+                  { id: 'POSITIVE', label: `${t('Lạc quan', 'Bullish')} (${summary.bullishCount})` },
+                  { id: 'NEUTRAL', label: `${t('Trung tính', 'Neutral')} (${summary.neutralCount})` },
+                  { id: 'NEGATIVE', label: `${t('Bi quan', 'Bearish')} (${summary.bearishCount})` },
                 ] as const
               ).map((tab) => (
                 <button
@@ -506,7 +514,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
             </div>
 
             <label htmlFor="news-sentiment-category-select" className="sr-only">
-              Lọc theo danh mục tin tức
+              {t('Lọc theo danh mục tin tức', 'Filter by news category')}
             </label>
             <select
               id="news-sentiment-category-select"
@@ -516,7 +524,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
             >
               {categories.map((cat) => (
                 <option key={cat} value={cat}>
-                  {cat === 'ALL' ? 'Mọi chủ đề' : cat}
+                  {cat === 'ALL' ? t('Mọi chủ đề', 'All Categories') : td(cat)}
                 </option>
               ))}
             </select>
@@ -532,7 +540,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
                 className="inline-flex items-center gap-1 rounded-lg border border-stone-800 bg-[#12100E] px-2.5 py-1.5 text-xs text-stone-300 hover:text-amber-300 min-h-[34px]"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Đặt lại</span>
+                <span>{t('Đặt lại', 'Reset')}</span>
               </button>
             )}
           </div>
@@ -540,7 +548,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
           {/* Inline Custom Headline Tester */}
           <div className="flex-1 lg:max-w-md">
             <label htmlFor="custom-headline-sentiment-input" className="sr-only">
-              Kiểm thử chấm điểm tiêu đề tùy chọn
+              {t('Kiểm thử chấm điểm tiêu đề tùy chọn', 'Test custom headline sentiment scoring')}
             </label>
             <div className="relative flex items-center gap-2">
               <FlaskConical className="w-4 h-4 text-amber-400 absolute left-3 pointer-events-none" />
@@ -550,7 +558,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
                 type="text"
                 value={customHeadline}
                 onChange={(e) => setCustomHeadline(e.target.value)}
-                placeholder="Thử chấm điểm tiêu đề bất kỳ (Anh/Việt)..."
+                placeholder={t('Thử chấm điểm tiêu đề bất kỳ (Anh/Việt)...', 'Score any custom headline (EN/VI)...')}
                 className="w-full rounded-lg border border-stone-700/80 bg-[#12100E] pl-9 pr-3 py-2 text-xs text-stone-100 placeholder:text-stone-500 focus:border-amber-500/60 focus:outline-none min-h-[38px]"
               />
               {customHeadline && (
@@ -559,7 +567,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
                   onClick={() => setCustomHeadline('')}
                   className="text-xs text-stone-400 hover:text-stone-200 px-2 py-1.5 whitespace-nowrap"
                 >
-                  Xóa
+                  {t('Xóa', 'Clear')}
                 </button>
               )}
             </div>
@@ -569,7 +577,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
         {/* Sample quick-fill + Live Evaluation Readout */}
         {!customEvaluation ? (
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-stone-400 min-w-0 max-w-full">
-            <span>Mẫu thử nhanh:</span>
+            <span>{t('Mẫu thử nhanh:', 'Quick samples:')}</span>
             {SAMPLE_TEST_HEADLINES.map((sample, idx) => (
               <button
                 key={idx}
@@ -588,20 +596,20 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
           >
             <div className="space-y-1 min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-stone-400">Kết quả chấm điểm NLP:</span>
+                <span className="text-stone-400">{t('Kết quả chấm điểm NLP:', 'NLP Score Result:')}</span>
                 <span className={`font-mono tabular-nums font-bold text-sm ${getScoreTextClass(customEvaluation.score)}`}>
                   {formatSignedScore(customEvaluation.score)}
                 </span>
                 <span className={`font-semibold ${getScoreTextClass(customEvaluation.score)}`}>
-                  · {customEvaluation.label}
+                  · {td(customEvaluation.label)}
                 </span>
                 <span className="font-mono text-[11px] text-stone-500">
-                  (Độ rõ tín hiệu {customEvaluation.confidence}%)
+                  ({t('Độ rõ tín hiệu', 'Signal Clarity')} {customEvaluation.confidence}%)
                 </span>
               </div>
               {customEvaluation.matchedTokens.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-stone-400">
-                  <span>Từ khóa kích hoạt:</span>
+                  <span>{t('Từ khóa kích hoạt:', 'Matched Triggers:')}</span>
                   {customEvaluation.matchedTokens.slice(0, 6).map((tok, idx) => (
                     <span
                       key={`${tok.term}-${idx}`}
@@ -614,7 +622,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
                 </div>
               ) : (
                 <div className="text-[11px] text-stone-400">
-                  Không phát hiện từ khóa cực đoan; tiêu đề mang sắc thái trung tính (0.00).
+                  {t('Không phát hiện từ khóa cực đoan; tiêu đề mang sắc thái trung tính (0.00).', 'No extreme keywords detected; headline scores as neutral (0.00).')}
                 </div>
               )}
             </div>
@@ -625,7 +633,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
         {summary.totalCount === 0 ? (
           <div className="py-8 text-center space-y-2">
             <p className="text-xs text-stone-400">
-              Chưa có tiêu đề tin tức RSS nào được nạp vào hệ thống.
+              {t('Chưa có tiêu đề tin tức RSS nào được nạp vào hệ thống.', 'No RSS news headlines loaded yet.')}
             </p>
             <button
               type="button"
@@ -633,13 +641,13 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
               className="inline-flex items-center gap-1.5 rounded-lg nexus-cta-gold px-3.5 py-2 text-xs font-semibold"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Tải tin tức RSS ngay</span>
+              <span>{t('Tải tin tức RSS ngay', 'Load RSS Feed Now')}</span>
             </button>
           </div>
         ) : filteredItems.length === 0 ? (
           <div className="py-6 text-center space-y-2 border-t border-stone-800/80">
             <p className="text-xs text-stone-400">
-              Không có tiêu đề nào khớp bộ lọc tâm lý / chủ đề hiện tại.
+              {t('Không có tiêu đề nào khớp bộ lọc tâm lý / chủ đề hiện tại.', 'No headlines match the active sentiment or category filter.')}
             </p>
             <button
               type="button"
@@ -649,7 +657,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
               }}
               className="text-xs font-medium text-amber-300 hover:text-amber-200 underline underline-offset-2"
             >
-              Hiển thị lại tất cả {summary.totalCount} tiêu đề
+              {t(`Hiển thị lại tất cả ${summary.totalCount} tiêu đề`, `Show all ${summary.totalCount} headlines`)}
             </button>
           </div>
         ) : (
@@ -682,20 +690,22 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 text-[11px] text-stone-400 pl-6">
-                        <span className={`font-semibold ${getScoreTextClass(item.score)}`}>{item.label}</span>
+                        <span className={`font-semibold ${getScoreTextClass(item.score)}`}>{td(item.label)}</span>
                         <span aria-hidden="true">·</span>
                         <span>{item.source}</span>
                         <span aria-hidden="true">·</span>
-                        <span>{item.category}</span>
+                        <span>{td(item.category)}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">{item.ageMinutes} phút trước</span>
+                        <span className="font-mono tabular-nums">
+                          {item.ageMinutes} {t('phút trước', 'm ago')}
+                        </span>
                         {item.matchedTokens.length > 0 && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span className="font-mono text-[10px] text-stone-400 truncate max-w-full sm:max-w-[280px]">
                               {item.matchedTokens
                                 .slice(0, 3)
-                                .map((t) => `${t.polarity === 'positive' ? '+' : '-'}${t.term}`)
+                                .map((tok) => `${tok.polarity === 'positive' ? '+' : '-'}${tok.term}`)
                                 .join(', ')}
                             </span>
                           </>
@@ -708,7 +718,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
                       type="button"
                       onClick={() => setSelectedHeadlineId(isSelected ? null : item.id)}
                       aria-pressed={isSelected}
-                      aria-label={`Đánh dấu tiêu đề ${item.title} với điểm ${formatSignedScore(item.score)}`}
+                      aria-label={t(`Đánh dấu tiêu đề ${item.title} với điểm ${formatSignedScore(item.score)}`, `Select headline ${item.title} scored ${formatSignedScore(item.score)}`)}
                       className="flex items-center gap-3 pl-6 sm:pl-0 shrink-0 rounded-md px-1.5 py-1 hover:bg-stone-800/50 transition-colors"
                     >
                       <div className="w-24 h-2 rounded-full bg-stone-900 border border-stone-800 relative overflow-hidden">
@@ -753,7 +763,7 @@ export const NewsSentimentDashboardPanel: React.FC<NewsSentimentDashboardPanelPr
               onClick={() => setShowAllRows((prev) => !prev)}
               className="text-xs font-medium text-amber-300 hover:text-amber-200 py-1.5 px-3 rounded-lg border border-stone-800 bg-[#12100E] hover:border-amber-500/40"
             >
-              {showAllRows ? 'Thu gọn danh sách' : `Xem toàn bộ ${filteredItems.length} tiêu đề đã chấm điểm`}
+              {showAllRows ? t('Thu gọn danh sách', 'Collapse List') : t(`Xem toàn bộ ${filteredItems.length} tiêu đề đã chấm điểm`, `View all ${filteredItems.length} scored headlines`)}
             </button>
           </div>
         )}

@@ -22,6 +22,7 @@ import {
   OnChainFlowSummary,
   ScannerRow,
 } from '../engine/types';
+import { useLocale } from '../i18n/LocaleContext';
 import { formatPct, formatPrice } from '../utils/format';
 
 interface NexusCommandBriefingPanelProps {
@@ -41,15 +42,16 @@ interface RadarTooltipProps {
 }
 
 const AlphaRadarTooltip: React.FC<RadarTooltipProps> = ({ active, payload }) => {
+  const { t, td } = useLocale();
   if (!active || !payload || payload.length === 0 || !payload[0].payload) return null;
   const p = payload[0].payload;
   return (
     <div className="rounded-lg border border-stone-700 bg-[#0A0908]/95 px-3 py-2 text-xs shadow-xl max-w-[230px]">
-      <div className="font-semibold text-stone-100">{p.fullNameVi}</div>
+      <div className="font-semibold text-stone-100">{td(p.fullNameVi)}</div>
       <div className="mt-1 font-mono tabular-nums text-amber-300 font-bold">
-        Điểm: {p.score}/100 (Trọng số {p.weightPct}%)
+        {t('Điểm:', 'Score:')} {p.score}/100 ({t('Trọng số', 'Weight')} {p.weightPct}%)
       </div>
-      <div className="mt-0.5 text-stone-300">{p.signalVi}</div>
+      <div className="mt-0.5 text-stone-300">{td(p.signalVi)}</div>
     </div>
   );
 };
@@ -64,6 +66,7 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
   onOpenCoin,
   onQuickDebate,
 }) => {
+  const { t, td } = useLocale();
   const [onChain, setOnChain] = useState<OnChainFlowSummary | null>(null);
   const [sentiment, setSentiment] = useState<MarketSentimentAnalysis | null>(null);
 
@@ -113,7 +116,7 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
   return (
     <section
       data-testid="nexus-alpha-command-panel"
-      aria-label="Trung tâm Chỉ huy Hội tụ Alpha NEXUS"
+      aria-label={t('Trung tâm Chỉ huy Hội tụ Alpha NEXUS', 'NEXUS Alpha Confluence Command Center')}
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4"
     >
       {/* Header */}
@@ -122,11 +125,14 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
           <div className="flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />
             <h3 className="text-base sm:text-lg font-bold text-stone-100">
-              NEXUS Alpha Command Briefing · Hội tụ 6 Trụ cột Độc quyền
+              {t('NEXUS Alpha Command Briefing · Hội tụ 6 Trụ cột Độc quyền', 'NEXUS Alpha Command Briefing · 6-Pillar Confluence')}
             </h3>
           </div>
           <p className="mt-1 text-xs text-stone-400">
-            Tổng hợp đồng thời Cấu trúc Giá, Thuật toán Quant (Hurst/Kalman), On-chain, Tâm lý AI, Biến động & Chất lượng Thực thi đa sàn
+            {t(
+              'Tổng hợp đồng thời Cấu trúc Giá, Thuật toán Quant (Hurst/Kalman), On-chain, Tâm lý AI, Biến động & Chất lượng Thực thi đa sàn',
+              'Unified synthesis of Price Structure, Quant Models (Hurst/Kalman), On-chain Flow, AI Sentiment, Volatility & Multi-Exchange Execution'
+            )}
           </p>
         </div>
 
@@ -136,7 +142,7 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
             <span className="text-sm font-bold text-amber-300">{command.convictionIndex}/100</span>
           </div>
           <span className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${postureTone}`}>
-            {command.posture}
+            {td(command.posture)}
           </span>
         </div>
       </div>
@@ -147,9 +153,9 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
         <div className="lg:col-span-5 rounded-xl border border-stone-800 bg-[#0A0908] p-3.5 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-stone-200">
-              Dấu chân Hội tụ 6 Trụ cột Alpha
+              {t('Dấu chân Hội tụ 6 Trụ cột Alpha', '6-Pillar Alpha Confluence Footprint')}
             </span>
-            <span className="text-[11px] font-mono text-amber-300">{command.directionalEdgeVi}</span>
+            <span className="text-[11px] font-mono text-amber-300">{td(command.directionalEdgeVi)}</span>
           </div>
 
           <div className="h-[245px] w-full">
@@ -180,7 +186,7 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
             </ResponsiveContainer>
           </div>
 
-          <p className="text-[11px] text-stone-400 leading-relaxed">{command.executiveBriefingVi}</p>
+          <p className="text-[11px] text-stone-400 leading-relaxed">{td(command.executiveBriefingVi)}</p>
         </div>
 
         {/* Right Side: Playbook & 6 Pillar Matrix */}
@@ -188,19 +194,19 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
           {/* Playbook Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 flex sm:block items-center justify-between">
-              <div className="text-[11px] text-stone-400">Giải ngân Khả dụng</div>
+              <div className="text-[11px] text-stone-400">{t('Giải ngân Khả dụng', 'Deployable Capital')}</div>
               <div className="sm:mt-1 text-base sm:text-lg font-bold font-mono tabular-nums text-amber-300">
                 {command.capitalDeploymentPct}% NAV
               </div>
             </div>
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 flex sm:block items-center justify-between">
-              <div className="text-[11px] text-stone-400">Trần Đòn bẩy</div>
+              <div className="text-[11px] text-stone-400">{t('Trần Đòn bẩy', 'Leverage Cap')}</div>
               <div className="sm:mt-1 text-base sm:text-lg font-bold font-mono tabular-nums text-stone-100">
                 {command.suggestedLeverageCap}
               </div>
             </div>
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 flex sm:block items-center justify-between">
-              <div className="text-[11px] text-stone-400">Rủi ro Tối đa / Lệnh</div>
+              <div className="text-[11px] text-stone-400">{t('Rủi ro Tối đa / Lệnh', 'Max Risk / Trade')}</div>
               <div className="sm:mt-1 text-base sm:text-lg font-bold font-mono tabular-nums text-amber-300">
                 {command.suggestedRiskPerTradePct}% NAV
               </div>
@@ -239,7 +245,7 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
                       style={{ width: `${p.score}%` }}
                     />
                   </div>
-                  <div className="mt-1.5 text-[11px] text-stone-400 truncate">{p.signalVi}</div>
+                  <div className="mt-1.5 text-[11px] text-stone-400 truncate">{td(p.signalVi)}</div>
                 </div>
               );
             })}
@@ -249,13 +255,13 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 space-y-1.5">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-200">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Giao thức Hành động Thực chiến</span>
+              <span>{t('Giao thức Hành động Thực chiến', 'Tactical Execution Protocol')}</span>
             </div>
             <ul className="space-y-1 text-xs text-stone-300">
               {command.actionChecklistVi.map((item, idx) => (
                 <li key={idx} className="flex items-start gap-2">
                   <span className="font-mono text-amber-400 shrink-0">0{idx + 1}.</span>
-                  <span>{item}</span>
+                  <span>{td(item)}</span>
                 </li>
               ))}
             </ul>
@@ -269,17 +275,20 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
           <div className="flex items-center gap-2">
             <Crosshair className="w-4 h-4 text-amber-400" />
             <h4 className="text-sm font-semibold text-stone-100">
-              Top 3 Thiết lập Alpha Bất đối xứng (Lợi nhuận kỳ vọng / Rủi ro vượt trội)
+              {t(
+                'Top 3 Thiết lập Alpha Bất đối xứng (Lợi nhuận kỳ vọng / Rủi ro vượt trội)',
+                'Top 3 Asymmetric Alpha Setups (Superior Expected Return / Risk)'
+              )}
             </h4>
           </div>
           <span className="text-[11px] font-mono text-stone-400">
-            Xếp hạng theo Clarity · Hurst · Kalman Z · Thanh khoản
+            {t('Xếp hạng theo Clarity · Hurst · Kalman Z · Thanh khoản', 'Ranked by Clarity · Hurst · Kalman Z · Liquidity')}
           </span>
         </div>
 
         {command.topAsymmetricSetups.length === 0 ? (
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-4 text-xs text-stone-400">
-            Đang quét danh sách cặp giao dịch để xếp hạng cơ hội bất đối xứng...
+            {t('Đang quét danh sách cặp giao dịch để xếp hạng cơ hội bất đối xứng...', 'Scanning market pairs to rank asymmetric alpha opportunities...')}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -335,14 +344,14 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
                       onClick={() => onOpenCoin(setup.symbol)}
                       className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-stone-700 bg-[#12100E] px-2.5 py-2 text-xs font-medium text-stone-200 hover:border-amber-500/50 hover:text-amber-200 min-h-[36px]"
                     >
-                      <span>Soi L2 & Chart</span>
+                      <span>{t('Soi L2 & Chart', 'Inspect L2 & Chart')}</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => onQuickDebate(setup.symbol)}
                       className="inline-flex items-center justify-center gap-1.5 rounded-lg nexus-cta-gold px-2.5 py-2 text-xs font-semibold min-h-[36px]"
-                      aria-label={`Tranh luận 15 AI cho ${setup.baseAsset}`}
+                      aria-label={t(`Tranh luận 15 AI cho ${setup.baseAsset}`, `Run 15 AI debate for ${setup.baseAsset}`)}
                     >
                       <Cpu className="w-3.5 h-3.5" />
                       <span>15 AI</span>

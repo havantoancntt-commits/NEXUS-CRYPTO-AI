@@ -145,6 +145,7 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
     takeProfit: number;
     riskUsd: number;
     barsHeld: number;
+    entryFeeUsd: number;
   }
 
   let openPos: OpenPos | null = null;
@@ -194,9 +195,10 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
         const fundingCost =
           (openPos.entryPrice * openPos.qty) * (config.fundingRatePer8hPct / 100) * fundingPeriods;
 
-        const netPnl = grossPnl - exitFee - Math.max(0, fundingCost);
+        const equityDelta = grossPnl - exitFee - Math.max(0, fundingCost);
+        const netPnl = equityDelta - openPos.entryFeeUsd;
         totalFeesPaidUsd += exitFee;
-        equity += netPnl;
+        equity += equityDelta;
 
         const notional = openPos.entryPrice * openPos.qty;
         const pnlPct = notional > 0 ? (netPnl / notional) * 100 : 0;
@@ -282,6 +284,7 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
             takeProfit,
             riskUsd,
             barsHeld: 0,
+            entryFeeUsd: entryFee,
           };
         }
       }
@@ -298,9 +301,13 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
         ? (exitPrice - openPos.entryPrice) * openPos.qty
         : (openPos.entryPrice - exitPrice) * openPos.qty;
     const exitFee = exitPrice * openPos.qty * feeMult;
-    const netPnl = grossPnl - exitFee;
+    const fundingPeriods = openPos.barsHeld / 8;
+    const fundingCost =
+      openPos.entryPrice * openPos.qty * (config.fundingRatePer8hPct / 100) * fundingPeriods;
+    const equityDelta = grossPnl - exitFee - Math.max(0, fundingCost);
+    const netPnl = equityDelta - openPos.entryFeeUsd;
     totalFeesPaidUsd += exitFee;
-    equity += netPnl;
+    equity += equityDelta;
     const notional = openPos.entryPrice * openPos.qty;
     trades.push({
       entryTime: openPos.entryTime,
@@ -313,7 +320,14 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
       rMultiple: openPos.riskUsd > 0 ? Number((netPnl / openPos.riskUsd).toFixed(2)) : 0,
       exitReason: 'END_OF_DATA',
     });
-    equityCurve.push({ time: lastBar.time, equity: Number(equity.toFixed(2)), drawdownPct: 0 });
+    if (equity > peakEquity) peakEquity = equity;
+    const endDdPct = peakEquity > 0 ? ((peakEquity - equity) / peakEquity) * 100 : 0;
+    if (endDdPct > maxDrawdownPct) maxDrawdownPct = endDdPct;
+    equityCurve.push({
+      time: lastBar.time,
+      equity: Number(equity.toFixed(2)),
+      drawdownPct: Number(endDdPct.toFixed(2)),
+    });
   }
 
   const wins = trades.filter((t) => t.pnlUsd > 0);

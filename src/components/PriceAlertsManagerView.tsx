@@ -28,10 +28,11 @@ import {
   PriceAlertRule,
   ScannerRow,
 } from '../engine/types';
-import { formatFullDateTimeVi, formatPrice, formatTimeVi } from '../utils/format';
+import { formatPrice } from '../utils/format';
 import { BrowserPushPermission } from '../utils/notifications';
 import { PaperOrderDraft } from './PaperTradingView';
 import { PWAInstallButton } from './PWAInstallButton';
+import { useLocale } from '../i18n/LocaleContext';
 
 export interface PriceAlertDraft {
   symbol: string;
@@ -99,6 +100,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
   onOpenCoin,
   onOpenPaperTrade,
 }) => {
+  const { t, td, fmtFullDateTime, fmtShortDateTime } = useLocale();
   const symbolOptions = useMemo(() => {
     const base = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'LINKUSDT', 'AVAXUSDT', 'PEPEUSDT'];
     for (const r of scannerRows.slice(0, 25)) {
@@ -156,7 +158,10 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
     setPanelTab('rules');
     setFormMsg({
       type: 'ok',
-      text: `Đã nạp cặp ${draft.symbol} để thiết lập ngưỡng cảnh báo điểm vào lệnh.`,
+      text: t(
+        `Đã nạp cặp ${draft.symbol} để thiết lập ngưỡng cảnh báo điểm vào lệnh.`,
+        `Loaded ${draft.symbol} to configure an entry price alert.`
+      ),
     });
     onClearDraft?.();
   }, [draft]);
@@ -200,11 +205,14 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
     if (res.ok) {
       setFormMsg({
         type: 'ok',
-        text: `Đã lưu ngưỡng theo dõi ${symbol}. Hệ thống đang đối chiếu giá trực tiếp mỗi giây.`,
+        text: t(
+          `Đã lưu ngưỡng theo dõi ${symbol}. Hệ thống đang đối chiếu giá trực tiếp mỗi giây.`,
+          `Saved ${symbol} price alert rule. Monitoring live market feed every second.`
+        ),
       });
       setNote('');
     } else {
-      setFormMsg({ type: 'err', text: res.error || 'Không thể tạo ngưỡng giá.' });
+      setFormMsg({ type: 'err', text: res.error || t('Không thể tạo ngưỡng giá.', 'Unable to create alert rule.') });
     }
   };
 
@@ -223,9 +231,9 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
   );
 
   const conditionBadge = (cond: PriceAlertCondition) => {
-    if (cond === 'ABOVE') return 'Vượt lên >=';
-    if (cond === 'BELOW') return 'Giảm xuống <=';
-    return 'Vào Entry Zone';
+    if (cond === 'ABOVE') return t('Vượt lên >=', 'Crosses Above >=');
+    if (cond === 'BELOW') return t('Giảm xuống <=', 'Drops Below <=');
+    return t('Vào Entry Zone', 'Enters Zone');
   };
 
   return (
@@ -236,11 +244,14 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
           <div className="flex items-center gap-2">
             <BellRing className="w-4 h-4 text-amber-400" />
             <h3 className="text-sm font-semibold text-stone-100">
-              Trung tâm Ngưỡng Giá Tùy chỉnh & Thông báo Đẩy (Push Alerts)
+              {t('Trung tâm Ngưỡng Giá Tùy chỉnh & Thông báo Đẩy (Push Alerts)', 'Custom Price Alerts & Push Notification Center')}
             </h3>
           </div>
           <p className="text-xs text-stone-400">
-            Theo dõi {activeCount} ngưỡng đang canh · {triggeredCount} ngưỡng đã chạm · {unreadCount} thông báo chưa đọc
+            {t(
+              `Theo dõi ${activeCount} ngưỡng đang canh · ${triggeredCount} ngưỡng đã chạm · ${unreadCount} thông báo chưa đọc`,
+              `Watching ${activeCount} active rules · ${triggeredCount} triggered · ${unreadCount} unread alerts`
+            )}
           </p>
         </div>
 
@@ -257,7 +268,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
             ) : (
               <VolumeX className="w-3.5 h-3.5 text-stone-400" />
             )}
-            <span>{soundEnabled ? 'Âm báo: Bật' : 'Âm báo: Tắt'}</span>
+            <span>{soundEnabled ? t('Âm báo: Bật', 'Sound: On') : t('Âm báo: Tắt', 'Sound: Off')}</span>
           </button>
 
           {pushPermission === 'default' && (
@@ -267,24 +278,27 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg nexus-cta-gold px-3 py-2 text-xs font-semibold min-h-[38px]"
             >
               <Bell className="w-3.5 h-3.5" />
-              <span>Bật Push Trình duyệt</span>
+              <span>{t('Bật Push Trình duyệt', 'Enable Browser Push')}</span>
             </button>
           )}
 
           {pushPermission === 'denied' && (
             <span
-              title="Trình duyệt đang chặn thông báo hệ thống; thông báo đẩy In-App vẫn hoạt động theo thời gian thực."
+              title={t(
+                'Trình duyệt đang chặn thông báo hệ thống; thông báo đẩy In-App vẫn hoạt động theo thời gian thực.',
+                'Browser OS notifications are blocked; real-time In-App alerts remain active.'
+              )}
               className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 text-xs text-stone-400 min-h-[38px]"
             >
               <BellOff className="w-3.5 h-3.5 text-stone-500" />
-              <span>Push OS bị chặn · Dùng In-App</span>
+              <span>{t('Push OS bị chặn · Dùng In-App', 'OS Push Blocked · In-App Active')}</span>
             </span>
           )}
 
           {pushPermission === 'granted' && (
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300 min-h-[38px]">
               <Check className="w-3.5 h-3.5" />
-              <span>Push Trình duyệt: Đã bật</span>
+              <span>{t('Push Trình duyệt: Đã bật', 'Browser Push: Enabled')}</span>
             </span>
           )}
 
@@ -294,7 +308,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 text-xs font-medium text-amber-300 hover:bg-stone-800 min-h-[38px]"
           >
             <BellRing className="w-3.5 h-3.5" />
-            <span>Gửi thông báo thử</span>
+            <span>{t('Gửi thông báo thử', 'Send Test Alert')}</span>
           </button>
         </div>
       </div>
@@ -309,17 +323,17 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
           <div className="flex items-center justify-between border-b border-stone-800/80 pb-2.5">
             <div className="flex items-center gap-2">
               <Plus className="w-4 h-4 text-amber-400" />
-              <h4 className="text-sm font-semibold text-stone-100">Đặt Ngưỡng Giá Mới</h4>
+              <h4 className="text-sm font-semibold text-stone-100">{t('Đặt Ngưỡng Giá Mới', 'New Price Alert Rule')}</h4>
             </div>
             <span className="font-mono text-xs text-amber-300">
-              {livePrice > 0 ? `TT: ${formatPrice(livePrice)}` : 'Đang nạp giá'}
+              {livePrice > 0 ? `${t('TT:', 'Mkt:')} ${formatPrice(livePrice)}` : t('Đang nạp giá', 'Loading')}
             </span>
           </div>
 
           {/* Symbol & Suggested Entry Side */}
           <div className="grid grid-cols-2 gap-2.5 text-xs">
             <div>
-              <label htmlFor="pa-symbol" className="block text-stone-400 mb-1">Cặp tiền điện tử</label>
+              <label htmlFor="pa-symbol" className="block text-stone-400 mb-1">{t('Cặp tiền điện tử', 'Crypto Pair')}</label>
               <select
                 id="pa-symbol"
                 value={symbol}
@@ -343,28 +357,28 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
             </div>
 
             <div>
-              <label htmlFor="pa-side" className="block text-stone-400 mb-1">Hướng điểm vào lệnh</label>
+              <label htmlFor="pa-side" className="block text-stone-400 mb-1">{t('Hướng điểm vào lệnh', 'Bias Direction')}</label>
               <select
                 id="pa-side"
                 value={suggestedSide}
                 onChange={(e) => setSuggestedSide(e.target.value as 'NONE' | 'LONG' | 'SHORT')}
                 className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 text-stone-100 min-h-[40px]"
               >
-                <option value="NONE">Chỉ theo dõi giá</option>
-                <option value="LONG">Điểm vào LONG</option>
-                <option value="SHORT">Điểm vào SHORT</option>
+                <option value="NONE">{t('Chỉ theo dõi giá', 'Price Watch Only')}</option>
+                <option value="LONG">{t('Điểm vào LONG', 'LONG Entry')}</option>
+                <option value="SHORT">{t('Điểm vào SHORT', 'SHORT Entry')}</option>
               </select>
             </div>
           </div>
 
           {/* Condition Type */}
           <div className="text-xs">
-            <span className="block text-stone-400 mb-1">Điều kiện kích hoạt</span>
+            <span className="block text-stone-400 mb-1">{t('Điều kiện kích hoạt', 'Trigger Condition')}</span>
             <div className="grid grid-cols-3 gap-1.5">
               {(
                 [
-                  { id: 'ABOVE' as const, label: 'Vượt lên >=' },
-                  { id: 'BELOW' as const, label: 'Giảm xuống <=' },
+                  { id: 'ABOVE' as const, label: t('Vượt lên >=', 'Above >=') },
+                  { id: 'BELOW' as const, label: t('Giảm xuống <=', 'Below <=') },
                   { id: 'CROSS_ENTRY_ZONE' as const, label: 'Entry Zone' },
                 ] as const
               ).map((c) => (
@@ -386,7 +400,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
 
           {/* Quick % Presets */}
           <div className="space-y-1 text-xs">
-            <span className="block text-stone-400">Chọn nhanh biên độ so với giá hiện tại</span>
+            <span className="block text-stone-400">{t('Chọn nhanh biên độ so với giá hiện tại', 'Quick % offset from live price')}</span>
             <div className="grid grid-cols-6 gap-1 font-mono">
               {[-5, -3, -1.5, 1.5, 3, 5].map((pct) => (
                 <button
@@ -405,7 +419,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
           {condition === 'CROSS_ENTRY_ZONE' ? (
             <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div>
-                <label htmlFor="pa-zmin" className="block text-stone-400 mb-1">Vùng Entry Thấp ($)</label>
+                <label htmlFor="pa-zmin" className="block text-stone-400 mb-1">{t('Vùng Entry Thấp ($)', 'Entry Zone Low ($)')}</label>
                 <input
                   id="pa-zmin"
                   type="number"
@@ -416,7 +430,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                 />
               </div>
               <div>
-                <label htmlFor="pa-zmax" className="block text-stone-400 mb-1">Vùng Entry Cao ($)</label>
+                <label htmlFor="pa-zmax" className="block text-stone-400 mb-1">{t('Vùng Entry Cao ($)', 'Entry Zone High ($)')}</label>
                 <input
                   id="pa-zmax"
                   type="number"
@@ -430,7 +444,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
           ) : (
             <div className="text-xs">
               <label htmlFor="pa-target" className="block text-stone-400 mb-1">
-                Ngưỡng giá kích hoạt ($)
+                {t('Ngưỡng giá kích hoạt ($)', 'Target Trigger Price ($)')}
               </label>
               <input
                 id="pa-target"
@@ -446,15 +460,15 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
           {/* Repeat Mode & Push Toggle */}
           <div className="grid grid-cols-2 gap-2.5 text-xs">
             <div>
-              <label htmlFor="pa-repeat" className="block text-stone-400 mb-1">Tần suất báo</label>
+              <label htmlFor="pa-repeat" className="block text-stone-400 mb-1">{t('Tần suất báo', 'Repeat Mode')}</label>
               <select
                 id="pa-repeat"
                 value={repeatMode}
                 onChange={(e) => setRepeatMode(e.target.value as 'ONCE' | 'RECURRING')}
                 className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 text-stone-100 min-h-[40px]"
               >
-                <option value="ONCE">Báo 1 lần</option>
-                <option value="RECURRING">Lặp lại (5 phút/lần)</option>
+                <option value="ONCE">{t('Báo 1 lần', 'Trigger Once')}</option>
+                <option value="RECURRING">{t('Lặp lại (5 phút/lần)', 'Recurring (Every 5m)')}</option>
               </select>
             </div>
             <div className="flex items-end">
@@ -477,14 +491,14 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
           {/* Note */}
           <div className="text-xs">
             <label htmlFor="pa-note" className="block text-stone-400 mb-1">
-              Ghi chú kế hoạch vào lệnh (tùy chọn)
+              {t('Ghi chú kế hoạch vào lệnh (tùy chọn)', 'Trade Plan Note (optional)')}
             </label>
             <input
               id="pa-note"
               type="text"
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Ví dụ: Hồi về Order Block H1 thì mở Long 5x..."
+              placeholder={t('Ví dụ: Hồi về Order Block H1 thì mở Long 5x...', 'e.g. Pullback into H1 Order Block for 5x Long...')}
               className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 text-stone-100 placeholder:text-stone-500 min-h-[40px]"
             />
           </div>
@@ -508,7 +522,9 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
             className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg nexus-cta-gold py-2.5 text-xs font-bold disabled:opacity-50 min-h-[42px]"
           >
             <Bell className="w-4 h-4" />
-            <span>{submitting ? 'Đang lưu ngưỡng...' : `Tạo ngưỡng theo dõi ${symbol}`}</span>
+            <span>
+              {submitting ? t('Đang lưu ngưỡng...', 'Saving rule...') : t(`Tạo ngưỡng theo dõi ${symbol}`, `Create Alert Rule (${symbol})`)}
+            </span>
           </button>
         </form>
 
@@ -523,7 +539,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                   panelTab === 'rules' ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
                 }`}
               >
-                Ngưỡng giá ({rules.length})
+                {t('Ngưỡng giá', 'Alert Rules')} ({rules.length})
               </button>
               <button
                 type="button"
@@ -532,7 +548,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                   panelTab === 'history' ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
                 }`}
               >
-                Danh sách Thông báo Đẩy ({alerts.length})
+                {t('Danh sách Thông báo Đẩy', 'Push History')} ({alerts.length})
               </button>
             </div>
 
@@ -540,10 +556,10 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
               <div className="flex items-center gap-1 text-[11px]">
                 {(
                   [
-                    { id: 'ALL' as const, label: 'Tất cả' },
-                    { id: 'ACTIVE' as const, label: 'Đang canh' },
-                    { id: 'TRIGGERED' as const, label: 'Đã chạm' },
-                    { id: 'PAUSED' as const, label: 'Tạm dừng' },
+                    { id: 'ALL' as const, label: t('Tất cả', 'All') },
+                    { id: 'ACTIVE' as const, label: t('Đang canh', 'Watching') },
+                    { id: 'TRIGGERED' as const, label: t('Đã chạm', 'Triggered') },
+                    { id: 'PAUSED' as const, label: t('Tạm dừng', 'Paused') },
                   ] as const
                 ).map((f) => (
                   <button
@@ -568,14 +584,14 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                   className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  <span>Đọc tất cả</span>
+                  <span>{t('Đọc tất cả', 'Mark All Read')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={onClearReadAlerts}
                   className="text-stone-400 hover:text-rose-300"
                 >
-                  Xóa đã đọc
+                  {t('Xóa đã đọc', 'Clear Read')}
                 </button>
               </div>
             )}
@@ -589,7 +605,10 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                   data-testid="price-rules-empty"
                   className="rounded-lg border border-stone-800 bg-[#0A0908] px-4 py-10 text-center text-xs text-stone-400"
                 >
-                  Chưa có ngưỡng giá tùy chỉnh nào trong bộ lọc này. Hãy đặt ngưỡng bên trái để hệ thống canh điểm vào lệnh theo thời gian thực.
+                  {t(
+                    'Chưa có ngưỡng giá tùy chỉnh nào trong bộ lọc này. Hãy đặt ngưỡng bên trái để hệ thống canh điểm vào lệnh theo thời gian thực.',
+                    'No custom price rules in this filter. Create a threshold on the left to track entry points in real time.'
+                  )}
                 </div>
               ) : (
                 filteredRules.map((rule) => {
@@ -636,10 +655,10 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                             }`}
                           >
                             {rule.status === 'ACTIVE'
-                              ? 'ĐANG CANH'
+                              ? t('ĐANG CANH', 'WATCHING')
                               : rule.status === 'TRIGGERED'
-                              ? 'ĐÃ CHẠM NGƯỠNG'
-                              : 'TẠM DỪNG'}
+                              ? t('ĐÃ CHẠM NGƯỠNG', 'TRIGGERED')
+                              : t('TẠM DỪNG', 'PAUSED')}
                           </span>
                         </div>
 
@@ -665,37 +684,39 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                           />
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-stone-400">
-                          <span>Giá TT: {formatPrice(cur)}</span>
+                          <span>{t('Giá TT:', 'Mkt:')} {formatPrice(cur)}</span>
                           <span className={distPct === 0 ? 'text-emerald-400 font-semibold' : 'text-amber-300'}>
                             {distPct === 0
-                              ? 'Đang nằm trong vùng kích hoạt'
-                              : `Cách ngưỡng ${distPct > 0 ? '+' : ''}${distPct}%`}
+                              ? t('Đang nằm trong vùng kích hoạt', 'Inside trigger zone')
+                              : t(`Cách ngưỡng ${distPct > 0 ? '+' : ''}${distPct}%`, `Distance ${distPct > 0 ? '+' : ''}${distPct}%`)}
                           </span>
                           <span>
-                            {rule.repeatMode === 'RECURRING' ? `Lặp 5p (${rule.triggerCount} lần)` : '1 lần'}
+                            {rule.repeatMode === 'RECURRING'
+                              ? t(`Lặp 5p (${rule.triggerCount} lần)`, `5m Repeat (${rule.triggerCount}x)`)
+                              : t('1 lần', 'Once')}
                           </span>
                         </div>
                       </div>
 
-                      {rule.note && <div className="text-[11px] text-stone-300">Ghi chú: {rule.note}</div>}
+                      {rule.note && <div className="text-[11px] text-stone-300">{t('Ghi chú:', 'Note:')} {rule.note}</div>}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-stone-800/70 text-[11px]">
                         <span className="font-mono text-stone-500">
-                          Tạo lúc {formatTimeVi(rule.createdAt)}
-                          {rule.triggeredAt ? ` · Chạm lúc ${formatTimeVi(rule.triggeredAt)}` : ''}
+                          {t('Tạo lúc', 'Created')} {fmtShortDateTime(rule.createdAt)}
+                          {rule.triggeredAt ? ` · ${t('Chạm lúc', 'Triggered')} ${fmtShortDateTime(rule.triggeredAt)}` : ''}
                         </span>
 
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => onUpdateRule(rule.id, { pushEnabled: !rule.pushEnabled })}
-                            aria-label={`Bật tắt Push cho ${rule.symbol}`}
+                            aria-label={t(`Bật tắt Push cho ${rule.symbol}`, `Toggle Push for ${rule.symbol}`)}
                             className={`inline-flex items-center gap-1 ${
                               rule.pushEnabled ? 'text-amber-300' : 'text-stone-500'
                             }`}
                           >
                             {rule.pushEnabled ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
-                            <span>{rule.pushEnabled ? 'Push Bật' : 'Push Tắt'}</span>
+                            <span>{rule.pushEnabled ? t('Push Bật', 'Push On') : t('Push Tắt', 'Push Off')}</span>
                           </button>
 
                           {rule.status === 'ACTIVE' ? (
@@ -705,7 +726,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                               className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200"
                             >
                               <Pause className="w-3.5 h-3.5" />
-                              <span>Tạm dừng</span>
+                              <span>{t('Tạm dừng', 'Pause')}</span>
                             </button>
                           ) : (
                             <button
@@ -718,7 +739,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                               ) : (
                                 <Play className="w-3.5 h-3.5" />
                               )}
-                              <span>{rule.status === 'TRIGGERED' ? 'Canh lại' : 'Tiếp tục'}</span>
+                              <span>{rule.status === 'TRIGGERED' ? t('Canh lại', 'Re-arm') : t('Tiếp tục', 'Resume')}</span>
                             </button>
                           )}
 
@@ -736,7 +757,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                               className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-semibold text-emerald-300 hover:bg-emerald-500/20"
                             >
                               <Crosshair className="w-3 h-3" />
-                              <span>Vào lệnh</span>
+                              <span>{t('Vào lệnh', 'Trade')}</span>
                             </button>
                           )}
 
@@ -747,13 +768,13 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                               className="inline-flex items-center gap-1 text-stone-300 hover:text-white"
                             >
                               <TrendingUp className="w-3 h-3" />
-                              <span>Biểu đồ</span>
+                              <span>{t('Biểu đồ', 'Chart')}</span>
                             </button>
                           )}
 
                           <button
                             type="button"
-                            aria-label={`Xóa ngưỡng ${rule.symbol}`}
+                            aria-label={t(`Xóa ngưỡng ${rule.symbol}`, `Delete rule ${rule.symbol}`)}
                             onClick={() => onDeleteRule(rule.id)}
                             className="p-1 text-stone-400 hover:text-rose-400"
                           >
@@ -775,10 +796,10 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 {(
                   [
-                    { id: 'ALL' as const, label: 'Tất cả' },
-                    { id: 'UNREAD' as const, label: `Chưa đọc (${unreadCount})` },
-                    { id: 'PRICE' as const, label: 'Ngưỡng giá & Entry' },
-                    { id: 'SIGNALS' as const, label: 'Tín hiệu & TP/SL' },
+                    { id: 'ALL' as const, label: t('Tất cả', 'All') },
+                    { id: 'UNREAD' as const, label: `${t('Chưa đọc', 'Unread')} (${unreadCount})` },
+                    { id: 'PRICE' as const, label: t('Ngưỡng giá & Entry', 'Price & Entry') },
+                    { id: 'SIGNALS' as const, label: t('Tín hiệu & TP/SL', 'Signals & TP/SL') },
                   ] as const
                 ).map((f) => (
                   <button
@@ -800,33 +821,33 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
               {/* Priority Filter Row (CAO / TRUNG BÌNH / THẤP) */}
               <div
                 role="group"
-                aria-label="Lọc thông báo theo mức độ ưu tiên"
+                aria-label={t('Lọc thông báo theo mức độ ưu tiên', 'Filter alerts by priority')}
                 className="flex flex-wrap items-center gap-1.5 text-[11px] pt-1 border-t border-stone-800/70"
               >
-                <span className="text-stone-400 font-medium mr-1">Mức độ ưu tiên:</span>
+                <span className="text-stone-400 font-medium mr-1">{t('Mức độ ưu tiên:', 'Priority:')}</span>
                 {(
                   [
                     {
                       id: 'ALL' as const,
-                      label: 'Tất cả mức',
+                      label: t('Tất cả mức', 'All Tiers'),
                       dotClass: 'bg-amber-400',
                       activeClass: 'border-amber-500/60 bg-amber-500/15 text-amber-200 font-semibold',
                     },
                     {
                       id: 'CAO' as const,
-                      label: 'CAO',
+                      label: t('CAO', 'HIGH'),
                       dotClass: 'bg-rose-400',
                       activeClass: 'border-rose-500/60 bg-rose-500/15 text-rose-200 font-semibold',
                     },
                     {
                       id: 'TRUNG BÌNH' as const,
-                      label: 'TRUNG BÌNH',
+                      label: t('TRUNG BÌNH', 'MEDIUM'),
                       dotClass: 'bg-amber-400',
                       activeClass: 'border-amber-500/60 bg-amber-500/15 text-amber-200 font-semibold',
                     },
                     {
                       id: 'THẤP' as const,
-                      label: 'THẤP',
+                      label: t('THẤP', 'LOW'),
                       dotClass: 'bg-stone-400',
                       activeClass: 'border-stone-500/60 bg-stone-700/40 text-stone-100 font-semibold',
                     },
@@ -861,8 +882,11 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                   >
                     <div>
                       {priorityFilter !== 'ALL'
-                        ? `Không có thông báo nào ở mức độ ưu tiên ${priorityFilter} trong mục này.`
-                        : 'Chưa có thông báo đẩy nào trong mục này.'}
+                        ? t(
+                            `Không có thông báo nào ở mức độ ưu tiên ${priorityFilter} trong mục này.`,
+                            `No ${td(priorityFilter)} priority alerts in this category.`
+                          )
+                        : t('Chưa có thông báo đẩy nào trong mục này.', 'No push alerts in this category yet.')}
                     </div>
                     {(alertFilter !== 'ALL' || priorityFilter !== 'ALL') && (
                       <button
@@ -873,7 +897,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                         }}
                         className="inline-flex items-center gap-1.5 rounded-md border border-stone-700 bg-stone-900 px-3 py-1.5 text-xs font-medium text-amber-300 hover:border-amber-500/50 hover:text-amber-200"
                       >
-                        Đặt lại bộ lọc
+                        {t('Đặt lại bộ lọc', 'Reset Filters')}
                       </button>
                     )}
                   </div>
@@ -904,13 +928,13 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
                             <div className="font-semibold leading-snug">
-                              <span className={`font-mono mr-1.5 ${priorityColor}`}>[{a.priority}]</span>
-                              <span>{a.title}</span>
+                              <span className={`font-mono mr-1.5 ${priorityColor}`}>[{td(a.priority)}]</span>
+                              <span>{td(a.title)}</span>
                             </div>
-                            <p className="mt-0.5 text-stone-400 leading-relaxed">{a.message}</p>
+                            <p className="mt-0.5 text-stone-400 leading-relaxed">{td(a.message)}</p>
                           </div>
                           <span className="font-mono text-[11px] text-stone-500 shrink-0 tabular-nums">
-                            {formatFullDateTimeVi(a.timestamp)}
+                            {fmtFullDateTime(a.timestamp)}
                           </span>
                         </div>
 
@@ -921,7 +945,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                               onClick={() => onOpenCoin(a.symbol)}
                               className="text-stone-300 hover:text-white"
                             >
-                              Phân tích {a.symbol}
+                              {t(`Phân tích ${a.symbol}`, `Analyze ${a.symbol}`)}
                             </button>
                           )}
                           {a.symbol !== 'SYSTEM' && onOpenPaperTrade && (
@@ -936,7 +960,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                               className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-semibold"
                             >
                               <Crosshair className="w-3 h-3" />
-                              <span>Vào lệnh Mô phỏng</span>
+                              <span>{t('Vào lệnh Mô phỏng', 'Paper Trade')}</span>
                             </button>
                           )}
                           {!a.acknowledged && (
@@ -945,16 +969,16 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                               onClick={() => onAckAlerts(a.id)}
                               className="text-amber-400 hover:text-amber-300"
                             >
-                              Đã xem
+                              {t('Đã xem', 'Mark Read')}
                             </button>
                           )}
                           <button
                             type="button"
-                            aria-label={`Xóa thông báo ${a.symbol}`}
+                            aria-label={t(`Xóa thông báo ${a.symbol}`, `Delete alert ${a.symbol}`)}
                             onClick={() => onDeleteAlert(a.id)}
                             className="text-stone-400 hover:text-rose-400"
                           >
-                            Xóa
+                            {t('Xóa', 'Delete')}
                           </button>
                         </div>
                       </div>

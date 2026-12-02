@@ -28,16 +28,22 @@ export function formatTimeVi(ts: number): string {
 }
 
 export {
+  type DateLocale,
   type DateRangePreset,
   type DateGroup,
   filterByDateRange,
+  formatDateOnlyLocale,
   formatDateOnlyVi,
   formatDurationVi,
+  formatFullDateTimeLocale,
   formatFullDateTimeVi,
+  formatRelativeTimeLocale,
   formatRelativeTimeVi,
+  formatShortDateTimeLocale,
   formatShortDateTimeVi,
   formatTimeOnlyVi,
   getDateGroupLabelVi,
+  getTradingSessionLocale,
   getTradingSessionVi,
   groupByDateVi,
   toDateInputValue,

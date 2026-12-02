@@ -30,6 +30,7 @@ import {
 } from '../engine/longTermRegression';
 import { fetchJsonSafe } from '../utils/api';
 import { formatPct, formatPrice } from '../utils/format';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface LongTermRegressionPanelProps {
   symbol?: string;
@@ -38,13 +39,6 @@ interface LongTermRegressionPanelProps {
 }
 
 const DEFAULT_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
-
-const CI_OPTIONS: Array<{ id: ConfidenceIntervalMode; label: string; shortLabel: string }> = [
-  { id: 'HV_68', label: 'HV ±1σ (68%)', shortLabel: 'HV 68%' },
-  { id: 'HV_95', label: 'HV ±1.96σ (95%)', shortLabel: 'HV 95%' },
-  { id: 'FIXED_5', label: 'Biên ±5%', shortLabel: '±5%' },
-  { id: 'FIXED_10', label: 'Biên ±10%', shortLabel: '±10%' },
-];
 
 interface ChartDatum extends LongTermRegressionPoint {
   activeMean: number;
@@ -63,20 +57,24 @@ interface RegressionTooltipProps {
 }
 
 const RegressionTooltip: React.FC<RegressionTooltipProps> = ({ active, payload, modelType }) => {
+  const { t } = useLocale();
   if (!active || !payload || payload.length === 0 || !payload[0].payload) return null;
   const pt = payload[0].payload;
-  const modelLabel = modelType === 'LINEAR_OLS' ? 'Hồi quy Tuyến tính' : 'Hồi quy Log-OLS';
+  const modelLabel =
+    modelType === 'LINEAR_OLS'
+      ? t('Hồi quy Tuyến tính', 'Linear OLS Regression')
+      : t('Hồi quy Log-OLS', 'Log-OLS Regression');
   return (
     <div className="rounded-lg border border-stone-700 bg-[#0A0908]/95 px-3 py-2 text-xs shadow-xl space-y-1">
       <div className="flex items-center justify-between gap-4 border-b border-stone-800 pb-1">
         <span className="font-semibold text-stone-100">{pt.dateLabel}</span>
         <span className={pt.kind === 'FORECAST' ? 'text-amber-300 font-mono' : 'text-stone-400 font-mono'}>
-          {pt.kind === 'FORECAST' ? 'Dự báo' : 'Lịch sử'}
+          {pt.kind === 'FORECAST' ? t('Dự báo', 'Forecast') : t('Lịch sử', 'Historical')}
         </span>
       </div>
       {pt.actualPrice !== null && (
         <div className="flex items-center justify-between gap-4 font-mono tabular-nums">
-          <span className="text-stone-400">Giá thực tế:</span>
+          <span className="text-stone-400">{t('Giá thực tế:', 'Actual Price:')}</span>
           <span className="font-bold text-stone-100">{formatPrice(pt.actualPrice)}</span>
         </div>
       )}
@@ -85,16 +83,16 @@ const RegressionTooltip: React.FC<RegressionTooltipProps> = ({ active, payload, 
         <span className="font-bold text-amber-300">{formatPrice(pt.activeMean)}</span>
       </div>
       <div className="flex items-center justify-between gap-4 font-mono tabular-nums">
-        <span className="text-emerald-300">Cận trên CI (+{pt.ciHalfWidthPct}%):</span>
+        <span className="text-emerald-300">{t('Cận trên CI', 'Upper CI')} (+{pt.ciHalfWidthPct}%):</span>
         <span className="text-emerald-200">{formatPrice(pt.activeUpper)}</span>
       </div>
       <div className="flex items-center justify-between gap-4 font-mono tabular-nums">
-        <span className="text-amber-300">Cận dưới CI (-{pt.ciHalfWidthPct}%):</span>
+        <span className="text-amber-300">{t('Cận dưới CI', 'Lower CI')} (-{pt.ciHalfWidthPct}%):</span>
         <span className="text-amber-200">{formatPrice(pt.activeLower)}</span>
       </div>
       {pt.activeCoreBand && (
         <div className="flex items-center justify-between gap-4 font-mono tabular-nums border-t border-stone-800/80 pt-1">
-          <span className="text-stone-400">Lõi 68% HV:</span>
+          <span className="text-stone-400">{t('Lõi 68% HV:', '68% HV Core:')}</span>
           <span className="text-stone-300">
             {formatPrice(pt.activeCoreBand[0])} – {formatPrice(pt.activeCoreBand[1])}
           </span>
@@ -117,6 +115,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
   allowSymbolSwitch = false,
   onOpenCoin,
 }) => {
+  const { locale, t, td } = useLocale();
   const [selectedSymbol, setSelectedSymbol] = useState<string>(propSymbol);
   const [mode, setMode] = useState<LongTermHorizonMode>('MONTHLY');
   const [modelType, setModelType] = useState<RegressionModelType>('LINEAR_OLS');
@@ -124,6 +123,16 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
   const [data, setData] = useState<LongTermRegressionForecastResult | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+
+  const ciOptions = useMemo<Array<{ id: ConfidenceIntervalMode; label: string; shortLabel: string }>>(
+    () => [
+      { id: 'HV_68', label: 'HV ±1σ (68%)', shortLabel: 'HV 68%' },
+      { id: 'HV_95', label: 'HV ±1.96σ (95%)', shortLabel: 'HV 95%' },
+      { id: 'FIXED_5', label: t('Biên ±5%', '±5% Band'), shortLabel: '±5%' },
+      { id: 'FIXED_10', label: t('Biên ±10%', '±10% Band'), shortLabel: '±10%' },
+    ],
+    [t]
+  );
 
   useEffect(() => {
     setSelectedSymbol(propSymbol);
@@ -141,16 +150,20 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
             forceRefresh ? '&refresh=1' : ''
           }`,
           undefined,
-          'Không thể tính toán mô hình hồi quy dài hạn'
+          t('Không thể tính toán mô hình hồi quy dài hạn', 'Unable to compute long-term regression model')
         );
         setData(res);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Lỗi kết nối dữ liệu lịch sử');
+        setError(
+          err instanceof Error
+            ? err.message
+            : t('Lỗi kết nối dữ liệu lịch sử', 'Historical data connection error')
+        );
       } finally {
         setLoading(false);
       }
     },
-    []
+    [t]
   );
 
   useEffect(() => {
@@ -218,14 +231,14 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
       ? 'text-rose-400'
       : 'text-amber-300';
 
-  const activeCiMeta = CI_OPTIONS.find((opt) => opt.id === ciMode) ?? CI_OPTIONS[0];
+  const activeCiMeta = ciOptions.find((opt) => opt.id === ciMode) ?? ciOptions[0];
   const ciFillColor = ciMode === 'FIXED_5' || ciMode === 'FIXED_10' ? '#10B981' : '#06B6D4';
   const ciStrokeColor = ciMode === 'FIXED_5' || ciMode === 'FIXED_10' ? '#34D399' : '#38BDF8';
 
   return (
     <section
       data-testid="long-term-regression-panel"
-      aria-label="Dự báo Xu hướng Dài hạn Hồi quy Tuyến tính"
+      aria-label={t('Dự báo Xu hướng Dài hạn Hồi quy Tuyến tính', 'Long-Term Linear Regression Trend Forecast')}
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4"
     >
       {/* Header & Controls */}
@@ -234,13 +247,22 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
           <div className="flex flex-wrap items-center gap-2">
             <CalendarRange className="w-5 h-5 text-amber-400 shrink-0" />
             <h3 className="text-base font-bold text-stone-100">
-              Dự báo Xu hướng Dài hạn (Monthly / Yearly) · Hồi quy Tuyến tính ({activeSymbol})
+              {t(
+                `Dự báo Xu hướng Dài hạn (Monthly / Yearly) · Hồi quy Tuyến tính (${activeSymbol})`,
+                `Long-Term Trend Forecast (Monthly / Yearly) · Linear Regression (${activeSymbol})`
+              )}
             </h3>
           </div>
           <p className="mt-1 text-xs text-stone-400">
             {data
-              ? `${data.source} · ${data.historyCandlesCount} nến ${data.intervalUsed === '1w' ? 'tuần' : 'ngày'} (${data.historySpanDays} ngày lịch sử) · Phóng chiếu ${mode === 'MONTHLY' ? '1 – 6 Tháng' : '1 – 2 Năm'} · HV năm ${data.volatilityStats?.annualizedVolPct ?? 0}%`
-              : 'Đang nạp chuỗi dữ liệu lịch sử để tính hồi quy OLS đa khung...'}
+              ? t(
+                  `${data.source} · ${data.historyCandlesCount} nến ${data.intervalUsed === '1w' ? 'tuần' : 'ngày'} (${data.historySpanDays} ngày lịch sử) · Phóng chiếu ${mode === 'MONTHLY' ? '1 – 6 Tháng' : '1 – 2 Năm'} · HV năm ${data.volatilityStats?.annualizedVolPct ?? 0}%`,
+                  `${data.source} · ${data.historyCandlesCount} ${data.intervalUsed === '1w' ? 'weekly' : 'daily'} candles (${data.historySpanDays}d lookback) · Horizon ${mode === 'MONTHLY' ? '1 – 6 Months' : '1 – 2 Years'} · Annual HV ${data.volatilityStats?.annualizedVolPct ?? 0}%`
+                )
+              : t(
+                  'Đang nạp chuỗi dữ liệu lịch sử để tính hồi quy OLS đa khung...',
+                  'Loading historical series for multi-horizon OLS regression...'
+                )}
           </p>
         </div>
 
@@ -249,7 +271,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
           <div
             className="inline-flex items-center rounded-lg border border-stone-800 bg-[#0A0908] p-0.5"
             role="group"
-            aria-label="Chu kỳ dự báo dài hạn"
+            aria-label={t('Chu kỳ dự báo dài hạn', 'Long-term forecast horizon')}
           >
             <button
               type="button"
@@ -260,7 +282,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                   : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              Theo Tháng (1M–6M)
+              {t('Theo Tháng (1M–6M)', 'Monthly (1M–6M)')}
             </button>
             <button
               type="button"
@@ -271,7 +293,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                   : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              Theo Năm (1Y–2Y)
+              {t('Theo Năm (1Y–2Y)', 'Yearly (1Y–2Y)')}
             </button>
           </div>
 
@@ -279,7 +301,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
           <div
             className="inline-flex items-center rounded-lg border border-stone-800 bg-[#0A0908] p-0.5"
             role="group"
-            aria-label="Mô hình hồi quy"
+            aria-label={t('Mô hình hồi quy', 'Regression model')}
           >
             <button
               type="button"
@@ -290,7 +312,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                   : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              Tuyến tính OLS
+              {t('Tuyến tính OLS', 'Linear OLS')}
             </button>
             <button
               type="button"
@@ -309,7 +331,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
             type="button"
             onClick={() => void loadData(activeSymbol, mode, true)}
             disabled={loading}
-            aria-label="Tính lại hồi quy dài hạn"
+            aria-label={t('Tính lại hồi quy dài hạn', 'Recalculate long-term regression')}
             className="inline-flex items-center justify-center rounded-lg border border-stone-700 bg-[#0A0908] px-2.5 py-1.5 text-xs text-stone-300 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-50 min-h-[36px]"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -342,7 +364,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
               onClick={() => onOpenCoin(activeSymbol)}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-400 hover:text-amber-300 whitespace-nowrap"
             >
-              <span>Mở phân tích {activeSymbol.replace('USDT', '')}</span>
+              <span>{t(`Mở phân tích ${activeSymbol.replace('USDT', '')}`, `Analyze ${activeSymbol.replace('USDT', '')}`)}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}
@@ -357,14 +379,14 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
 
       {loading && !data ? (
         <div className="h-[320px] rounded-xl border border-stone-800 bg-[#0A0908] animate-pulse flex items-center justify-center text-xs text-stone-400">
-          Đang chạy mô hình hồi quy tuyến tính dài hạn...
+          {t('Đang chạy mô hình hồi quy tuyến tính dài hạn...', 'Running long-term linear regression model...')}
         </div>
       ) : data && activeStats ? (
         <>
           {/* 4 Regression & Confidence Interval Summary KPIs */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-              <div className="text-[11px] text-stone-400">Chế độ Xu hướng Dài hạn</div>
+              <div className="text-[11px] text-stone-400">{t('Chế độ Xu hướng Dài hạn', 'Long-Term Trend Regime')}</div>
               <div className="mt-1 flex items-center gap-1.5">
                 {activeStats.cagrPct >= 0 ? (
                   <TrendingUp className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -372,28 +394,28 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                   <TrendingDown className="w-4 h-4 text-rose-400 shrink-0" />
                 )}
                 <span className={`text-xs sm:text-sm font-bold leading-snug ${trendTone}`}>
-                  {data.trendClass}
+                  {td(data.trendClass)}
                 </span>
               </div>
               <div className="mt-0.5 text-[11px] font-mono tabular-nums text-stone-400">
-                CAGR hồi quy: {formatPct(activeStats.cagrPct)}/năm
+                {t('CAGR hồi quy:', 'Regression CAGR:')} {formatPct(activeStats.cagrPct)}/{t('năm', 'yr')}
               </div>
             </div>
 
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-              <div className="text-[11px] text-stone-400">Độ khớp Hồi quy (R² & r)</div>
+              <div className="text-[11px] text-stone-400">{t('Độ khớp Hồi quy (R² & r)', 'Regression Fit (R² & r)')}</div>
               <div className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-amber-300">
                 R² = {activeStats.rSquared} · r = {activeStats.pearsonR}
               </div>
               <div className="mt-0.5 text-[11px] font-mono tabular-nums text-stone-400">
-                MAPE: {activeStats.mapePct}% · Hợp lý: {formatPrice(activeStats.fairValueNow)}
+                MAPE: {activeStats.mapePct}% · {t('Hợp lý:', 'Fair Value:')} {formatPrice(activeStats.fairValueNow)}
               </div>
             </div>
 
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-              <div className="text-[11px] text-stone-400">Biến động Lịch sử & Dải Tin cậy</div>
+              <div className="text-[11px] text-stone-400">{t('Biến động Lịch sử & Dải Tin cậy', 'Historical Vol & Confidence Band')}</div>
               <div className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-stone-100">
-                HV {data.volatilityStats.annualizedVolPct}%/năm · ±{data.volatilityStats.dailyVolPct}%/ngày
+                HV {data.volatilityStats.annualizedVolPct}%/{t('năm', 'yr')} · ±{data.volatilityStats.dailyVolPct}%/{t('ngày', 'd')}
               </div>
               <div
                 className={`mt-0.5 text-[11px] font-mono tabular-nums ${
@@ -404,7 +426,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                     : 'text-amber-300'
                 }`}
               >
-                {currentCiStatus?.labelVi ?? 'Trong Dải Tin cậy'} (±{currentCiStatus?.halfWidthPct ?? 5}%)
+                {td(currentCiStatus?.labelVi ?? 'Trong Dải Tin cậy')} (±{currentCiStatus?.halfWidthPct ?? 5}%)
               </div>
             </div>
 
@@ -424,7 +446,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
               return (
                 <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
                   <div className="text-[11px] text-stone-400">
-                    Mục tiêu Cuối kỳ ({lastMilestone?.labelVi})
+                    {t('Mục tiêu Cuối kỳ', 'Terminal Target')} ({td(lastMilestone?.labelVi)})
                   </div>
                   <div
                     className={`mt-1 text-sm sm:text-base font-bold font-mono tabular-nums ${
@@ -436,7 +458,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                   <div className="mt-0.5 text-[11px] font-mono tabular-nums text-stone-400">
                     {lastCi
                       ? `CI ${activeCiMeta.shortLabel}: ${formatPrice(lastCi.low)} – ${formatPrice(lastCi.high)}`
-                      : `Biên kỳ vọng: ${formatPct(deltaPct)}`}
+                      : `${t('Biên kỳ vọng:', 'Expected Range:')} ${formatPct(deltaPct)}`}
                   </div>
                 </div>
               );
@@ -451,16 +473,16 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-200">
                   <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
                   <span>
-                    Kênh Hồi quy &amp; Dải Tin cậy ({activeCiMeta.label})
+                    {t('Kênh Hồi quy & Dải Tin cậy', 'Regression Channel & Confidence Band')} ({activeCiMeta.label})
                   </span>
                 </div>
 
                 <div
                   className="inline-flex flex-wrap items-center rounded-lg border border-stone-800 bg-[#12100E] p-0.5 gap-0.5"
                   role="group"
-                  aria-label="Chọn Dải Tin cậy (Confidence Interval)"
+                  aria-label={t('Chọn Dải Tin cậy (Confidence Interval)', 'Select Confidence Interval')}
                 >
-                  {CI_OPTIONS.map((opt) => (
+                  {ciOptions.map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
@@ -483,11 +505,11 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                 <div className="flex flex-wrap items-center gap-3">
                   <span className="flex items-center gap-1.5 text-stone-200">
                     <span className="inline-block w-3 h-0.5 bg-stone-200" />
-                    Giá lịch sử
+                    {t('Giá lịch sử', 'Historical Price')}
                   </span>
                   <span className="flex items-center gap-1.5 text-amber-300">
                     <span className="inline-block w-3 h-0.5 border-t-2 border-dashed border-amber-400" />
-                    Đường hồi quy
+                    {t('Đường hồi quy', 'Regression Mean')}
                   </span>
                   <span
                     className={`flex items-center gap-1.5 ${
@@ -501,17 +523,17 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                           : 'bg-amber-500/25 border-amber-400/60'
                       }`}
                     />
-                    Dải Tin cậy ({activeCiMeta.label})
+                    {t('Dải Tin cậy', 'Confidence Band')} ({activeCiMeta.label})
                   </span>
                   <span className="flex items-center gap-1.5 text-stone-400">
                     <span className="inline-block w-3 h-0.5 border-t border-dotted border-orange-400" />
-                    Cận trên / Cận dưới CI
+                    {t('Cận trên / Cận dưới CI', 'Upper / Lower CI')}
                   </span>
                 </div>
 
                 {currentCiStatus && (
                   <span className="text-stone-400 tabular-nums">
-                    CI hiện tại: {formatPrice(currentCiStatus.bandRange[0])} – {formatPrice(currentCiStatus.bandRange[1])}
+                    {t('CI hiện tại:', 'Current CI:')} {formatPrice(currentCiStatus.bandRange[0])} – {formatPrice(currentCiStatus.bandRange[1])}
                   </span>
                 )}
               </div>
@@ -545,7 +567,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                         stroke="#F59E0B"
                         strokeDasharray="4 4"
                         label={{
-                          value: 'Hiện tại',
+                          value: t('Hiện tại', 'Now'),
                           position: 'top',
                           fill: '#F59E0B',
                           fontSize: 10,
@@ -620,24 +642,28 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
               {/* Historical Volatility & CI Diagnostics Strip */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 border-t border-stone-800/80 pt-2.5 text-[11px] font-mono tabular-nums">
                 <div>
-                  <span className="text-stone-500">Biến động ngày: </span>
+                  <span className="text-stone-500">{t('Biến động ngày:', 'Daily HV:')} </span>
                   <span className="text-stone-200 font-semibold">±{data.volatilityStats.dailyVolPct}%</span>
                 </div>
                 <div>
-                  <span className="text-stone-500">Biến động tháng: </span>
+                  <span className="text-stone-500">{t('Biến động tháng:', 'Monthly HV:')} </span>
                   <span className="text-stone-200 font-semibold">±{data.volatilityStats.monthlyVolPct}%</span>
                 </div>
                 <div>
-                  <span className="text-stone-500">Dải HV chuẩn: </span>
+                  <span className="text-stone-500">{t('Dải HV chuẩn:', 'Target HV Band:')} </span>
                   <span className="text-amber-300 font-semibold">±{data.volatilityStats.recommendedCiPct}%</span>
                 </div>
                 <div>
-                  <span className="text-stone-500">Chế độ HV: </span>
-                  <span className="text-amber-300 font-semibold">{data.volatilityStats.hvRegimeVi}</span>
+                  <span className="text-stone-500">{t('Chế độ HV:', 'HV Regime:')} </span>
+                  <span className="text-amber-300 font-semibold">{td(data.volatilityStats.hvRegimeVi)}</span>
                 </div>
               </div>
 
-              <p className="text-[11px] text-stone-400 leading-relaxed">{data.summaryVi}</p>
+              <p className="text-[11px] text-stone-400 leading-relaxed">
+                {locale === 'en'
+                  ? `${activeSymbol} regression (${modelType === 'LINEAR_OLS' ? 'Linear OLS' : 'Log-OLS'}) shows R² = ${activeStats.rSquared} and annualized drift CAGR of ${formatPct(activeStats.cagrPct)}, placing price ${td(currentCiStatus?.labelVi ?? 'Inside Confidence Band')}.`
+                  : data.summaryVi}
+              </p>
             </div>
 
             {/* Milestone Projections Table */}
@@ -645,7 +671,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
               <div>
                 <div className="flex items-center justify-between gap-2 text-xs font-semibold text-stone-200 border-b border-stone-800 pb-2">
                   <span>
-                    Mục tiêu Phóng chiếu ({mode === 'MONTHLY' ? 'Chu kỳ Tháng' : 'Chu kỳ Năm'})
+                    {t('Mục tiêu Phóng chiếu', 'Projected Targets')} ({mode === 'MONTHLY' ? t('Chu kỳ Tháng', 'Monthly Cycle') : t('Chu kỳ Năm', 'Yearly Cycle')})
                   </span>
                   <span className="font-mono text-[11px] text-amber-300">{activeCiMeta.shortLabel}</span>
                 </div>
@@ -660,7 +686,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                         className="rounded-lg border border-stone-800 bg-[#12100E] p-2.5 text-xs space-y-1"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-stone-200">{m.labelVi}</span>
+                          <span className="font-semibold text-stone-200">{td(m.labelVi)}</span>
                           <span
                             className={`font-mono tabular-nums font-bold ${
                               changePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
@@ -670,12 +696,12 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
-                          <span className="text-stone-400 text-[11px]">Mục tiêu trung tâm:</span>
+                          <span className="text-stone-400 text-[11px]">{t('Mục tiêu trung tâm:', 'Central Target:')}</span>
                           <span className="font-bold text-amber-300">{formatPrice(target)}</span>
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono tabular-nums text-[11px] text-stone-400">
                           <span className="whitespace-nowrap">
-                            {ciRange.labelVi} (±{ciRange.halfWidthPct}%):
+                            {td(ciRange.labelVi)} (±{ciRange.halfWidthPct}%):
                           </span>
                           <span className="text-stone-200 whitespace-nowrap">
                             {formatPrice(ciRange.low)} – {formatPrice(ciRange.high)}
@@ -688,7 +714,10 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
               </div>
 
               <div className="text-[11px] text-stone-500 leading-relaxed border-t border-stone-800/80 pt-2">
-                Dải Tin cậy HV kết hợp biến động lợi suất lịch sử ({data.volatilityStats.annualizedVolPct}%/năm) và sai số hồi quy OLS, hoặc chuyển nhanh sang biên chuẩn ±5% / ±10% quanh quỹ đạo xu hướng.
+                {t(
+                  `Dải Tin cậy HV kết hợp biến động lợi suất lịch sử (${data.volatilityStats.annualizedVolPct}%/năm) và sai số hồi quy OLS, hoặc chuyển nhanh sang biên chuẩn ±5% / ±10% quanh quỹ đạo xu hướng.`,
+                  `HV Confidence Bands blend historical return dispersion (${data.volatilityStats.annualizedVolPct}%/yr) with OLS residual error, or toggle fixed ±5% / ±10% corridors around the regression trajectory.`
+                )}
               </div>
             </div>
           </div>

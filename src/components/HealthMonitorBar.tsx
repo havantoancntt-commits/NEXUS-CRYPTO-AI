@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { computeHealthMonitorSummary } from '../engine/healthMonitor';
 import { DataSourceHealth } from '../engine/types';
-import { formatRelativeTimeVi } from '../utils/format';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface HealthMonitorBarProps {
   sourcesHealth: DataSourceHealth[];
@@ -46,6 +46,7 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
   onCheckHealth,
   onOpenDataWorkspace,
 }) => {
+  const { t, td, fmtRelTime } = useLocale();
   const [expanded, setExpanded] = useState(false);
 
   const summary = useMemo(
@@ -89,7 +90,7 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
 
   return (
     <section
-      aria-label="Health Monitor kết nối và nguồn dữ liệu"
+      aria-label={t('Health Monitor kết nối và nguồn dữ liệu', 'Connection & Data Source Health Monitor')}
       data-testid="health-monitor-bar"
       className="border-b border-stone-800/80 bg-[#0D0B09]/95"
     >
@@ -124,7 +125,7 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
               </span>
               {summary.wsRecordsCount > 0 && (
                 <span className="hidden sm:inline text-stone-500">
-                  ({summary.wsRecordsCount} cặp)
+                  ({summary.wsRecordsCount} {t('cặp', 'pairs')})
                 </span>
               )}
             </div>
@@ -180,13 +181,13 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
             >
               <Globe className="w-3.5 h-3.5 text-amber-400" />
               <span>
-                Nguồn 3P:{' '}
+                {t('Nguồn 3P:', '3P Feeds:')}{' '}
                 <strong className={summary.offlineCount === 0 ? 'text-emerald-400' : 'text-amber-300'}>
                   {summary.onlineCount}/{summary.totalThirdParty}
                 </strong>
               </span>
               {summary.avgThirdPartyLatencyMs > 0 && (
-                <span className="text-stone-500">· TB {summary.avgThirdPartyLatencyMs}ms</span>
+                <span className="text-stone-500">· {t('TB', 'Avg')} {summary.avgThirdPartyLatencyMs}ms</span>
               )}
             </div>
 
@@ -196,11 +197,11 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
                 data-testid="health-monitor-ping-btn"
                 onClick={() => void onCheckHealth()}
                 disabled={isChecking}
-                aria-label="Kiểm tra kết nối nguồn dữ liệu"
+                aria-label={t('Kiểm tra kết nối nguồn dữ liệu', 'Ping data sources')}
                 className="inline-flex items-center gap-1 rounded border border-stone-700/90 bg-[#12100E] px-2 py-0.5 text-[11px] font-medium text-stone-300 hover:border-amber-500/45 hover:text-amber-200 disabled:opacity-50"
               >
                 <RefreshCw className={`w-3 h-3 ${isChecking ? 'animate-spin text-amber-400' : ''}`} />
-                <span className="hidden sm:inline">Kiểm tra</span>
+                <span className="hidden sm:inline">{t('Kiểm tra', 'Ping')}</span>
               </button>
 
               <button
@@ -210,7 +211,7 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
                 onClick={() => setExpanded((prev) => !prev)}
                 className="inline-flex items-center gap-1 rounded border border-stone-700/90 bg-[#12100E] px-2 py-0.5 text-[11px] font-medium text-stone-200 hover:border-amber-500/45 hover:text-amber-200"
               >
-                <span>{expanded ? 'Thu gọn' : 'Chi tiết'}</span>
+                <span>{expanded ? t('Thu gọn', 'Collapse') : t('Chi tiết', 'Details')}</span>
                 {expanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
               </button>
             </div>
@@ -225,11 +226,12 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
           >
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="text-stone-300">
-                Điểm ổn định hạ tầng dữ liệu:{' '}
+                {t('Điểm ổn định hạ tầng dữ liệu:', 'Data Infrastructure Stability:')}{' '}
                 <span className={`font-mono font-bold ${statusBadgeTone}`}>
                   {summary.healthScorePct}%
                 </span>{' '}
-                · WebSocket: <span className="font-mono text-stone-200">{summary.wsLatencyMs}ms</span> · Trung bình API bên thứ 3:{' '}
+                · WebSocket: <span className="font-mono text-stone-200">{summary.wsLatencyMs}ms</span> ·{' '}
+                {t('Trung bình API bên thứ 3:', '3P API Avg Latency:')}{' '}
                 <span className="font-mono text-stone-200">
                   {summary.avgThirdPartyLatencyMs > 0 ? `${summary.avgThirdPartyLatencyMs}ms` : '—'}
                 </span>
@@ -243,14 +245,14 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
                   }}
                   className="text-amber-400 hover:text-amber-300 font-medium"
                 >
-                  Mở trung tâm Dữ liệu &amp; On-chain →
+                  {t('Mở trung tâm Dữ liệu & On-chain →', 'Open Data & On-chain Hub →')}
                 </button>
               )}
             </div>
 
             {sourcesHealth.length === 0 ? (
               <div className="rounded-lg border border-stone-800 bg-[#12100E] px-3 py-2 text-xs text-stone-400">
-                Đang thu thập thông số phản hồi từ các nguồn dữ liệu...
+                {t('Đang thu thập thông số phản hồi từ các nguồn dữ liệu...', 'Collecting latency telemetry from data feeds...')}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2">
@@ -265,12 +267,12 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
                         <span className="font-semibold text-stone-100 truncate">{s.name}</span>
                       </div>
                       <div className="mt-0.5 text-[10px] text-stone-400 truncate">
-                        {s.detail || s.role}
+                        {td(s.detail || s.role)}
                       </div>
                       {s.lastUpdatedAt > 0 && (
                         <div className="mt-0.5 text-[10px] font-mono text-stone-500">
-                          Cập nhật: {formatRelativeTimeVi(s.lastUpdatedAt)}
-                          {s.recordsCount ? ` · ${s.recordsCount} bản ghi` : ''}
+                          {t('Cập nhật:', 'Updated:')} {fmtRelTime(s.lastUpdatedAt)}
+                          {s.recordsCount ? ` · ${s.recordsCount} ${t('bản ghi', 'records')}` : ''}
                         </div>
                       )}
                     </div>

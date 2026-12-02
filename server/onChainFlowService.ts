@@ -143,14 +143,15 @@ export async function fetchLiveOnChainFlow(
     ),
   ]);
 
-  let btcPriceUsd = 60000;
-  let ethPriceUsd = 2000;
+  let btcPriceUsd = 0;
+  let ethPriceUsd = 0;
   if (tickersRes.status === 'fulfilled') {
     const btc = tickersRes.value.tickers.find((t) => t.symbol === 'BTCUSDT');
     const eth = tickersRes.value.tickers.find((t) => t.symbol === 'ETHUSDT');
     if (btc && btc.price > 0) btcPriceUsd = btc.price;
     if (eth && eth.price > 0) ethPriceUsd = eth.price;
-  } else if (bcStatsRes.status === 'fulfilled' && (bcStatsRes.value.data.market_price_usd ?? 0) > 0) {
+  }
+  if (btcPriceUsd <= 0 && bcStatsRes.status === 'fulfilled' && (bcStatsRes.value.data.market_price_usd ?? 0) > 0) {
     btcPriceUsd = Number(bcStatsRes.value.data.market_price_usd);
   }
 
@@ -296,10 +297,10 @@ export async function fetchLiveOnChainFlow(
     .map((btcRow) => {
       const ts = Number(btcRow.timestamp);
       const ethRow = ethByTs.get(ts);
-      const btcBuyUsd = (Number(btcRow.buyVol) || 0) * btcPriceUsd;
-      const btcSellUsd = (Number(btcRow.sellVol) || 0) * btcPriceUsd;
-      const ethBuyUsd = (Number(ethRow?.buyVol) || 0) * ethPriceUsd;
-      const ethSellUsd = (Number(ethRow?.sellVol) || 0) * ethPriceUsd;
+      const btcBuyUsd = btcPriceUsd > 0 ? (Number(btcRow.buyVol) || 0) * btcPriceUsd : 0;
+      const btcSellUsd = btcPriceUsd > 0 ? (Number(btcRow.sellVol) || 0) * btcPriceUsd : 0;
+      const ethBuyUsd = ethPriceUsd > 0 ? (Number(ethRow?.buyVol) || 0) * ethPriceUsd : 0;
+      const ethSellUsd = ethPriceUsd > 0 ? (Number(ethRow?.sellVol) || 0) * ethPriceUsd : 0;
 
       const buyUsd = Math.round(btcBuyUsd + ethBuyUsd);
       const sellUsd = Math.round(btcSellUsd + ethSellUsd);

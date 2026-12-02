@@ -72,6 +72,20 @@ export function createPaperOrder(
     entryPrice = input.limitPrice;
   }
 
+  // Determine immediate Limit cross before SL/TP/balance/liquidation checks
+  const limitImmediatelyCrosses =
+    input.orderType === 'LIMIT' &&
+    ((input.side === 'LONG' && input.liveMarketPrice <= entryPrice) ||
+      (input.side === 'SHORT' && input.liveMarketPrice >= entryPrice));
+
+  const isFilledNow = input.orderType === 'MARKET' || limitImmediatelyCrosses;
+  const actualFillPrice = limitImmediatelyCrosses ? input.liveMarketPrice : entryPrice;
+  const feeRate = input.orderType === 'MARKET' ? PAPER_TAKER_FEE_RATE : PAPER_MAKER_FEE_RATE;
+  const actualFee = isFilledNow ? actualFillPrice * quantity * feeRate : 0;
+  const actualMargin = (actualFillPrice * quantity) / leverage;
+  const roundedMargin = Number(actualMargin.toFixed(2));
+  const roundedFee = Number(actualFee.toFixed(4));
+
   const sl = Number(input.stopLoss);
   const tp2 = Number(input.takeProfit2);
   const tp1 = input.takeProfit1 && input.takeProfit1 > 0 ? Number(input.takeProfit1) : undefined;
@@ -81,46 +95,57 @@ export function createPaperOrder(
   }
 
   if (input.side === 'LONG') {
-    if (sl >= entryPrice) {
-      return { marginReservedUsd: 0, feePaidUsd: 0, error: 'Lệnh LONG yêu cầu Stop Loss phải thấp hơn giá vào.' };
+    if (sl >= actualFillPrice) {
+      return {
+        marginReservedUsd: 0,
+        feePaidUsd: 0,
+        error: 'Lệnh LONG yêu cầu Stop Loss phải thấp hơn giá khớp dự kiến.',
+      };
     }
-    if (tp2 <= entryPrice) {
-      return { marginReservedUsd: 0, feePaidUsd: 0, error: 'Lệnh LONG yêu cầu Take Profit phải cao hơn giá vào.' };
+    if (tp2 <= actualFillPrice) {
+      return {
+        marginReservedUsd: 0,
+        feePaidUsd: 0,
+        error: 'Lệnh LONG yêu cầu Take Profit phải cao hơn giá khớp dự kiến.',
+      };
     }
-    if (tp1 !== undefined && (tp1 <= entryPrice || tp1 >= tp2)) {
-      return { marginReservedUsd: 0, feePaidUsd: 0, error: 'TP1 của lệnh LONG phải nằm giữa giá vào và TP2.' };
+    if (tp1 !== undefined && (tp1 <= actualFillPrice || tp1 >= tp2)) {
+      return { marginReservedUsd: 0, feePaidUsd: 0, error: 'TP1 của lệnh LONG phải nằm giữa giá khớp và TP2.' };
     }
   } else {
-    if (sl <= entryPrice) {
-      return { marginReservedUsd: 0, feePaidUsd: 0, error: 'Lệnh SHORT yêu cầu Stop Loss phải cao hơn giá vào.' };
+    if (sl <= actualFillPrice) {
+      return {
+        marginReservedUsd: 0,
+        feePaidUsd: 0,
+        error: 'Lệnh SHORT yêu cầu Stop Loss phải cao hơn giá khớp dự kiến.',
+      };
     }
-    if (tp2 >= entryPrice) {
-      return { marginReservedUsd: 0, feePaidUsd: 0, error: 'Lệnh SHORT yêu cầu Take Profit phải thấp hơn giá vào.' };
+    if (tp2 >= actualFillPrice) {
+      return {
+        marginReservedUsd: 0,
+        feePaidUsd: 0,
+        error: 'Lệnh SHORT yêu cầu Take Profit phải thấp hơn giá khớp dự kiến.',
+      };
     }
-    if (tp1 !== undefined && (tp1 >= entryPrice || tp1 <= tp2)) {
-      return { marginReservedUsd: 0, feePaidUsd: 0, error: 'TP1 của lệnh SHORT phải nằm giữa giá vào và TP2.' };
+    if (tp1 !== undefined && (tp1 >= actualFillPrice || tp1 <= tp2)) {
+      return { marginReservedUsd: 0, feePaidUsd: 0, error: 'TP1 của lệnh SHORT phải nằm giữa giá khớp và TP2.' };
     }
   }
 
-  const notional = entryPrice * quantity;
-  const marginRequired = notional / leverage;
-  const feeRate = input.orderType === 'MARKET' ? PAPER_TAKER_FEE_RATE : PAPER_MAKER_FEE_RATE;
-  const entryFee = input.orderType === 'MARKET' ? notional * feeRate : 0;
-
-  if (marginRequired + entryFee > availableBalanceUsd) {
+  if (roundedMargin + roundedFee > availableBalanceUsd) {
     return {
       marginReservedUsd: 0,
       feePaidUsd: 0,
-      error: `Số dư khả dụng ($${availableBalanceUsd.toFixed(2)}) không đủ cho ký quỹ & phí ($${(marginRequired + entryFee).toFixed(2)}).`,
+      error: `Số dư khả dụng ($${availableBalanceUsd.toFixed(2)}) không đủ cho ký quỹ & phí ($${(roundedMargin + roundedFee).toFixed(2)}).`,
     };
   }
 
-  const liqPrice = computeIsolatedLiquidationPrice(entryPrice, leverage, input.side);
+  const liqPrice = computeIsolatedLiquidationPrice(actualFillPrice, leverage, input.side);
   if (
     (input.side === 'LONG' && liqPrice >= sl) ||
     (input.side === 'SHORT' && liqPrice <= sl)
   ) {
-    // Allow creation if leverage is valid, but mark risk cleanly; block extreme >50x
+    // Allow creation if leverage is valid, but mark risk cleanly; block extreme >40x
     if (leverage > 40) {
       return {
         marginReservedUsd: 0,
@@ -130,21 +155,43 @@ export function createPaperOrder(
     }
   }
 
-  // Check if Limit order would immediately fill at current live price
-  const limitImmediatelyCrosses =
-    input.orderType === 'LIMIT' &&
-    ((input.side === 'LONG' && input.liveMarketPrice <= entryPrice) ||
-      (input.side === 'SHORT' && input.liveMarketPrice >= entryPrice));
-
-  const isFilledNow = input.orderType === 'MARKET' || limitImmediatelyCrosses;
-  const actualFillPrice = limitImmediatelyCrosses ? input.liveMarketPrice : entryPrice;
-  const actualFee = isFilledNow ? actualFillPrice * quantity * feeRate : 0;
-  const actualMargin = (actualFillPrice * quantity) / leverage;
-
   const trailingStopPct =
     input.trailingStopPct && input.trailingStopPct > 0
       ? Math.min(20, Math.max(0.2, Number(input.trailingStopPct)))
       : undefined;
+
+  const isLong = input.side === 'LONG';
+  const excursionPct = isFilledNow
+    ? isLong
+      ? ((input.liveMarketPrice - actualFillPrice) / actualFillPrice) * 100
+      : ((actualFillPrice - input.liveMarketPrice) / actualFillPrice) * 100
+    : 0;
+  const roundedExcursion = Number(excursionPct.toFixed(2));
+  const initialUnrealizedPnl = isFilledNow
+    ? Number(
+        (
+          (isLong
+            ? input.liveMarketPrice - actualFillPrice
+            : actualFillPrice - input.liveMarketPrice) * quantity
+        ).toFixed(2)
+      )
+    : 0;
+  const initialUnrealizedRoe =
+    isFilledNow && roundedMargin > 0
+      ? Number(((initialUnrealizedPnl / roundedMargin) * 100).toFixed(2))
+      : 0;
+  const riskPerUnit = Math.max(1e-9, Math.abs(actualFillPrice - sl));
+  const initialMove = isFilledNow
+    ? isLong
+      ? input.liveMarketPrice - actualFillPrice
+      : actualFillPrice - input.liveMarketPrice
+    : 0;
+  const initialRMultiple = isFilledNow ? Number((initialMove / riskPerUnit).toFixed(2)) : 0;
+  const peakFavorablePrice = isFilledNow
+    ? isLong
+      ? Math.max(actualFillPrice, input.liveMarketPrice)
+      : Math.min(actualFillPrice, input.liveMarketPrice)
+    : actualFillPrice;
 
   const order: PaperOrder = {
     orderId: `PO-${now.toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
@@ -166,16 +213,16 @@ export function createPaperOrder(
     autoBreakeven: Boolean(input.autoBreakeven),
     breakevenMoved: false,
     tp1Filled: false,
-    peakFavorablePrice: isFilledNow ? input.liveMarketPrice : actualFillPrice,
-    marginUsedUsd: Number(actualMargin.toFixed(2)),
-    feesPaidUsd: Number(actualFee.toFixed(4)),
-    realizedPnlUsd: Number((-actualFee).toFixed(4)),
-    unrealizedPnlUsd: 0,
-    unrealizedRoePct: 0,
-    liquidationPrice: computeIsolatedLiquidationPrice(actualFillPrice, leverage, input.side),
-    mfePct: 0,
-    maePct: 0,
-    rMultiple: 0,
+    peakFavorablePrice,
+    marginUsedUsd: roundedMargin,
+    feesPaidUsd: roundedFee,
+    realizedPnlUsd: Number((-roundedFee).toFixed(4)),
+    unrealizedPnlUsd: initialUnrealizedPnl,
+    unrealizedRoePct: initialUnrealizedRoe,
+    liquidationPrice: liqPrice,
+    mfePct: Math.max(0, roundedExcursion),
+    maePct: Math.min(0, roundedExcursion),
+    rMultiple: initialRMultiple,
     signalId: input.signalId,
     createdAt: now,
     filledAt: isFilledNow ? now : undefined,
@@ -195,8 +242,8 @@ export function createPaperOrder(
 
   return {
     order,
-    marginReservedUsd: actualMargin,
-    feePaidUsd: actualFee,
+    marginReservedUsd: roundedMargin,
+    feePaidUsd: roundedFee,
   };
 }
 
@@ -245,7 +292,9 @@ export function evaluatePaperAccountWithPrices(
         feesPaidUsd: Number((next.feesPaidUsd + fee).toFixed(4)),
         realizedPnlUsd: Number((next.realizedPnlUsd - fee).toFixed(4)),
         liquidationPrice: computeIsolatedLiquidationPrice(fillPrice, next.leverage, next.side),
-        peakFavorablePrice: livePrice,
+        peakFavorablePrice: isLong
+          ? Math.max(fillPrice, livePrice)
+          : Math.min(fillPrice, livePrice),
         filledAt: now,
       };
       next.events.push({ time: now, label: 'Khớp lệnh Limit', price: fillPrice });
@@ -380,7 +429,7 @@ export function evaluatePaperAccountWithPrices(
           ? (livePrice - next.entryPrice) * closeQty
           : (next.entryPrice - livePrice) * closeQty;
         const netPnl = grossPnl - exitFee;
-        const freedMargin = next.marginUsedUsd * 0.5;
+        const freedMargin = Number((next.marginUsedUsd * 0.5).toFixed(2));
         balanceUsd = Number((balanceUsd + freedMargin + netPnl).toFixed(4));
 
         const beSl = isLong ? next.entryPrice * 1.0005 : next.entryPrice * 0.9995;
@@ -582,6 +631,7 @@ export function computePaperAccountSummary(account: PaperAccountState): PaperAcc
       openCount++;
       marginInUseUsd += o.marginUsedUsd;
       unrealizedPnlUsd += o.unrealizedPnlUsd;
+      totalRealizedUsd += o.realizedPnlUsd;
     } else if (o.status === 'PENDING') {
       pendingCount++;
       pendingMarginUsd += o.marginUsedUsd;

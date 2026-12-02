@@ -56,6 +56,29 @@ export function calculatePositionSizing(input: PositionSizingInput): PositionSiz
   const estimatedLiquidationPrice =
     side === 'LONG' ? entryPrice * (1 - maintFactor) : entryPrice * (1 + maintFactor);
 
+  if (riskPerTradePct <= 0) {
+    warnings.push('Tỷ lệ rủi ro mỗi lệnh phải lớn hơn 0%.');
+  }
+  if (
+    (side === 'LONG' && stopLossPrice >= entryPrice) ||
+    (side === 'SHORT' && stopLossPrice <= entryPrice)
+  ) {
+    warnings.push(
+      side === 'LONG'
+        ? 'Stop Loss lệnh LONG phải thấp hơn giá vào lệnh.'
+        : 'Stop Loss lệnh SHORT phải cao hơn giá vào lệnh.'
+    );
+  }
+  if (
+    (side === 'LONG' && takeProfitPrice <= entryPrice) ||
+    (side === 'SHORT' && takeProfitPrice >= entryPrice)
+  ) {
+    warnings.push(
+      side === 'LONG'
+        ? 'Take Profit lệnh LONG phải cao hơn giá vào lệnh.'
+        : 'Take Profit lệnh SHORT phải thấp hơn giá vào lệnh.'
+    );
+  }
   if (riskPerTradePct > 3) {
     warnings.push('Rủi ro mỗi lệnh vượt quá 3% tài khoản — nguy cơ Drawdown sâu khi gặp chuỗi thua.');
   }

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Calendar, X } from 'lucide-react';
 import { DateRangePreset } from '../utils/dateTime';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface DateRangeFilterBarProps {
   preset: DateRangePreset;
@@ -14,12 +15,12 @@ interface DateRangeFilterBarProps {
   testIdPrefix?: string;
 }
 
-const PRESETS: Array<{ id: DateRangePreset; label: string }> = [
-  { id: 'ALL', label: 'Tất cả' },
-  { id: 'TODAY', label: 'Hôm nay' },
-  { id: '7D', label: '7 ngày' },
-  { id: '30D', label: '30 ngày' },
-  { id: 'CUSTOM', label: 'Tùy chọn ngày' },
+const PRESETS: Array<{ id: DateRangePreset; labelVi: string; labelEn: string }> = [
+  { id: 'ALL', labelVi: 'Tất cả', labelEn: 'All' },
+  { id: 'TODAY', labelVi: 'Hôm nay', labelEn: 'Today' },
+  { id: '7D', labelVi: '7 ngày', labelEn: '7D' },
+  { id: '30D', labelVi: '30 ngày', labelEn: '30D' },
+  { id: 'CUSTOM', labelVi: 'Tùy chọn ngày', labelEn: 'Custom' },
 ];
 
 export const DateRangeFilterBar: React.FC<DateRangeFilterBarProps> = ({
@@ -33,6 +34,7 @@ export const DateRangeFilterBar: React.FC<DateRangeFilterBarProps> = ({
   compact = false,
   testIdPrefix = 'date-filter',
 }) => {
+  const { locale, t } = useLocale();
   return (
     <div
       data-testid={`${testIdPrefix}-bar`}
@@ -43,7 +45,7 @@ export const DateRangeFilterBar: React.FC<DateRangeFilterBarProps> = ({
       <div className="w-full sm:w-auto min-w-0 flex flex-wrap items-center gap-1.5">
         <span className="inline-flex items-center gap-1 text-stone-400 mr-0.5 shrink-0">
           <Calendar className="w-3.5 h-3.5 text-amber-400" />
-          <span className="hidden sm:inline">Thời gian:</span>
+          <span className="hidden sm:inline">{t('Thời gian:', 'Range:')}</span>
         </span>
         <div className="flex flex-wrap items-center gap-1 rounded-lg border border-stone-800 bg-[#0A0908] p-1 max-w-full">
           {PRESETS.map((p) => (
@@ -58,7 +60,7 @@ export const DateRangeFilterBar: React.FC<DateRangeFilterBarProps> = ({
                   : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              {p.label}
+              {locale === 'en' ? p.labelEn : p.labelVi}
             </button>
           ))}
         </div>
@@ -66,7 +68,7 @@ export const DateRangeFilterBar: React.FC<DateRangeFilterBarProps> = ({
         {preset === 'CUSTOM' && (
           <div className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums">
             <label className="sr-only" htmlFor={`${testIdPrefix}-from`}>
-              Từ ngày
+              {t('Từ ngày', 'From date')}
             </label>
             <input
               id={`${testIdPrefix}-from`}
@@ -77,7 +79,7 @@ export const DateRangeFilterBar: React.FC<DateRangeFilterBarProps> = ({
             />
             <span className="text-stone-500">→</span>
             <label className="sr-only" htmlFor={`${testIdPrefix}-to`}>
-              Đến ngày
+              {t('Đến ngày', 'To date')}
             </label>
             <input
               id={`${testIdPrefix}-to`}
@@ -89,7 +91,7 @@ export const DateRangeFilterBar: React.FC<DateRangeFilterBarProps> = ({
             {(customFrom || customTo) && (
               <button
                 type="button"
-                aria-label="Xóa khoảng ngày"
+                aria-label={t('Xóa khoảng ngày', 'Clear date range')}
                 onClick={() => {
                   onCustomFromChange('');
                   onCustomToChange('');
@@ -106,7 +108,7 @@ export const DateRangeFilterBar: React.FC<DateRangeFilterBarProps> = ({
 
       {typeof totalFilteredCount === 'number' && (
         <span className="font-mono tabular-nums text-stone-400">
-          Hiển thị {totalFilteredCount} mục
+          {t(`Hiển thị ${totalFilteredCount} mục`, `Showing ${totalFilteredCount} items`)}
         </span>
       )}
     </div>

@@ -17,6 +17,7 @@ import {
   ScannerRow,
 } from '../engine/types';
 import { CorrelationMatrixRechartsPanel } from './CorrelationMatrixRechartsPanel';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface WorkspaceSystemicCorrelationViewProps {
   scannerRows: ScannerRow[];
@@ -31,6 +32,7 @@ export const WorkspaceSystemicCorrelationView: React.FC<WorkspaceSystemicCorrela
   paperOrders,
   onOpenCoin,
 }) => {
+  const { locale, t, td } = useLocale();
   const initialSummary = useMemo(
     () => buildFallbackCorrelationFromScanner(scannerRows, '7d', 8),
     [scannerRows]
@@ -69,11 +71,14 @@ export const WorkspaceSystemicCorrelationView: React.FC<WorkspaceSystemicCorrela
             <div className="flex flex-wrap items-center gap-2">
               <Network className="w-4 h-4 text-amber-400 shrink-0" />
               <h3 className="text-base font-bold text-stone-100">
-                Nhận diện Rủi ro Hệ thống &amp; Cộng hưởng Danh mục
+                {t('Nhận diện Rủi ro Hệ thống & Cộng hưởng Danh mục', 'Systemic Risk & Portfolio Contagion Audit')}
               </h3>
             </div>
             <p className="mt-1 text-xs text-stone-400">
-              Đo lường số vị thế độc lập thực chất (N_eff), tâm điểm lây lan biến động và kiểm định trùng lặp rủi ro Stop Loss giữa các lệnh đang mở.
+              {t(
+                'Đo lường số vị thế độc lập thực chất (N_eff), tâm điểm lây lan biến động và kiểm định trùng lặp rủi ro Stop Loss giữa các lệnh đang mở.',
+                'Quantifies effective independent bets (N_eff), volatility contagion hubs, and overlapping Stop Loss risk across open positions.'
+              )}
             </p>
           </div>
 
@@ -88,7 +93,7 @@ export const WorkspaceSystemicCorrelationView: React.FC<WorkspaceSystemicCorrela
             ) : (
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
             )}
-            <span className={`font-bold ${regimeTextColor}`}>{assessment.regime}</span>
+            <span className={`font-bold ${regimeTextColor}`}>{td(assessment.regime)}</span>
             <span className="text-stone-500">·</span>
             <span className="text-stone-200 font-semibold">
               {assessment.systemicRiskScore}/100
@@ -100,7 +105,7 @@ export const WorkspaceSystemicCorrelationView: React.FC<WorkspaceSystemicCorrela
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 min-w-0">
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 min-w-0">
             <div className="flex items-center justify-between gap-1 text-[11px] text-stone-400">
-              <span>Điểm Rủi ro Hệ thống</span>
+              <span>{t('Điểm Rủi ro Hệ thống', 'Systemic Risk Score')}</span>
               <Sliders className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             </div>
             <div className="mt-1 font-mono tabular-nums">
@@ -109,7 +114,7 @@ export const WorkspaceSystemicCorrelationView: React.FC<WorkspaceSystemicCorrela
                 <span className="text-xs font-normal text-stone-500">/100</span>
               </div>
               <div className="text-[11px] text-stone-400 leading-snug">
-                Tương quan TB {activeSummary.avgMarketCorrelation >= 0 ? '+' : ''}
+                {t('Tương quan TB', 'Avg Corr')} {activeSummary.avgMarketCorrelation >= 0 ? '+' : ''}
                 {activeSummary.avgMarketCorrelation.toFixed(2)}
               </div>
             </div>
@@ -117,7 +122,7 @@ export const WorkspaceSystemicCorrelationView: React.FC<WorkspaceSystemicCorrela
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 min-w-0">
             <div className="flex items-center justify-between gap-1 text-[11px] text-stone-400">
-              <span>Vị thế Độc lập Thực chất</span>
+              <span>{t('Vị thế Độc lập Thực chất', 'Effective Independent Bets')}</span>
               <GitMerge className="w-3.5 h-3.5 text-orange-400 shrink-0" />
             </div>
             <div className="mt-1 font-mono tabular-nums">
@@ -125,18 +130,18 @@ export const WorkspaceSystemicCorrelationView: React.FC<WorkspaceSystemicCorrela
                 {assessment.effectiveIndependentBets.toFixed(2)}
                 <span className="text-xs font-normal text-stone-500">
                   {' '}
-                  / {assessment.totalAssetsCount} coin
+                  / {assessment.totalAssetsCount} {t('coin', 'coins')}
                 </span>
               </div>
               <div className="text-[11px] text-stone-400 leading-snug">
-                Hiệu suất phân tán {assessment.diversificationEfficiencyPct.toFixed(1)}%
+                {t('Hiệu suất phân tán', 'Diversification eff.')} {assessment.diversificationEfficiencyPct.toFixed(1)}%
               </div>
             </div>
           </div>
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 min-w-0">
             <div className="flex items-center justify-between gap-1 text-[11px] text-stone-400">
-              <span>Tâm điểm Lây lan (Hub)</span>
+              <span>{t('Tâm điểm Lây lan (Hub)', 'Contagion Hub')}</span>
               <ArrowUpRight className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             </div>
             {assessment.contagionHubAsset ? (
@@ -149,7 +154,7 @@ export const WorkspaceSystemicCorrelationView: React.FC<WorkspaceSystemicCorrela
                   {assessment.contagionHubAsset.baseAsset}
                 </button>
                 <div className="text-[11px] text-stone-400 leading-snug">
-                  r TB +{assessment.contagionHubAsset.avgCorrelation.toFixed(2)} · Biên 24h{' '}
+                  {t('r TB', 'Avg r')} +{assessment.contagionHubAsset.avgCorrelation.toFixed(2)} · {t('Biên 24h', '24h Range')}{' '}
                   {assessment.contagionHubAsset.volatilityPct.toFixed(1)}%
                 </div>
               </div>
@@ -160,7 +165,7 @@ export const WorkspaceSystemicCorrelationView: React.FC<WorkspaceSystemicCorrela
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 min-w-0">
             <div className="flex items-center justify-between gap-1 text-[11px] text-stone-400">
-              <span>Cặp Phân hóa / Phòng hộ</span>
+              <span>{t('Cặp Phân hóa / Phòng hộ', 'Top Hedge Pair')}</span>
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             </div>
             {topHedge ? (
@@ -170,7 +175,7 @@ export const WorkspaceSystemicCorrelationView: React.FC<WorkspaceSystemicCorrela
                 </div>
                 <div className="text-[11px] text-stone-400 leading-snug">
                   r = {topHedge.correlation >= 0 ? '+' : ''}
-                  {topHedge.correlation.toFixed(2)} · Ít đồng pha nhất
+                  {topHedge.correlation.toFixed(2)} · {t('Ít đồng pha nhất', 'Least correlated')}
                 </div>
               </div>
             ) : (
@@ -183,24 +188,35 @@ export const WorkspaceSystemicCorrelationView: React.FC<WorkspaceSystemicCorrela
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
           <div className="lg:col-span-7 rounded-lg border border-stone-800 bg-[#0A0908] p-3.5 space-y-1.5">
             <div className="font-semibold text-stone-200">
-              Chiến lược Kiểm soát Rủi ro Hệ thống ({activeSummary.window.toUpperCase()})
+              {t('Chiến lược Kiểm soát Rủi ro Hệ thống', 'Systemic Risk Mitigation Playbook')} ({activeSummary.window.toUpperCase()})
             </div>
-            <p className="text-stone-300 leading-relaxed">{assessment.mitigationPlaybookVi}</p>
+            <p className="text-stone-300 leading-relaxed">
+              {locale === 'en'
+                ? assessment.regime === 'RỦI RO ĐỒNG LOẠT CAO'
+                  ? `High systemic synchronization (${assessment.systemicRiskScore}/100, N_eff = ${assessment.effectiveIndependentBets.toFixed(2)}). Cap gross beta exposure, stagger Stop Loss tiers, and pair directional trades with ${topHedge?.pairLabel ?? 'low-correlation hedges'}.`
+                  : assessment.regime === 'LIÊN THÔNG TRUNG BÌNH'
+                  ? `Moderate cross-asset contagion (${assessment.systemicRiskScore}/100). Avoid stacking same-direction trades inside correlated clusters anchored on ${assessment.contagionHubAsset?.baseAsset ?? 'BTC'}.`
+                  : `Healthy cross-asset decoupling (${assessment.systemicRiskScore}/100, ${assessment.diversificationEfficiencyPct.toFixed(1)}% diversification efficiency). Portfolio supports independent setups cleanly.`
+                : assessment.mitigationPlaybookVi}
+            </p>
           </div>
 
           <div className="lg:col-span-5 rounded-lg border border-stone-800 bg-[#0A0908] p-3.5 space-y-1.5">
             <div className="font-semibold text-stone-200">
-              Kiểm định Trùng lặp Vị thế Đang mở ({positions.length + paperOrders.filter((o) => o.status === 'OPEN' || o.status === 'PARTIAL_TP1').length})
+              {t('Kiểm định Trùng lặp Vị thế Đang mở', 'Open Position Overlap Audit')} ({positions.length + paperOrders.filter((o) => o.status === 'OPEN' || o.status === 'PARTIAL_TP1').length})
             </div>
             {assessment.portfolioOverlapAlerts.length > 0 ? (
               <div className="space-y-1 text-[11px] text-rose-300">
                 {assessment.portfolioOverlapAlerts.map((msg, idx) => (
-                  <div key={idx}>• {msg}</div>
+                  <div key={idx}>• {td(msg)}</div>
                 ))}
               </div>
             ) : (
               <p className="text-[11px] text-emerald-300/90 leading-relaxed">
-                Không phát hiện cặp vị thế mở nào có độ đồng pha cực đại (r ≥ 0.70) trùng chiều gây rủi ro quét Stop Loss dây chuyền.
+                {t(
+                  'Không phát hiện cặp vị thế mở nào có độ đồng pha cực đại (r ≥ 0.70) trùng chiều gây rủi ro quét Stop Loss dây chuyền.',
+                  'No open position pairs exceed the high co-movement threshold (r ≥ 0.70) in the same direction.'
+                )}
               </p>
             )}
           </div>

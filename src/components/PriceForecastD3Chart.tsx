@@ -11,6 +11,8 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { PriceForecastPoint, PriceForecastResult, Timeframe } from '../engine/types';
+import { AppLocale } from '../i18n/translations';
+import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
 import { formatPrice } from '../utils/format';
 import { PriceAlertDraft } from './PriceAlertsManagerView';
@@ -21,20 +23,21 @@ interface PriceForecastD3ChartProps {
   onOpenPriceAlert?: (draft: PriceAlertDraft) => void;
 }
 
-function formatAxisTime(ts: number, tf: Timeframe): string {
+function formatAxisTime(ts: number, tf: Timeframe, locale: AppLocale): string {
   const d = new Date(ts);
+  const tag = locale === 'en' ? 'en-US' : 'vi-VN';
   if (tf === '1d' || tf === '1w') {
-    return d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' });
+    return d.toLocaleDateString(tag, { day: '2-digit', month: '2-digit' });
   }
-  return d.toLocaleTimeString('vi-VN', {
+  return d.toLocaleTimeString(tag, {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
   });
 }
 
-function formatStepOffset(step: number, tf: Timeframe): string {
-  if (step === 0) return 'Hiện tại (0)';
+function formatStepOffset(step: number, tf: Timeframe, locale: AppLocale): string {
+  if (step === 0) return locale === 'en' ? 'Now (0)' : 'Hiện tại (0)';
   const label = tf.toUpperCase();
   return step > 0 ? `+${step} (${label})` : `${step} (${label})`;
 }
@@ -53,6 +56,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
   timeframe,
   onOpenPriceAlert,
 }) => {
+  const { locale, t, td } = useLocale();
   const [horizonSteps, setHorizonSteps] = useState<12 | 24>(12);
   const [showScenarios, setShowScenarios] = useState<boolean>(true);
   const [forecast, setForecast] = useState<PriceForecastResult | null>(null);
@@ -79,16 +83,16 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
             forceRefresh ? '&refresh=1' : ''
           }`,
           undefined,
-          'Không thể tạo dự báo giá ngắn hạn từ AI Agent'
+          t('Không thể tạo dự báo giá ngắn hạn từ AI Agent', 'Unable to generate short-term AI price forecast')
         );
         setForecast(res);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Lỗi kết nối AI Agent dự báo giá');
+        setError(err instanceof Error ? err.message : t('Lỗi kết nối AI Agent dự báo giá', 'Price forecast AI Agent connection error'));
       } finally {
         setLoading(false);
       }
     },
-    []
+    [t]
   );
 
   useEffect(() => {
@@ -378,7 +382,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       .attr('fill', '#FBBF24')
       .attr('font-size', '10px')
       .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
-      .text('HIỆN TẠI');
+      .text(t('HIỆN TẠI', 'NOW'));
 
     root
       .append('circle')
@@ -407,7 +411,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
     const xAxis = d3
       .axisBottom<Date>(xScale)
       .ticks(tickCountX)
-      .tickFormat((d) => formatAxisTime(d.getTime(), forecast.timeframe));
+      .tickFormat((d) => formatAxisTime(d.getTime(), forecast.timeframe, locale));
 
     const yAxis = d3
       .axisRight<number>(yScale)
@@ -493,7 +497,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
         hoverDot.style('opacity', 0);
         setHovered(null);
       });
-  }, [forecast, chartWidth, combinedPoints, showScenarios]);
+  }, [forecast, chartWidth, combinedPoints, showScenarios, locale, t]);
 
   const biasColor =
     forecast?.biasLabel === 'TĂNG GIÁ (BULLISH)'
@@ -511,7 +515,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
   return (
     <section
-      aria-label="Biểu đồ dự báo giá ngắn hạn AI Agent D3.js"
+      aria-label={t('Biểu đồ dự báo giá ngắn hạn AI Agent D3.js', 'D3.js AI Agent Short-Term Price Forecast Chart')}
       data-testid="d3-price-forecast-section"
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4"
     >
@@ -521,7 +525,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <Compass className="w-5 h-5 text-amber-400 shrink-0" />
             <h3 className="text-base font-semibold text-stone-100">
-              Dự báo Giá Ngắn hạn {symbol} ({timeframe.toUpperCase()} · D3.js &amp; AI Agent)
+              {t(`Dự báo Giá Ngắn hạn ${symbol}`, `Short-Term Price Forecast ${symbol}`)} ({timeframe.toUpperCase()} · D3.js &amp; AI Agent)
             </h3>
             {forecast && (
               <span className="text-[11px] font-mono text-amber-300">
@@ -530,14 +534,17 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
             )}
           </div>
           <p className="text-xs text-stone-400 mt-1">
-            Tổng hợp {forecast?.dataQuality.candlesUsed ?? 120} nến {timeframe.toUpperCase()} lịch sử, lọc nhiễu Kalman–Hurst và mô hình AI Agent để dự phóng quỹ đạo giá ngắn hạn kèm vùng tin cậy 95%.
+            {t(
+              `Tổng hợp ${forecast?.dataQuality.candlesUsed ?? 120} nến ${timeframe.toUpperCase()} lịch sử, lọc nhiễu Kalman–Hurst và mô hình AI Agent để dự phóng quỹ đạo giá ngắn hạn kèm vùng tin cậy 95%.`,
+              `Synthesizes ${forecast?.dataQuality.candlesUsed ?? 120} historical ${timeframe.toUpperCase()} candles with Kalman–Hurst filtering & AI trajectory modeling plus a 95% confidence cone.`
+            )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div
             role="group"
-            aria-label="Chọn tầm nhìn dự báo giá"
+            aria-label={t('Chọn tầm nhìn dự báo giá', 'Select forecast horizon')}
             className="flex items-center gap-1 rounded-lg border border-stone-800 bg-[#0A0908] p-0.5"
           >
             {([12, 24] as const).map((h) => (
@@ -549,7 +556,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
                   horizonSteps === h ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
                 }`}
               >
-                +{h} nến
+                +{h} {t('nến', 'bars')}
               </button>
             ))}
           </div>
@@ -563,18 +570,18 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
                 : 'border-stone-800 bg-[#0A0908] text-stone-400 hover:text-stone-200'
             }`}
           >
-            Kịch bản Bull/Bear
+            {t('Kịch bản Bull/Bear', 'Bull/Bear Scenarios')}
           </button>
 
           <button
             type="button"
             onClick={() => void loadForecast(symbol, timeframe, horizonSteps, true)}
             disabled={loading}
-            aria-label="Chạy lại AI Agent dự báo giá ngắn hạn"
+            aria-label={t('Chạy lại AI Agent dự báo giá ngắn hạn', 'Re-run AI short-term price forecast')}
             className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:bg-stone-800 disabled:opacity-50 whitespace-nowrap min-h-[34px]"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${loading ? 'animate-spin' : ''}`} />
-            <span>AI Dự báo lại</span>
+            <span>{t('AI Dự báo lại', 'Re-run AI')}</span>
           </button>
         </div>
       </div>
@@ -584,7 +591,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
             <div className="text-stone-400 flex items-center justify-between">
-              <span>Mục tiêu AI (+{forecast.horizonSteps} nến)</span>
+              <span>{t(`Mục tiêu AI (+${forecast.horizonSteps} nến)`, `AI Target (+${forecast.horizonSteps} bars)`)}</span>
               {forecast.expectedChangePct >= 0 ? (
                 <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               ) : (
@@ -600,19 +607,19 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
               }`}
             >
               {forecast.expectedChangePct >= 0 ? '+' : ''}
-              {forecast.expectedChangePct}% so với {formatPrice(forecast.currentPrice)}
+              {forecast.expectedChangePct}% {t('so với', 'vs')} {formatPrice(forecast.currentPrice)}
             </div>
           </div>
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
-            <div className="text-stone-400">Biên độ tin cậy 95%</div>
+            <div className="text-stone-400">{t('Biên độ tin cậy 95%', '95% Confidence Range')}</div>
             <div className="mt-1 text-sm font-bold font-mono tabular-nums text-amber-300 flex flex-wrap gap-x-1">
               <span>{formatPrice(forecast.lowerTargetPrice)}</span>
               <span className="text-stone-500">–</span>
               <span>{formatPrice(forecast.upperTargetPrice)}</span>
             </div>
             <div className="text-[11px] font-mono tabular-nums text-stone-400 mt-0.5">
-              Độ rộng: ±
+              {t('Độ rộng:', 'Half-Width:')} ±
               {(
                 ((forecast.upperTargetPrice - forecast.lowerTargetPrice) /
                   (2 * Math.max(1e-9, forecast.expectedTargetPrice))) *
@@ -623,25 +630,25 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
           </div>
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 min-w-0">
-            <div className="text-stone-400">Hỗ trợ / Kháng cự AI</div>
+            <div className="text-stone-400">{t('Hỗ trợ / Kháng cự AI', 'AI Support / Resistance')}</div>
             <div className="mt-1 text-sm font-bold font-mono tabular-nums flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
               <span className="text-emerald-400">{formatPrice(forecast.keySupport)}</span>
               <span className="text-stone-600">/</span>
               <span className="text-rose-400">{formatPrice(forecast.keyResistance)}</span>
             </div>
             <div className="text-[11px] font-mono tabular-nums text-stone-400 mt-0.5">
-              Vùng phản ứng giá trọng yếu
+              {t('Vùng phản ứng giá trọng yếu', 'Key price reaction zones')}
             </div>
           </div>
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
             <div className="text-stone-400 flex items-center justify-between">
-              <span>Xu hướng &amp; Tin cậy Agent</span>
+              <span>{t('Xu hướng & Tin cậy Agent', 'Bias & Agent Confidence')}</span>
               <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             </div>
-            <div className={`mt-1 text-sm font-bold ${biasColor}`}>{forecast.biasLabel}</div>
+            <div className={`mt-1 text-sm font-bold ${biasColor}`}>{td(forecast.biasLabel)}</div>
             <div className="text-[11px] font-mono tabular-nums text-stone-400 mt-0.5">
-              Tin cậy: {forecast.confidenceScore}/100 · {forecast.dataQuality.source}
+              {t('Tin cậy:', 'Confidence:')} {forecast.confidenceScore}/100 · {forecast.dataQuality.source}
             </div>
           </div>
         </div>
@@ -652,20 +659,20 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
         <div className="flex flex-wrap items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-4 h-0.5 bg-orange-400 inline-block" />
-            <span>Giá đóng cửa lịch sử</span>
+            <span>{t('Giá đóng cửa lịch sử', 'Historical Close')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className={`w-4 h-0.5 border-t-2 border-dashed ${biasBorderColor} inline-block`} />
-            <span>Quỹ đạo AI Agent</span>
+            <span>{t('Quỹ đạo AI Agent', 'AI Agent Path')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-2.5 rounded-xs bg-emerald-500/20 border border-amber-400/40 inline-block" />
-            <span>Vùng tin cậy 95%</span>
+            <span>{t('Vùng tin cậy 95%', '95% Confidence Cone')}</span>
           </span>
           {showScenarios && (
             <span className="inline-flex items-center gap-1.5">
               <span className="w-4 h-0.5 border-t border-dotted border-emerald-400/80 inline-block" />
-              <span>Kịch bản Bull / Bear</span>
+              <span>{t('Kịch bản Bull / Bear', 'Bull / Bear Envelope')}</span>
             </span>
           )}
         </div>
@@ -679,13 +686,16 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
                 condition: forecast.expectedTargetPrice >= forecast.currentPrice ? 'ABOVE' : 'BELOW',
                 targetPrice: forecast.expectedTargetPrice,
                 suggestedSide: forecast.expectedTargetPrice >= forecast.currentPrice ? 'LONG' : 'SHORT',
-                note: `Mục tiêu AI Price Forecast (+${forecast.horizonSteps} nến ${timeframe.toUpperCase()})`,
+                note: t(
+                  `Mục tiêu AI Price Forecast (+${forecast.horizonSteps} nến ${timeframe.toUpperCase()})`,
+                  `AI Price Forecast Target (+${forecast.horizonSteps} bars ${timeframe.toUpperCase()})`
+                ),
               })
             }
             className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 font-medium whitespace-nowrap"
           >
             <BellPlus className="w-3.5 h-3.5" />
-            <span>Đặt cảnh báo tại Mục tiêu AI ({formatPrice(forecast.expectedTargetPrice)})</span>
+            <span>{t('Đặt cảnh báo tại Mục tiêu AI', 'Set Alert at AI Target')} ({formatPrice(forecast.expectedTargetPrice)})</span>
           </button>
         )}
       </div>
@@ -697,13 +707,13 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       >
         {loading && !forecast && (
           <div className="h-[275px] flex items-center justify-center text-xs text-stone-400 nexus-skeleton rounded-md">
-            AI Agent đang phân tích dữ liệu lịch sử &amp; tính toán quỹ đạo giá ngắn hạn...
+            {t('AI Agent đang phân tích dữ liệu lịch sử & tính toán quỹ đạo giá ngắn hạn...', 'AI Agent analyzing historical candles & computing short-term trajectory...')}
           </div>
         )}
 
         {loading && forecast && (forecast.symbol !== symbol || forecast.timeframe !== timeframe) && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0A0908]/75 backdrop-blur-[2px] text-xs font-medium text-amber-200">
-            Đang tổng hợp nến lịch sử &amp; dự báo giá AI cho {symbol} ({timeframe.toUpperCase()})...
+            {t(`Đang tổng hợp nến lịch sử & dự báo giá AI cho ${symbol} (${timeframe.toUpperCase()})...`, `Synthesizing AI price forecast for ${symbol} (${timeframe.toUpperCase()})...`)}
           </div>
         )}
 
@@ -715,7 +725,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
               onClick={() => void loadForecast(symbol, timeframe, horizonSteps, true)}
               className="rounded-md border border-rose-400/40 bg-rose-900/40 px-3 py-1.5 text-xs font-medium text-rose-100 hover:bg-rose-800/50"
             >
-              Thử lại
+              {t('Thử lại', 'Retry')}
             </button>
           </div>
         )}
@@ -726,7 +736,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
               ref={svgRef}
               data-testid="d3-price-forecast-chart"
               role="img"
-              aria-label={`Biểu đồ D3.js dự báo giá ngắn hạn AI Agent cho ${forecast.symbol}`}
+              aria-label={t(`Biểu đồ D3.js dự báo giá ngắn hạn AI Agent cho ${forecast.symbol}`, `D3.js AI short-term price forecast chart for ${forecast.symbol}`)}
               className="block w-full select-none"
             />
 
@@ -743,12 +753,12 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
                 className="pointer-events-none absolute z-10 w-[198px] rounded-lg border border-stone-700 bg-[#0B1220]/95 px-3 py-2 text-[11px] shadow-xl backdrop-blur-sm font-mono tabular-nums"
               >
                 <div className="flex items-center justify-between text-stone-300">
-                  <span>{formatStepOffset(hovered.point.stepIndex, forecast.timeframe)}</span>
-                  <span className="text-stone-400">{formatAxisTime(hovered.point.timestamp, forecast.timeframe)}</span>
+                  <span>{formatStepOffset(hovered.point.stepIndex, forecast.timeframe, locale)}</span>
+                  <span className="text-stone-400">{formatAxisTime(hovered.point.timestamp, forecast.timeframe, locale)}</span>
                 </div>
                 <div className="mt-1 flex items-center justify-between">
                   <span className="text-stone-400">
-                    {hovered.point.kind === 'HISTORICAL' ? 'Giá thực tế:' : 'AI Dự phóng:'}
+                    {hovered.point.kind === 'HISTORICAL' ? t('Giá thực tế:', 'Actual Price:') : t('AI Dự phóng:', 'AI Projected:')}
                   </span>
                   <span
                     className={`font-bold ${
@@ -760,7 +770,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
                 </div>
                 {forecast.currentPrice > 0 && (
                   <div className="mt-0.5 flex items-center justify-between text-[10px] text-stone-400">
-                    <span>Biến thiên:</span>
+                    <span>{t('Biến thiên:', 'Delta:')}</span>
                     <span
                       className={
                         hovered.point.price >= forecast.currentPrice ? 'text-emerald-400' : 'text-rose-400'
@@ -775,7 +785,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
                   hovered.point.lowerBand !== undefined &&
                   hovered.point.upperBand !== undefined && (
                     <div className="mt-0.5 flex items-center justify-between text-[10px] text-stone-400">
-                      <span>Vùng 95%:</span>
+                      <span>{t('Vùng 95%:', '95% Range:')}</span>
                       <span>
                         {formatPrice(hovered.point.lowerBand)}–{formatPrice(hovered.point.upperBand)}
                       </span>
@@ -793,17 +803,17 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
           <div className="lg:col-span-5 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
             <div className="flex items-center gap-1.5 font-semibold text-amber-300 mb-1">
               <Bot className="w-3.5 h-3.5 shrink-0" />
-              <span>Nhận định {forecast.agentTitle}</span>
+              <span>{t('Nhận định', 'Thesis')} · {td(forecast.agentTitle)}</span>
             </div>
-            <p className="text-stone-300 leading-relaxed">{forecast.aiRationaleVi}</p>
+            <p className="text-stone-300 leading-relaxed">{td(forecast.aiRationaleVi)}</p>
           </div>
 
           <div className="lg:col-span-4 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
-            <div className="font-semibold text-emerald-400 mb-1">Động lực Dẫn dắt (Catalysts)</div>
+            <div className="font-semibold text-emerald-400 mb-1">{t('Động lực Dẫn dắt (Catalysts)', 'Key Bullish Catalysts')}</div>
             <ul className="space-y-1 text-stone-400">
               {forecast.catalysts.map((item, idx) => (
                 <li key={idx} className="leading-snug">
-                  · {item}
+                  · {td(item)}
                 </li>
               ))}
             </ul>
@@ -812,12 +822,12 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
           <div className="lg:col-span-3 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
             <div className="flex items-center gap-1.5 font-semibold text-amber-400 mb-1">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>Rủi ro Vô hiệu hóa</span>
+              <span>{t('Rủi ro Vô hiệu hóa', 'Invalidation Risks')}</span>
             </div>
             <ul className="space-y-1 text-stone-400">
               {forecast.risks.map((item, idx) => (
                 <li key={idx} className="leading-snug">
-                  · {item}
+                  · {td(item)}
                 </li>
               ))}
             </ul>

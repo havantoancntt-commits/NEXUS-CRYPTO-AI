@@ -17,13 +17,14 @@ import { CoinAnalysisView } from './components/CoinAnalysisView';
 import { CommandAction, CommandPaletteModal } from './components/CommandPaletteModal';
 import { DashboardView } from './components/DashboardView';
 import { HealthMonitorBar } from './components/HealthMonitorBar';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator, PWAInstallButton, PWAUpdateBanner } from './components/PWAInstallButton';
 import { PaperOrderDraft } from './components/PaperTradingView';
 import { PriceAlertDraft } from './components/PriceAlertsManagerView';
 import { PushToastStack } from './components/PushToastStack';
 import { ScannerView } from './components/ScannerView';
 import { SignalStats, SignalsPerformanceView } from './components/SignalsPerformanceView';
 import { WorkspaceHubView } from './components/WorkspaceHubView';
+import { useLocale } from './i18n/LocaleContext';
 import { computePaperAccountSummary, PaperAccountSummary } from './engine/paperTrading';
 import { PortfolioRiskSummary } from './engine/portfolio';
 import {
@@ -57,8 +58,28 @@ import { fetchJsonSafe } from './utils/api';
 
 type PrimaryTab = 'overview' | 'scanner' | 'signals' | 'agents' | 'workspace';
 
+function resolveInitialTab(): PrimaryTab {
+  if (typeof window === 'undefined') return 'overview';
+  try {
+    const param = new URLSearchParams(window.location.search).get('tab');
+    if (
+      param === 'overview' ||
+      param === 'scanner' ||
+      param === 'signals' ||
+      param === 'agents' ||
+      param === 'workspace'
+    ) {
+      return param;
+    }
+  } catch {
+    // Ignore URL parse error
+  }
+  return 'overview';
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<PrimaryTab>('overview');
+  const { locale, toggleLocale, t } = useLocale();
+  const [activeTab, setActiveTab] = useState<PrimaryTab>(resolveInitialTab);
   const [selectedCoin, setSelectedCoin] = useState<string | null>(null);
 
   const [btcTicker, setBtcTicker] = useState<MarketTicker | null>(null);
@@ -647,10 +668,10 @@ export default function App() {
     enqueuePushAlerts([testAlert]);
   };
 
-  const navItems: Array<{ id: PrimaryTab; label: string; icon: React.FC<{ className?: string }> }> = [
-    { id: 'overview', label: 'Tổng quan', icon: LayoutDashboard },
-    { id: 'scanner', label: 'Scanner', icon: Radar },
-    { id: 'signals', label: 'Signals', icon: Signal },
+  const navItems: Array<{ id: PrimaryTab; label: string; shortLabel?: string; icon: React.FC<{ className?: string }> }> = [
+    { id: 'overview', label: t('Tổng quan', 'Overview'), icon: LayoutDashboard },
+    { id: 'scanner', label: t('Quét thị trường', 'Scanner'), shortLabel: t('Quét Coin', 'Scanner'), icon: Radar },
+    { id: 'signals', label: t('Tín hiệu', 'Signals'), icon: Signal },
     { id: 'agents', label: 'AI Agents', icon: Cpu },
     { id: 'workspace', label: 'Workspace', icon: Box },
   ];
@@ -704,7 +725,7 @@ export default function App() {
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-amber-400/35 to-transparent"
         />
-        <div className="mx-auto max-w-7xl px-4 h-[52px] lg:h-16 flex items-center justify-between gap-8">
+        <div className="mx-auto max-w-7xl px-3 sm:px-4 h-[52px] lg:h-16 flex items-center justify-between gap-2 sm:gap-6">
           {/* Zone 1: Single-line Brand Title */}
           <button
             type="button"
@@ -712,7 +733,7 @@ export default function App() {
               setSelectedCoin(null);
               setActiveTab('overview');
             }}
-            className="nexus-pressable inline-flex items-center gap-2 text-left font-display text-sm sm:text-base font-bold tracking-tight text-stone-50 whitespace-nowrap shrink-0"
+            className="nexus-pressable inline-flex items-center gap-1.5 sm:gap-2 text-left font-display text-[13px] sm:text-base font-bold tracking-tight text-stone-50 whitespace-nowrap shrink-0"
           >
             <svg
               width="20"
@@ -742,12 +763,13 @@ export default function App() {
               />
             </svg>
             <span>
-              NEXUS CRYPTO <span className="text-amber-400">AI</span>
+              NEXUS <span className="hidden xs:inline sm:inline">CRYPTO </span>
+              <span className="text-amber-400">AI</span>
             </span>
           </button>
 
           {/* Zone 2: 5 concise single-line nav links (Desktop) */}
-          <nav aria-label="Điều hướng chính" className="hidden lg:flex items-center gap-6">
+          <nav aria-label={t('Điều hướng chính', 'Main Navigation')} className="hidden lg:flex items-center gap-6">
             {navItems.map((item) => {
               const active = !selectedCoin && activeTab === item.id;
               return (
@@ -775,17 +797,30 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Primary Action */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Zone 3: Language Switcher, Cross-Device PWA & Primary Action */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="locale-toggle-btn"
+              onClick={toggleLocale}
+              aria-label={t('Chuyển sang Tiếng Anh (EN)', 'Switch to Vietnamese (VI)')}
+              title={t('Song ngữ Anh - Việt (EN / VI)', 'Bilingual English - Vietnamese (EN / VI)')}
+              className="inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-[#12100E] px-2 py-1.5 font-mono text-[11px] font-semibold transition-colors hover:border-amber-500/45 whitespace-nowrap shrink-0 min-h-[36px]"
+            >
+              <span className={locale === 'vi' ? 'text-amber-300' : 'text-stone-500'}>VI</span>
+              <span className="text-stone-600">/</span>
+              <span className={locale === 'en' ? 'text-amber-300' : 'text-stone-500'}>EN</span>
+            </button>
             <PWAInstallButton compact />
             <button
               type="button"
               onClick={() => loadAll(true)}
               disabled={refreshing}
-              className="nexus-pressable nexus-cta-gold inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[38px]"
+              className="nexus-pressable nexus-cta-gold inline-flex items-center gap-1.5 rounded-lg px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[36px]"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span>Quét thị trường</span>
+              <span className="sm:hidden">{t('Quét', 'Scan')}</span>
+              <span className="hidden sm:inline">{t('Quét thị trường', 'Scan Market')}</span>
             </button>
           </div>
         </div>
@@ -817,15 +852,15 @@ export default function App() {
                 onClick={() => void loadAll(true)}
                 className="rounded-md border border-rose-400/40 bg-rose-900/30 px-2.5 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-800/40"
               >
-                Thử lại
+                {t('Thử lại', 'Retry')}
               </button>
               <button
                 type="button"
                 onClick={() => setBannerError(null)}
-                aria-label="Đóng thông báo lỗi"
+                aria-label={t('Đóng thông báo lỗi', 'Dismiss error')}
                 className="rounded-md px-2 py-1 text-[11px] text-rose-300 hover:text-white"
               >
-                Đóng
+                {t('Đóng', 'Close')}
               </button>
             </div>
           </div>
@@ -834,7 +869,12 @@ export default function App() {
         {isAnalyzing && (
           <div role="status" className="rounded-xl border border-amber-500/40 bg-amber-950/25 px-4 py-3 text-xs text-amber-200 flex items-center gap-2">
             <Activity className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>15 AI Agents đang thu thập dữ liệu sàn, phân tích định lượng và phản biện chéo...</span>
+            <span>
+              {t(
+                '15 AI Agents đang thu thập dữ liệu sàn, phân tích định lượng và phản biện chéo...',
+                '15 AI Agents are collecting multi-exchange feeds, running quant models, and cross-examining...'
+              )}
+            </span>
           </div>
         )}
 
@@ -846,7 +886,7 @@ export default function App() {
               ))}
             </div>
             <div className="h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton flex items-center justify-center text-sm text-stone-400">
-              Đang kết nối dữ liệu thị trường thực tế...
+              {t('Đang kết nối dữ liệu thị trường thực tế...', 'Connecting to live multi-exchange market feeds...')}
             </div>
           </div>
         ) : (
@@ -1068,30 +1108,30 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCommandOpen(true)}
-              aria-label="Mở bảng tìm nhanh"
+              aria-label={t('Mở bảng tìm nhanh', 'Open command palette')}
               className="nexus-pressable hidden sm:inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-stone-300 hover:bg-amber-500/12 hover:text-amber-200 min-h-[36px] whitespace-nowrap"
             >
               <Search className="w-3.5 h-3.5 text-amber-400" />
-              <span>Tìm nhanh</span>
+              <span>{t('Tìm nhanh', 'Search')}</span>
               <span className="font-mono text-[10px] text-stone-500">⌘K</span>
             </button>
             <button
               type="button"
               onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-              aria-label="Cuộn về đầu trang"
+              aria-label={t('Cuộn về đầu trang', 'Scroll to top')}
               data-testid="back-to-top-btn"
               className="nexus-pressable inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/12 px-2.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20 min-h-[36px] whitespace-nowrap"
             >
               <ArrowUp className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden sm:inline">Đầu trang</span>
+              <span className="hidden sm:inline">{t('Đầu trang', 'Top')}</span>
             </button>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Android-First Fixed Bottom Navigation (<= 60px height, >= 44px touch targets) */}
+      {/* Android & iOS Fixed Bottom Navigation (<= 60px height, >= 44px touch targets) */}
       <nav
-        aria-label="Điều hướng di động"
+        aria-label={t('Điều hướng di động', 'Mobile Navigation')}
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-stone-800/90 bg-[#0A0908]/95 backdrop-blur-md pb-safe"
       >
         <div className="grid grid-cols-5 h-[58px]">
@@ -1121,14 +1161,16 @@ export default function App() {
                   <Icon className="w-5 h-5" />
                   {item.id === 'signals' && signals.length > 0 && (
                     <span
-                      aria-label={`${signals.length} tín hiệu`}
+                      aria-label={t(`${signals.length} tín hiệu`, `${signals.length} signals`)}
                       className="absolute -top-1 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-amber-500 text-[9px] font-mono font-bold text-stone-950 flex items-center justify-center leading-none"
                     >
                       {signals.length > 99 ? '99+' : signals.length}
                     </span>
                   )}
                 </div>
-                <span className="text-[10px] font-medium whitespace-nowrap">{item.label}</span>
+                <span className="text-[10px] font-medium whitespace-nowrap truncate max-w-[72px]">
+                  {item.shortLabel ?? item.label}
+                </span>
               </button>
             );
           })}
@@ -1149,6 +1191,7 @@ export default function App() {
         onOpenPaperTrade={handleOpenPaperTrade}
       />
 
+      <PWAUpdateBanner />
       <OfflineIndicator />
     </div>
     </MotionConfig>

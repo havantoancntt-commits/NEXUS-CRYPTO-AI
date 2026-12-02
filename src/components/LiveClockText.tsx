@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { formatFullDateTimeVi, getTradingSessionVi } from '../utils/dateTime';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface LiveClockTextProps {
   showSession?: boolean;
@@ -10,6 +10,7 @@ export const LiveClockText: React.FC<LiveClockTextProps> = ({
   showSession = true,
   className = '',
 }) => {
+  const { fmtFullDateTime, fmtSession } = useLocale();
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -19,8 +20,8 @@ export const LiveClockText: React.FC<LiveClockTextProps> = ({
 
   return (
     <span className={`font-mono tabular-nums ${className}`}>
-      {formatFullDateTimeVi(now, true)}
-      {showSession ? ` · ${getTradingSessionVi(now)}` : ''}
+      {fmtFullDateTime(now, true)}
+      {showSession ? ` · ${fmtSession(now)}` : ''}
     </span>
   );
 };

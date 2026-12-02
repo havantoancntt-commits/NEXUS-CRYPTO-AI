@@ -2,7 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeLiquidityAndSMC, analyzeQuantMetrics, analyzeTechnicals, calcEMA, calcRSI } from './quant';
 import { buildDeterministicSignal } from './signals';
-import { applyLiveTickToCandles, computeCandlestickDomain } from './candlestick';
+import {
+  applyLiveTickToCandles,
+  computeAnchoredLinearTrend,
+  computeBollingerBands,
+  computeCandlestickDomain,
+  computeRSI14Series,
+  computeRulerMeasurement,
+  computeSmartAxisTicks,
+  computeVisibleSwingExtremes,
+  detectRecentCandlestickPattern,
+  detectUnmitigatedFVGs,
+  formatChartAxisPrice,
+  resolveChartVisibleCount,
+} from './candlestick';
+import { translateDomainLabel } from '../i18n/translations';
 import { computeMacroContextSummary } from './macroIntelligence';
 import { computeCvdAndLiquidationMap } from './cvdLiquidation';
 import {
@@ -3750,22 +3764,418 @@ test('56. Anti-Junk Coin Forensic Screening, Scanner Partitioning & Signal Risk 
   assert.equal(selectNewSignalsToPublish([mildJunkCandidate], []).length, 0);
 });
 
+test('57. Candlestick Responsive Density, Swing Extremes, Smart Y-Axis Ticks & Axis Formatting', () => {
+  assert.equal(resolveChartVisibleCount(360, 'STANDARD'), 44);
+  assert.equal(resolveChartVisibleCount(840, 'STANDARD'), 72);
+  assert.equal(resolveChartVisibleCount(360, 'COMPACT'), 32);
+  assert.equal(resolveChartVisibleCount(840, 'EXPANDED'), 108);
 
+  assert.equal(formatChartAxisPrice(60254.28), '$60,254');
+  assert.equal(formatChartAxisPrice(1842.6), '$1,843');
+  assert.equal(formatChartAxisPrice(142.34), '$142.3');
+  assert.equal(formatChartAxisPrice(3.278), '$3.28');
+  assert.equal(formatChartAxisPrice(0.10954), '$0.1095');
 
+  const ticks = computeSmartAxisTicks(57580, 61790, 5);
+  assert.ok(ticks.length >= 3 && ticks.length <= 6);
+  for (const t of ticks) {
+    assert.ok(t > 57580 && t < 61790);
+  }
 
+  const now = 1_750_000_000_000;
+  const sampleCandles: OHLCV[] = [
+    { time: now, open: 59000, high: 59400, low: 58800, close: 59200, volume: 120 },
+    { time: now + 3_600_000, open: 59200, high: 61480, low: 59100, close: 61100, volume: 240 },
+    { time: now + 7_200_000, open: 61100, high: 61200, low: 57900, close: 58400, volume: 310 },
+    { time: now + 10_800_000, open: 58400, high: 60400, low: 58300, close: 60250, volume: 180 },
+  ];
+  const swing = computeVisibleSwingExtremes(sampleCandles);
+  assert.ok(swing !== null);
+  assert.equal(swing?.highIndex, 1);
+  assert.equal(swing?.highPrice, 61480);
+  assert.equal(swing?.lowIndex, 2);
+  assert.equal(swing?.lowPrice, 57900);
+  assert.equal(swing?.rangePct, 6.18);
+});
 
+test('58. Smart Chart Analytics (BB, RSI-14, Anchored OLS, FVG, Patterns, Ruler) & Bilingual Domain Dictionary', () => {
+  const baseTime = 1_760_000_000_000;
+  const barMs = 3_600_000;
+  const candles: OHLCV[] = [];
 
+  for (let i = 0; i < 24; i++) {
+    // Jump sharply at i === 18 to create an unmitigated bullish Fair Value Gap above bar 16's high
+    const base = i < 18 ? 100 + i * 1.5 : 132 + (i - 18) * 2.5;
+    const open = Number((base - 0.3).toFixed(2));
+    const close = Number((base + 0.6).toFixed(2));
+    const high = Number((base + 1.0).toFixed(2));
+    const low = i === 18 ? Number((base - 0.1).toFixed(2)) : Number((base - 0.7).toFixed(2));
+    candles.push({
+      time: baseTime + i * barMs,
+      open,
+      high,
+      low,
+      close,
+      volume: 1000 + i * 50,
+    });
+  }
 
+  // Bar 24 (bearish pullback) + Bar 25 (bullish engulfing)
+  candles.push({
+    time: baseTime + 24 * barMs,
+    open: 149.0,
+    high: 149.5,
+    low: 146.0,
+    close: 146.5,
+    volume: 2200,
+  });
+  candles.push({
+    time: baseTime + 25 * barMs,
+    open: 146.2,
+    high: 153.2,
+    low: 146.0,
+    close: 152.8,
+    volume: 3100,
+  });
 
+  const closes = candles.map((c) => c.close);
 
+  // 1. Bollinger Bands (20, 2)
+  const bb = computeBollingerBands(closes, 20, 2);
+  assert.equal(bb.length, candles.length);
+  for (let i = 0; i < 19; i++) {
+    assert.equal(bb[i].middle, null);
+    assert.equal(bb[i].upper, null);
+    assert.equal(bb[i].lower, null);
+  }
+  const lastBb = bb[bb.length - 1];
+  assert.ok(lastBb.lower !== null && lastBb.middle !== null && lastBb.upper !== null);
+  assert.ok(lastBb.lower < lastBb.middle && lastBb.middle < lastBb.upper);
+  assert.ok((lastBb.bandwidthPct ?? 0) > 0);
 
+  // 2. RSI(14) Wilder series
+  const rsi = computeRSI14Series(closes, 14);
+  assert.equal(rsi.length, candles.length);
+  for (let i = 0; i < 14; i++) {
+    assert.equal(rsi[i], null);
+  }
+  for (let i = 14; i < rsi.length; i++) {
+    assert.ok(rsi[i] !== null && rsi[i]! >= 0 && rsi[i]! <= 100);
+  }
 
+  // 3. Anchored OLS Linear Regression Channel
+  const reg = computeAnchoredLinearTrend(candles);
+  assert.ok(reg !== null);
+  assert.equal(reg.direction, 'UP');
+  assert.ok(reg.endMid > reg.startMid);
+  assert.ok(reg.lowerStart < reg.startMid && reg.startMid < reg.upperStart);
+  assert.ok(reg.slopePctPerBar > 0);
 
+  // 4. Unmitigated Bullish FVG detection
+  const fvgs = detectUnmitigatedFVGs(candles, 4);
+  assert.ok(fvgs.length >= 1);
+  const bullFvg = fvgs.find((z) => z.side === 'BULLISH');
+  assert.ok(bullFvg !== undefined);
+  assert.equal(bullFvg.mitigated, false);
+  assert.ok(bullFvg.high > bullFvg.low && bullFvg.sizePct >= 0.08);
 
+  // 5. Recent Candlestick Pattern detection
+  const pattern = detectRecentCandlestickPattern(candles);
+  assert.ok(pattern !== null);
+  assert.equal(pattern.code, 'BULL_ENGULF');
+  assert.equal(pattern.bias, 'BULLISH');
+  assert.equal(pattern.labelEn, 'Bullish Engulfing');
 
+  // 6. 2-Point Ruler Measurement
+  const ruler = computeRulerMeasurement(candles, 10, 25);
+  assert.ok(ruler !== null);
+  assert.equal(ruler.barsCount, 16);
+  assert.equal(ruler.durationMs, 15 * barMs);
+  assert.ok(ruler.priceDelta > 0 && ruler.pctChange > 0);
+  assert.ok(ruler.totalVolume > 0);
 
+  // 7. International Bilingual Domain Translation
+  assert.equal(translateDomainLabel('ĐẠT CHUẨN', 'vi'), 'ĐẠT CHUẨN');
+  assert.equal(translateDomainLabel('ĐẠT CHUẨN', 'en'), 'VERIFIED');
+  assert.equal(translateDomainLabel('BIẾN ĐỘNG CAO', 'en'), 'HIGH VOLATILITY');
+  assert.equal(translateDomainLabel('Chất lượng dữ liệu', 'en'), 'Data Quality');
+  assert.equal(translateDomainLabel('TÍCH LŨY RÒNG', 'en'), 'NET ACCUMULATION');
+  assert.equal(translateDomainLabel('1 Tháng', 'en'), '1 Month');
+});
 
+test('59. Backtest round-trip accounting reconciles sum(trades.pnlUsd) with netReturnUsd including entry fees & END_OF_DATA', () => {
+  const candles: OHLCV[] = [];
+  let p = 50000;
+  for (let i = 0; i < 180; i++) {
+    const wave = i < 120 ? Math.sin(i / 6) * 0.012 + 0.002 : 0.0015;
+    const open = p;
+    const close = open * (1 + wave);
+    candles.push({
+      time: 1_750_000_000_000 + i * 3_600_000,
+      open,
+      high: Math.max(open, close) * 1.007,
+      low: Math.min(open, close) * 0.994,
+      close,
+      volume: 1500,
+    });
+    p = close;
+  }
 
+  const bt = runBacktest(candles, {
+    symbol: 'BTCUSDT',
+    strategy: 'Multi-Timeframe Confluence',
+    timeframe: '1h',
+    initialCapital: 10000,
+    feePct: 0.25, // steep fee to verify entry + exit fees deduct properly from every trade
+    slippageBps: 5,
+    fundingRatePer8hPct: 0.01,
+    riskPerTradePct: 1.5,
+    stopLossAtrMult: 1.5,
+    takeProfitRR: 1.8,
+    allowShort: true,
+  });
 
+  assert.ok(bt.totalTrades >= 1);
+  const sumTradesUsd = bt.trades.reduce((acc, tr) => acc + tr.pnlUsd, 0);
+  // Sum of individual trade net PnLs (each including entryFee, exitFee, funding) matches netReturnUsd within cent rounding
+  assert.ok(
+    Math.abs(sumTradesUsd - bt.netReturnUsd) <= Math.max(0.25, bt.totalTrades * 0.03),
+    `Expected sumTradesUsd (${sumTradesUsd.toFixed(2)}) ≈ netReturnUsd (${bt.netReturnUsd.toFixed(2)})`
+  );
+  assert.equal(Number((bt.finalCapital - bt.config.initialCapital).toFixed(2)), bt.netReturnUsd);
+});
 
+test('60. Paper Trading validates crossing Limit balance & SL/TP bounds, instant slippage MTM, and PARTIAL_TP1 equity reconciliation', () => {
+  // 1. Crossing Limit SHORT where actualFillPrice ($62,000) pushes margin + maker fee beyond $1,000 balance must reject cleanly
+  const overdrawShortLimit = createPaperOrder(
+    {
+      symbol: 'BTCUSDT',
+      side: 'SHORT',
+      orderType: 'LIMIT',
+      leverage: 10,
+      quantity: 0.165, // at $60k limit -> $990 margin; at $62k live cross -> $1023 margin + fee > $1000
+      limitPrice: 60000,
+      liveMarketPrice: 62000,
+      stopLoss: 64000,
+      takeProfit2: 56000,
+    },
+    1000,
+    1000
+  );
+  assert.equal(overdrawShortLimit.order, undefined);
+  assert.ok(overdrawShortLimit.error?.includes('không đủ'));
+
+  // 2. Crossing Limit LONG whose live price ($59,200) is already below SL ($59,500) must reject cleanly
+  const invertedCrossLong = createPaperOrder(
+    {
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      orderType: 'LIMIT',
+      leverage: 5,
+      quantity: 0.05,
+      limitPrice: 60000,
+      liveMarketPrice: 59200,
+      stopLoss: 59500,
+      takeProfit2: 63000,
+    },
+    10000,
+    1000
+  );
+  assert.equal(invertedCrossLong.order, undefined);
+  assert.ok(invertedCrossLong.error?.includes('Stop Loss'));
+
+  // 3. Instant Market order accounts for live slippage MTM at fill time and reconciles PARTIAL_TP1 to the cent
+  const created = createPaperOrder(
+    {
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      orderType: 'MARKET',
+      leverage: 5,
+      quantity: 0.1,
+      liveMarketPrice: 60000,
+      stopLoss: 58500,
+      takeProfit1: 61500,
+      takeProfit2: 64000,
+    },
+    10000,
+    1000
+  );
+  assert.ok(created.order);
+  assert.ok(created.order.unrealizedPnlUsd < 0); // immediate slippage cost vs liveMarketPrice
+  assert.ok(created.order.maePct <= 0);
+
+  // Odd-cent margin partial TP1 verification + equity reconciliation invariant
+  let account = {
+    balanceUsd: Number((10000 - created.marginReservedUsd - created.feePaidUsd).toFixed(2)),
+    initialBalanceUsd: 10000,
+    orders: [
+      {
+        ...created.order,
+        marginUsedUsd: 1200.01,
+      },
+    ],
+  };
+  account.balanceUsd = Number((10000 - 1200.01 - created.feePaidUsd).toFixed(2));
+
+  const stepTp1 = evaluatePaperAccountWithPrices(account, { BTCUSDT: 61600 }, 2000);
+  account = stepTp1.account;
+  assert.equal(account.orders[0].status, 'PARTIAL_TP1');
+  assert.equal(account.orders[0].marginUsedUsd, 600.01); // 1200.01 - 600.00 freed (IEEE-754 exact conservation)
+
+  const summary = computePaperAccountSummary(account);
+  const equityGain = Number((summary.totalEquityUsd - summary.availableBalanceUsd - summary.marginInUseUsd).toFixed(2));
+  assert.equal(equityGain, summary.unrealizedPnlUsd);
+  assert.ok(
+    Math.abs((summary.realizedPnlUsd + summary.unrealizedPnlUsd) - (summary.totalEquityUsd - 10000)) <= 0.05
+  );
+});
+
+test('61. calcRSI returns neutral 50 on completely flat price series', () => {
+  const flatCloses = Array.from({ length: 30 }, () => 100);
+  const rsi = calcRSI(flatCloses, 14);
+  for (let i = 14; i < rsi.length; i++) {
+    assert.equal(rsi[i], 50);
+  }
+});
+
+test('62. buildDeterministicSignal clamps tight S/R entry zones cleanly and enforces anti-junk veto over AI override', () => {
+  const now = 1_760_000_000_000;
+  const candles: OHLCV[] = Array.from({ length: 60 }, (_, idx) => {
+    const close = 100 + idx * 0.4;
+    return {
+      time: now - (60 - idx) * 3_600_000,
+      open: close - 0.3,
+      high: close + 0.8,
+      low: close - 0.7,
+      close,
+      volume: 2000,
+    };
+  });
+
+  const tech = analyzeTechnicals(candles, '1h');
+  const quant = analyzeQuantMetrics(candles, '1h');
+  const liq = analyzeLiquidityAndSMC(candles);
+  const price = tech.currentPrice;
+
+  // Tight support just $0.05 below current price (smaller than 0.15 * ATR)
+  const tightSrSig = buildDeterministicSignal({
+    ticker: {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price,
+      priceChange24hPct: 2.0,
+      high24h: price * 1.03,
+      low24h: price * 0.97,
+      volume24hQuote: 500_000_000,
+      volume24hBase: 4_000_000,
+    },
+    timeframe: '1h',
+    primaryTech: {
+      ...tech,
+      trendScore: 65,
+      supportLevels: [price - 0.02],
+    },
+    higherTech: { ...tech, trendScore: 55 },
+    quant,
+    liquidity: liq,
+    dataQuality: {
+      source: 'Binance',
+      fetchedAt: now,
+      latencyMs: 80,
+      freshnessSec: 1,
+      isStale: false,
+      hasMissingValues: false,
+      hasOutliers: false,
+      completenessPct: 100,
+      status: 'LIVE',
+      warnings: [],
+    },
+    fearGreedValue: 55,
+  });
+
+  assert.ok(tightSrSig.entryZone.min < tightSrSig.entryZone.max);
+  assert.ok(price >= tightSrSig.entryZone.min && price <= tightSrSig.entryZone.max);
+
+  // Junk coin Risk Gate veto overrides even explicit AI LONG override
+  const junkQuality = evaluateCoinQuality({
+    ticker: {
+      symbol: 'SCAM3LUSDT',
+      baseAsset: 'SCAM3L',
+      quoteAsset: 'USDT',
+      exchange: 'OKX',
+      price: 1.5,
+      priceChange24hPct: 22,
+      high24h: 1.8,
+      low24h: 1.1,
+      volume24hQuote: 12_000_000,
+      volume24hBase: 8_000_000,
+      consensusSources: 1,
+    },
+    marketCapDirAvailable: true,
+  });
+  assert.equal(junkQuality.isJunk, true);
+
+  const aiOverrideBlocked = buildDeterministicSignal({
+    ticker: {
+      symbol: 'SCAM3LUSDT',
+      baseAsset: 'SCAM3L',
+      quoteAsset: 'USDT',
+      exchange: 'OKX',
+      price,
+      priceChange24hPct: 10,
+      high24h: price * 1.1,
+      low24h: price * 0.95,
+      volume24hQuote: 12_000_000,
+      volume24hBase: 100_000,
+    },
+    timeframe: '1h',
+    primaryTech: { ...tech, trendScore: 70 },
+    higherTech: { ...tech, trendScore: 60 },
+    quant,
+    liquidity: liq,
+    dataQuality: {
+      source: 'OKX',
+      fetchedAt: now,
+      latencyMs: 90,
+      freshnessSec: 1,
+      isStale: false,
+      hasMissingValues: false,
+      hasOutliers: false,
+      completenessPct: 100,
+      status: 'LIVE',
+      warnings: [],
+    },
+    fearGreedValue: 55,
+    coinQuality: junkQuality,
+    aiDirectionOverride: 'LONG',
+  });
+  assert.equal(aiOverrideBlocked.direction, 'NO TRADE');
+  assert.equal(aiOverrideBlocked.riskGateVerdict, 'KHÔNG GIAO DỊCH');
+});
+
+test('63. filterAndSummarizeHeatmapCoins returns zeroed stats when search/filter matches 0 coins', () => {
+  const sample: RawMarketCapCoin[] = [
+    {
+      id: 'bitcoin',
+      symbol: 'BTC',
+      name: 'Bitcoin',
+      marketCapRank: 1,
+      marketCapUsd: 1_200_000_000_000,
+      price: 60000,
+      priceChange24hPct: 2.5,
+      volume24hUsd: 25_000_000_000,
+    },
+  ];
+  const coins = normalizeTop50HeatmapCoins(sample, []);
+  const res = filterAndSummarizeHeatmapCoins(coins, 'ALL', 'NONEXISTENT_COIN_XYZ');
+  assert.equal(res.filtered.length, 0);
+  assert.equal(res.summary.totalCount, 0);
+  assert.equal(res.summary.advancersCount, 0);
+  assert.equal(res.summary.declinersCount, 0);
+  assert.equal(res.summary.totalVolume24hUsd, 0);
+  assert.equal(res.summary.topGainer, null);
+  assert.equal(res.summary.topLoser, null);
+});
 

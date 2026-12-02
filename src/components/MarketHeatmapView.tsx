@@ -19,8 +19,9 @@ import {
   HeatmapTreemapNode,
 } from '../engine/heatmap';
 import { MarketHeatmapCoin, MarketHeatmapResponse, ScannerRow } from '../engine/types';
+import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
-import { formatCompactUsd, formatPct, formatPrice, formatShortDateTimeVi } from '../utils/format';
+import { formatCompactUsd, formatPct, formatPrice } from '../utils/format';
 
 interface MarketHeatmapViewProps {
   priceMap: Record<string, number>;
@@ -33,8 +34,9 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
   scannerRows,
   onOpenCoin,
 }) => {
+  const { t, td, fmtShortDateTime } = useLocale();
   const [coins, setCoins] = useState<MarketHeatmapCoin[]>([]);
-  const [sourceLabel, setSourceLabel] = useState<string>('CoinGecko Top 50 + Đa sàn');
+  const [sourceLabel, setSourceLabel] = useState<string>('CoinGecko Top 50 + Multi-Exchange');
   const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -63,7 +65,7 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
       const res = await fetchJsonSafe<MarketHeatmapResponse>(
         `/api/market/heatmap${forceRefresh ? '?refresh=1' : ''}`,
         undefined,
-        'Không thể tải dữ liệu Bản đồ nhiệt Top 50'
+        t('Không thể tải dữ liệu Bản đồ nhiệt Top 50', 'Unable to load Top 50 Heatmap data')
       );
       setCoins(res.coins || []);
       setSourceLabel(res.source || 'Top 50 Market Cap');
@@ -71,12 +73,12 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
       setWarnings(res.dataQuality?.warnings || []);
       setErrorMsg(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Lỗi tải dữ liệu bản đồ nhiệt');
+      setErrorMsg(err instanceof Error ? err.message : t('Lỗi tải dữ liệu bản đồ nhiệt', 'Failed to load heatmap data'));
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void loadHeatmap(false);
@@ -298,7 +300,7 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
 
   return (
     <section
-      aria-label="Bản đồ nhiệt khối Top 50 vốn hóa"
+      aria-label={t('Bản đồ nhiệt khối Top 50 vốn hóa', 'Top 50 Market Cap Treemap Heatmap')}
       data-testid="market-heatmap-view"
       className="space-y-4"
     >
@@ -308,16 +310,20 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
           <div className="flex items-center gap-2">
             <LayoutGrid className="w-5 h-5 text-amber-400 shrink-0" />
             <h2 className="text-lg font-bold text-stone-100">
-              Bản đồ nhiệt Khối Thị trường — Top 50 Vốn hóa (D3.js Treemap)
+              {t('Bản đồ nhiệt Khối Thị trường — Top 50 Vốn hóa (D3.js Treemap)', 'Market Treemap Heatmap — Top 50 Market Cap (D3.js)')}
             </h2>
           </div>
           <p className="mt-0.5 text-xs text-stone-400">
-            Diện tích khối biểu diễn{' '}
+            {t('Diện tích khối biểu diễn', 'Tile area represents')}{' '}
             <span className="text-stone-200 font-medium">
-              {areaMetric === 'volume24hUsd' ? 'Khối lượng giao dịch 24h' : 'Vốn hóa thị trường'}
+              {areaMetric === 'volume24hUsd'
+                ? t('Khối lượng giao dịch 24h', '24h Trading Volume')
+                : t('Vốn hóa thị trường', 'Market Capitalization')}
             </span>{' '}
-            · Màu sắc mã hóa <span className="text-stone-200 font-medium">Biến động giá 24h</span> · Nguồn: {sourceLabel}
-            {fetchedAt ? ` · Cập nhật ${formatShortDateTimeVi(fetchedAt)}` : ''}
+            · {t('Màu sắc mã hóa', 'Color encodes')}{' '}
+            <span className="text-stone-200 font-medium">{t('Biến động giá 24h', '24h Price Change')}</span> ·{' '}
+            {t('Nguồn', 'Source')}: {td(sourceLabel)}
+            {fetchedAt ? ` · ${t('Cập nhật', 'Updated')} ${fmtShortDateTime(fetchedAt)}` : ''}
           </p>
         </div>
 
@@ -329,31 +335,35 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
           className="nexus-pressable inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-400/20 disabled:opacity-50 min-h-[40px]"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          <span>{refreshing ? 'Đang làm mới...' : 'Làm mới Top 50'}</span>
+          <span>{refreshing ? t('Đang làm mới...', 'Refreshing...') : t('Làm mới Top 50', 'Refresh Top 50')}</span>
         </button>
       </div>
 
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
-          <div className="text-[11px] text-stone-400">Độ rộng Top 50 (24h)</div>
+          <div className="text-[11px] text-stone-400">{t('Độ rộng Top 50 (24h)', 'Top 50 Breadth (24h)')}</div>
           <div className="mt-1 flex items-baseline gap-1.5 font-mono tabular-nums whitespace-nowrap">
-            <span className="text-sm sm:text-base font-bold text-emerald-400">{summary.advancersCount} Tăng</span>
+            <span className="text-sm sm:text-base font-bold text-emerald-400">
+              {summary.advancersCount} {t('Tăng', 'Up')}
+            </span>
             <span className="text-xs text-stone-500">/</span>
-            <span className="text-sm sm:text-base font-bold text-rose-400">{summary.declinersCount} Giảm</span>
+            <span className="text-sm sm:text-base font-bold text-rose-400">
+              {summary.declinersCount} {t('Giảm', 'Down')}
+            </span>
           </div>
           <div className="mt-0.5 text-[11px] text-stone-400 font-mono tabular-nums truncate">
-            TB gia quyền: {formatPct(summary.volumeWeightedChangePct)}
+            {t('TB gia quyền', 'Vol-Wtd Avg')}: {formatPct(summary.volumeWeightedChangePct)}
           </div>
         </div>
 
         <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
-          <div className="text-[11px] text-stone-400">Tổng Khối lượng 24h</div>
+          <div className="text-[11px] text-stone-400">{t('Tổng Khối lượng 24h', 'Total 24h Volume')}</div>
           <div className="mt-1 text-base font-bold font-mono tabular-nums text-stone-50">
             {formatCompactUsd(summary.totalVolume24hUsd)}
           </div>
           <div className="mt-0.5 text-[11px] text-stone-400 font-mono tabular-nums">
-            Tổng vốn hóa: {formatCompactUsd(summary.totalMarketCapUsd)}
+            {t('Tổng vốn hóa', 'Total MCap')}: {formatCompactUsd(summary.totalMarketCapUsd)}
           </div>
         </div>
 
@@ -363,7 +373,7 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
           className="text-left rounded-xl border border-stone-800 bg-[#12100E] p-3.5 hover:border-emerald-500/40 transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Tăng mạnh nhất 24h</span>
+            <span>{t('Tăng mạnh nhất 24h', 'Top 24h Gainer')}</span>
             <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
           </div>
           {summary.topGainer ? (
@@ -389,7 +399,7 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
           className="text-left rounded-xl border border-stone-800 bg-[#12100E] p-3.5 hover:border-rose-500/40 transition-colors"
         >
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Giảm sâu nhất 24h</span>
+            <span>{t('Giảm sâu nhất 24h', 'Top 24h Loser')}</span>
             <TrendingDown className="w-3.5 h-3.5 text-rose-400" />
           </div>
           {summary.topLoser ? (
@@ -417,14 +427,14 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
             <div className="relative flex-1 min-w-[200px] max-w-sm">
               <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <label htmlFor="heatmap-search" className="sr-only">
-                Tìm đồng coin trong Top 50
+                {t('Tìm đồng coin trong Top 50', 'Search coin in Top 50')}
               </label>
               <input
                 id="heatmap-search"
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Lọc coin theo mã hoặc tên (BTC, SOL, SUI...)"
+                placeholder={t('Lọc coin theo mã hoặc tên (BTC, SOL, SUI...)', 'Filter by ticker or name (BTC, SOL, SUI...)')}
                 className="w-full rounded-lg border border-stone-700 bg-[#0A0908] pl-9 pr-3 py-2 text-xs text-stone-100 placeholder:text-stone-500 focus:border-amber-500 focus:outline-none min-h-[38px]"
               />
             </div>
@@ -432,10 +442,10 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
             <div className="flex items-center gap-1 overflow-x-auto max-w-full rounded-lg border border-stone-800 bg-[#0A0908] p-1">
               {(
                 [
-                  { id: 'ALL', label: `Tất cả (${liveCoins.length})` },
-                  { id: 'GAINERS', label: 'Tăng giá' },
-                  { id: 'LOSERS', label: 'Giảm giá' },
-                  { id: 'MOVERS_3PCT', label: 'Biến động ≥ 3%' },
+                  { id: 'ALL', label: t(`Tất cả (${liveCoins.length})`, `All (${liveCoins.length})`) },
+                  { id: 'GAINERS', label: t('Tăng giá', 'Gainers') },
+                  { id: 'LOSERS', label: t('Giảm giá', 'Losers') },
+                  { id: 'MOVERS_3PCT', label: t('Biến động ≥ 3%', 'Movers ≥ 3%') },
                 ] as const
               ).map((f) => (
                 <button
@@ -468,7 +478,7 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
                     : 'text-stone-400 hover:text-stone-200'
                 }`}
               >
-                Diện tích: Volume 24h
+                {t('Diện tích: Volume 24h', 'Area: 24h Volume')}
               </button>
               <button
                 type="button"
@@ -480,7 +490,7 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
                     : 'text-stone-400 hover:text-stone-200'
                 }`}
               >
-                Vốn hóa
+                {t('Vốn hóa', 'Market Cap')}
               </button>
             </div>
 
@@ -512,7 +522,7 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
           {loading && liveCoins.length === 0 ? (
             <div className="h-[460px] flex flex-col items-center justify-center gap-2 text-xs text-stone-400">
               <Flame className="w-6 h-6 text-amber-400 animate-pulse" />
-              <span>Đang tải dữ liệu Top 50 vốn hóa & vẽ bản đồ nhiệt D3.js...</span>
+              <span>{t('Đang tải dữ liệu Top 50 vốn hóa & vẽ bản đồ nhiệt D3.js...', 'Loading Top 50 Market Cap data & rendering D3.js Treemap...')}</span>
             </div>
           ) : errorMsg && liveCoins.length === 0 ? (
             <div className="h-[360px] flex flex-col items-center justify-center gap-3 p-6 text-center">
@@ -522,12 +532,12 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
                 onClick={() => void loadHeatmap(true)}
                 className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-400/25"
               >
-                Thử tải lại
+                {t('Thử tải lại', 'Retry')}
               </button>
             </div>
           ) : nodes.length === 0 ? (
             <div className="h-[300px] flex items-center justify-center text-xs text-stone-400">
-              Không có đồng coin nào khớp bộ lọc hiện tại.
+              {t('Không có đồng coin nào khớp bộ lọc hiện tại.', 'No assets match the current filter.')}
             </div>
           ) : (
             <svg
@@ -537,7 +547,7 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
               viewBox={`0 0 ${size.width} ${size.height}`}
               data-testid="d3-heatmap-svg"
               role="img"
-              aria-label="Bản đồ nhiệt khối Treemap 50 đồng coin vốn hóa lớn nhất"
+              aria-label={t('Bản đồ nhiệt khối Treemap 50 đồng coin vốn hóa lớn nhất', 'Treemap heatmap of the top 50 cryptocurrencies by market cap')}
               className="block w-full select-none"
             />
           )}
@@ -579,7 +589,7 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
 
               <div className="mt-2 space-y-1 text-[11px] font-mono tabular-nums">
                 <div className="flex justify-between">
-                  <span className="text-stone-400">Giá hiện tại:</span>
+                  <span className="text-stone-400">{t('Giá hiện tại:', 'Current Price:')}</span>
                   <span className="text-stone-100 font-semibold">
                     {formatPrice(hoveredNode.node.coin.price)}
                   </span>
@@ -591,21 +601,21 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-stone-400">Vốn hóa:</span>
+                  <span className="text-stone-400">{t('Vốn hóa:', 'Market Cap:')}</span>
                   <span className="text-stone-200">
                     {formatCompactUsd(hoveredNode.node.coin.marketCapUsd)}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-stone-400">Tỷ trọng khối:</span>
+                  <span className="text-stone-400">{t('Tỷ trọng khối:', 'Tile Share:')}</span>
                   <span className="text-stone-200">{hoveredNode.node.volumeSharePct}%</span>
                 </div>
               </div>
 
               <div className="mt-2 pt-1.5 border-t border-stone-800/80 text-[10px] text-amber-300/90">
                 {hoveredNode.node.coin.isTradeablePair
-                  ? 'Nhấn vào ô để mở Phân tích sâu Multi-Agent'
-                  : 'Tài sản ngoài danh sách cặp USDT hỗ trợ'}
+                  ? t('Nhấn vào ô để mở Phân tích sâu Multi-Agent', 'Click tile to open Multi-Agent Deep Analysis')
+                  : t('Tài sản ngoài danh sách cặp USDT hỗ trợ', 'Asset outside supported USDT pairs')}
               </div>
             </div>
           )}
@@ -618,11 +628,11 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
               <span className="font-bold text-stone-100">
                 #{selectedCoin.marketCapRank} {selectedCoin.name} ({selectedCoin.symbol})
               </span>{' '}
-              · Giá {formatPrice(selectedCoin.price)} · Vol 24h {formatCompactUsd(selectedCoin.volume24hUsd)} · Vốn hóa{' '}
+              · {t('Giá', 'Price')} {formatPrice(selectedCoin.price)} · Vol 24h {formatCompactUsd(selectedCoin.volume24hUsd)} · {t('Vốn hóa', 'MCap')}{' '}
               {formatCompactUsd(selectedCoin.marketCapUsd)}
             </div>
             <span className="text-[11px] text-amber-300">
-              Chưa có cặp spot USDT trực tiếp trên cụm Binance/Bybit/OKX
+              {t('Chưa có cặp spot USDT trực tiếp trên cụm Binance/Bybit/OKX', 'No direct USDT spot pair on Binance/Bybit/OKX feeds')}
             </span>
           </div>
         )}
@@ -633,10 +643,10 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
         <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3 sm:p-4">
           <div className="flex items-center justify-between gap-2 mb-2.5">
             <h3 className="text-xs font-semibold text-stone-200">
-              Danh sách nhanh Top {filtered.length} theo Xếp hạng Vốn hóa
+              {t(`Danh sách nhanh Top ${filtered.length} theo Xếp hạng Vốn hóa`, `Quick List Top ${filtered.length} by Market Cap Rank`)}
             </h3>
             <span className="text-[11px] text-stone-400 font-mono">
-              Nhấn để mở phân tích chuyên sâu
+              {t('Nhấn để mở phân tích chuyên sâu', 'Click to open deep analysis')}
             </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-2">

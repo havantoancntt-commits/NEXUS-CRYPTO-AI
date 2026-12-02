@@ -238,12 +238,15 @@ export interface AgentDefinition {
   id: AgentId;
   code: string;
   nameVi: string;
+  nameEn?: string;
   roleVi: string;
+  roleEn?: string;
   category: 'TÌNH BÁO' | 'ĐỊNH LƯỢNG & KỸ THUẬT' | 'DÒNG TIỀN & PHÁI SINH' | 'PHẢN BIỆN & RỦI RO' | 'TỔNG HỢP';
   ring: 1 | 2 | 3;
   hasVetoPower: boolean;
   inputsRequired: string[];
   descriptionVi: string;
+  descriptionEn?: string;
 }
 
 export interface AgentReport {
@@ -263,6 +266,7 @@ export interface AgentReport {
 export interface DebateRound {
   roundNumber: number;
   titleVi: string;
+  titleEn?: string;
   timestamp: number;
   participants: string[];
   summary: string;

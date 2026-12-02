@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts';
 import { CvdAndLiquidationOverview, CvdBarPoint } from '../engine/types';
+import { useLocale } from '../i18n/LocaleContext';
 import { formatCompactUsd, formatPrice } from '../utils/format';
 
 interface DerivativesCvdLiquidationPanelProps {
@@ -22,17 +23,18 @@ const CvdTooltip: React.FC<{
   active?: boolean;
   payload?: Array<{ payload?: CvdBarPoint }>;
 }> = ({ active, payload }) => {
+  const { t } = useLocale();
   if (!active || !payload || payload.length === 0 || !payload[0].payload) return null;
   const pt = payload[0].payload;
   const fmtM = (n: number) => `${n >= 0 ? '+' : '-'}$${(Math.abs(n) / 1e6).toFixed(2)}M`;
   return (
     <div className="rounded-lg border border-stone-700 bg-[#0A0908]/95 px-3 py-2 text-xs shadow-xl font-mono tabular-nums">
       <div className="text-stone-300 font-semibold">
-        {pt.timeLabel} · Giá {formatPrice(pt.close)}
+        {pt.timeLabel} · {t('Giá', 'Price')} {formatPrice(pt.close)}
       </div>
       <div className="mt-1 text-emerald-400">Spot CVD: {fmtM(pt.spotCvdUsd)}</div>
       <div className="text-amber-300">Perp CVD: {fmtM(pt.perpCvdUsd)}</div>
-      <div className="text-stone-400">Chênh lệch (Spot-Perp): {fmtM(pt.cvdGapUsd)}</div>
+      <div className="text-stone-400">{t('Chênh lệch (Spot-Perp):', 'Spread (Spot-Perp):')} {fmtM(pt.cvdGapUsd)}</div>
     </div>
   );
 };
@@ -50,6 +52,7 @@ export const DerivativesCvdLiquidationPanel: React.FC<DerivativesCvdLiquidationP
   symbol,
   data,
 }) => {
+  const { t, td } = useLocale();
   if (!data) return null;
   const { cvd, liquidation } = data;
 
@@ -70,7 +73,7 @@ export const DerivativesCvdLiquidationPanel: React.FC<DerivativesCvdLiquidationP
   return (
     <section
       data-testid="cvd-liquidation-panel"
-      aria-label={`Phân kỳ CVD và Bản đồ thanh lý ${symbol}`}
+      aria-label={t(`Phân kỳ CVD và Bản đồ thanh lý ${symbol}`, `CVD Divergence & Liquidation Map ${symbol}`)}
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4"
     >
       {/* Header */}
@@ -79,21 +82,21 @@ export const DerivativesCvdLiquidationPanel: React.FC<DerivativesCvdLiquidationP
           <div className="flex items-center gap-2">
             <GitCompareArrows className="w-5 h-5 text-amber-400 shrink-0" />
             <h3 className="text-base font-bold text-stone-100">
-              Phân kỳ CVD Đa sàn (Spot vs Perp) &amp; Bản đồ Cụm Thanh lý
+              {t('Phân kỳ CVD Đa sàn (Spot vs Perp) & Bản đồ Cụm Thanh lý', 'Multi-Venue CVD Divergence (Spot vs Perp) & Liquidation Cluster Map')}
             </h3>
           </div>
           <p className="mt-0.5 text-xs text-stone-400">
-            {cvd.spotSource} vs {cvd.perpSource} · Nguồn thanh lý: {liquidation.source}
+            {cvd.spotSource} vs {cvd.perpSource} · {t('Nguồn thanh lý:', 'Liq Source:')} {liquidation.source}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 max-w-full text-xs font-mono tabular-nums">
           <div>
-            <span className="text-stone-400">Trạng thái CVD: </span>
-            <span className={`font-bold ${cvdTone}`}>{cvd.regime}</span>
+            <span className="text-stone-400">{t('Trạng thái CVD:', 'CVD Regime:')} </span>
+            <span className={`font-bold ${cvdTone}`}>{td(cvd.regime)}</span>
           </div>
           <div>
-            <span className="text-stone-400">Nam châm OI: </span>
+            <span className="text-stone-400">{t('Nam châm OI:', 'OI Magnet:')} </span>
             <span className={`font-bold ${magnetTone}`}>{liquidation.dominantMagnetSide}</span>
           </div>
         </div>
@@ -118,7 +121,7 @@ export const DerivativesCvdLiquidationPanel: React.FC<DerivativesCvdLiquidationP
                 </strong>
               </span>
               <span>
-                Chênh lệch:{' '}
+                {t('Chênh lệch:', 'Delta:')}{' '}
                 <strong className={cvd.cvdGapUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                   {formatSignedCompactUsd(cvd.cvdGapUsd)}
                 </strong>
@@ -179,15 +182,15 @@ export const DerivativesCvdLiquidationPanel: React.FC<DerivativesCvdLiquidationP
             </div>
           ) : (
             <div className="h-[220px] flex items-center justify-center text-xs text-stone-400">
-              Không đủ dữ liệu nến Futures Perpetual đồng bộ cho cặp {symbol} ở khung này.
+              {t(`Không đủ dữ liệu nến Futures Perpetual đồng bộ cho cặp ${symbol} ở khung này.`, `Insufficient synchronized Futures Perpetual candle data for ${symbol} on this timeframe.`)}
             </div>
           )}
 
           <div className="rounded-lg border border-stone-800/80 bg-[#12100E] px-3 py-2 text-xs text-stone-300 leading-relaxed flex flex-wrap items-center justify-between gap-2">
-            <span>{cvd.verdictVi}</span>
+            <span>{td(cvd.verdictVi)}</span>
             {cvd.available && (
               <span className="font-mono tabular-nums text-[11px] text-stone-400 whitespace-nowrap">
-                Slope 12 nến: Spot {cvd.spotSlopePct >= 0 ? '+' : ''}
+                {t('Slope 12 nến:', '12-bar Slope:')} Spot {cvd.spotSlopePct >= 0 ? '+' : ''}
                 {cvd.spotSlopePct}% · Perp {cvd.perpSlopePct >= 0 ? '+' : ''}
                 {cvd.perpSlopePct}%
               </span>
@@ -200,7 +203,7 @@ export const DerivativesCvdLiquidationPanel: React.FC<DerivativesCvdLiquidationP
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 font-semibold text-stone-200">
               <Magnet className="w-4 h-4 text-amber-400" />
-              <span>Bản đồ Cụm Thanh lý Đòn bẩy</span>
+              <span>{t('Bản đồ Cụm Thanh lý Đòn bẩy', 'Leverage Liquidation Cluster Map')}</span>
             </span>
             <span className="font-mono tabular-nums text-[11px] text-stone-400">
               S/L Ratio: {liquidation.imbalanceRatio.toFixed(2)}x
@@ -228,7 +231,7 @@ export const DerivativesCvdLiquidationPanel: React.FC<DerivativesCvdLiquidationP
                           {isShortLiq ? 'SHORT' : 'LONG'} {cluster.leverageTier}
                         </span>
                         <span className="hidden sm:inline text-stone-400 truncate font-sans">
-                          {cluster.labelVi.includes('Hợp lưu') ? '· Hợp lưu SMC' : ''}
+                          {cluster.labelVi.includes('Hợp lưu') ? t('· Hợp lưu SMC', '· SMC Confluence') : ''}
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
@@ -250,13 +253,13 @@ export const DerivativesCvdLiquidationPanel: React.FC<DerivativesCvdLiquidationP
             </div>
           ) : (
             <div className="py-10 text-center text-xs text-stone-400">
-              Chưa có dữ liệu Open Interest Futures cho {symbol}.
+              {t(`Chưa có dữ liệu Open Interest Futures cho ${symbol}.`, `No Futures Open Interest data available for ${symbol}.`)}
             </div>
           )}
 
           <div className="rounded-lg border border-stone-800/80 bg-[#12100E] px-3 py-2 text-xs text-stone-300 leading-relaxed flex items-start gap-2">
             <Flame className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <span>{liquidation.magnetSummaryVi}</span>
+            <span>{td(liquidation.magnetSummaryVi)}</span>
           </div>
         </div>
       </div>

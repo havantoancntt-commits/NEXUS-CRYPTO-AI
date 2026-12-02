@@ -153,7 +153,7 @@ export function buildFallbackOnChainSummary(
   btcTicker: MarketTicker | null,
   global: GlobalMarketOverview | null
 ): OnChainFlowSummary {
-  const btcPriceUsd = btcTicker?.price && btcTicker.price > 0 ? btcTicker.price : 60000;
+  const btcPriceUsd = btcTicker?.price && btcTicker.price > 0 ? btcTicker.price : 0;
   return {
     btcPriceUsd,
     exchangeFlowRatio: 1.0,

@@ -48,14 +48,11 @@ import { Timeframe, TradingSignal } from '../engine/types';
 import {
   DateRangePreset,
   filterByDateRange,
-  formatDateOnlyVi,
   formatDurationVi,
-  formatFullDateTimeVi,
   formatPrice,
-  formatRelativeTimeVi,
-  getTradingSessionVi,
   groupByDateVi,
 } from '../utils/format';
+import { useLocale } from '../i18n/LocaleContext';
 import { BacktestView } from './BacktestView';
 import { DateRangeFilterBar } from './DateRangeFilterBar';
 import { LiveSignalRadarPanel } from './LiveSignalRadarPanel';
@@ -88,11 +85,11 @@ interface SignalsPerformanceViewProps {
   isRunningAgentDebate?: boolean;
 }
 
-const DIRECTION_TABS: Array<{ id: SignalDirectionFilter; label: string }> = [
-  { id: 'ALL', label: 'Tất cả' },
-  { id: 'LONG', label: 'LONG' },
-  { id: 'SHORT', label: 'SHORT' },
-  { id: 'WAIT', label: 'WAIT / NO TRADE' },
+const DIRECTION_TABS: Array<{ id: SignalDirectionFilter; labelVi: string; labelEn: string }> = [
+  { id: 'ALL', labelVi: 'Tất cả', labelEn: 'All' },
+  { id: 'LONG', labelVi: 'LONG', labelEn: 'LONG' },
+  { id: 'SHORT', labelVi: 'SHORT', labelEn: 'SHORT' },
+  { id: 'WAIT', labelVi: 'WAIT / NO TRADE', labelEn: 'WAIT / NO TRADE' },
 ];
 
 export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
@@ -108,6 +105,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
   onRunAgentDebate,
   isRunningAgentDebate = false,
 }) => {
+  const { locale, t, td, fmtDateOnly, fmtFullDateTime, fmtRelTime, fmtSession } = useLocale();
   const [tab, setTab] = useState<'signals' | 'performance' | 'backtest'>('signals');
   const [dirFilter, setDirFilter] = useState<SignalDirectionFilter>('ALL');
   const [tierFilter, setTierFilter] = useState<SignalQualityFilter>('ALL');
@@ -139,8 +137,8 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
   }, [signals, dirFilter, tierFilter, statusFilter, tfFilter, searchQuery, sortBy, datePreset, customFrom, customTo]);
 
   const groupedSignals = useMemo(
-    () => groupByDateVi(filtered, (s) => s.detectedAt),
-    [filtered]
+    () => groupByDateVi(filtered, (s) => s.detectedAt, Date.now(), locale),
+    [filtered, locale]
   );
 
   const signalSpanStats = useMemo(() => {
@@ -201,34 +199,39 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-lg font-bold text-stone-100">Hệ thống Tín hiệu, Theo dõi Thực tế & Backtest</h2>
+          <h2 className="text-lg font-bold text-stone-100">
+            {t('Hệ thống Tín hiệu, Theo dõi Thực tế & Backtest', 'Signals Ledger, Live Telemetry & Backtest')}
+          </h2>
           <p className="text-xs text-stone-400">
-            Lưu trữ bất biến theo dấu thời gian thực, đo lường MFE/MAE, kiểm định Risk Gate 9 nhân tố và đối chiếu giá sàn trực tiếp
+            {t(
+              'Lưu trữ bất biến theo dấu thời gian thực, đo lường MFE/MAE, kiểm định Risk Gate 9 nhân tố và đối chiếu giá sàn trực tiếp',
+              'Immutable real-time timestamped ledger, MFE/MAE excursion tracking, 9-factor Risk Gate auditing, and live exchange price sync'
+            )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1 rounded-lg border border-stone-800 bg-[#12100E] p-1 max-w-full">
           {[
-            { id: 'signals' as const, label: `Tín hiệu (${signals.length})` },
-            { id: 'performance' as const, label: 'Hiệu suất AI' },
-            { id: 'backtest' as const, label: 'Backtest Engine' },
-          ].map((t) => (
+            { id: 'signals' as const, label: t(`Tín hiệu (${signals.length})`, `Signals (${signals.length})`) },
+            { id: 'performance' as const, label: t('Hiệu suất AI', 'AI Performance') },
+            { id: 'backtest' as const, label: t('Backtest Engine', 'Backtest Engine') },
+          ].map((tabItem) => (
             <button
-              key={t.id}
+              key={tabItem.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => setTab(tabItem.id)}
               className={`relative px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap min-h-[36px] transition-colors ${
-                tab === t.id ? 'text-amber-200 font-semibold' : 'text-stone-400 hover:text-stone-200'
+                tab === tabItem.id ? 'text-amber-200 font-semibold' : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              {tab === t.id && (
+              {tab === tabItem.id && (
                 <motion.span
                   layoutId="signals-subtab-pill"
                   transition={{ type: 'spring', stiffness: 460, damping: 34 }}
                   className="absolute inset-0 rounded-md bg-amber-500/20 border border-amber-400/45"
                 />
               )}
-              <span className="relative z-10">{t.label}</span>
+              <span className="relative z-10">{tabItem.label}</span>
             </button>
           ))}
         </div>
@@ -241,28 +244,28 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
           {stats?.sampleWarning && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-950/20 p-3.5 text-xs text-amber-200 flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>{stats.sampleWarning}</span>
+              <span>{td(stats.sampleWarning)}</span>
             </div>
           )}
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4">
-              <div className="text-stone-400">Tổng tín hiệu lưu</div>
+              <div className="text-stone-400">{t('Tổng tín hiệu lưu', 'Total Logged Signals')}</div>
               <div className="mt-1 text-xl font-bold font-mono tabular-nums text-stone-100">
                 {stats?.totalSignals ?? 0}
               </div>
               <div className="mt-1 text-stone-500 font-mono tabular-nums">
-                Đã đóng: {stats?.closedSampleSize ?? 0} · Calibrated: {ledgerSummary.calibratedCount}
+                {t('Đã đóng', 'Closed')}: {stats?.closedSampleSize ?? 0} · Calibrated: {ledgerSummary.calibratedCount}
               </div>
             </div>
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4">
-              <div className="text-stone-400">Tỷ lệ thắng thực tế</div>
+              <div className="text-stone-400">{t('Tỷ lệ thắng thực tế', 'Realized Win Rate')}</div>
               <div className="mt-1 text-xl font-bold font-mono tabular-nums text-amber-300">
                 {stats?.overallWinRatePct !== null && stats?.overallWinRatePct !== undefined
                   ? `${stats.overallWinRatePct}%`
-                  : 'Chưa đủ mẫu'}
+                  : t('Chưa đủ mẫu', 'Insufficient sample')}
               </div>
-              <div className="mt-1 text-stone-500">Không giả lập win rate</div>
+              <div className="mt-1 text-stone-500">{t('Không giả lập win rate', 'Zero synthetic win rate')}</div>
             </div>
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4">
               <div className="text-stone-400">Long / Short Win Rate</div>
@@ -271,18 +274,18 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                 {stats?.shortWinRatePct !== null ? `${stats?.shortWinRatePct}%` : '—'}
               </div>
               <div className="mt-1 text-stone-500 font-mono tabular-nums">
-                Lệnh có hướng: {stats?.directionalSignals ?? 0} · R:R TB 1:{ledgerSummary.avgRiskReward}
+                {t('Lệnh có hướng', 'Directional')}: {stats?.directionalSignals ?? 0} · {t('R:R TB', 'Avg R:R')} 1:{ledgerSummary.avgRiskReward}
               </div>
             </div>
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4">
-              <div className="text-stone-400">Confidence & Chu kỳ</div>
+              <div className="text-stone-400">{t('Confidence & Chu kỳ', 'Confidence & Span')}</div>
               <div className="mt-1 text-xl font-bold font-mono tabular-nums text-stone-100">
                 {stats?.avgConfidence ?? 0}/100
               </div>
               <div className="mt-1 text-stone-500 font-mono tabular-nums">
                 {signalSpanStats
-                  ? `${formatDateOnlyVi(signalSpanStats.minTs)} → ${formatDateOnlyVi(signalSpanStats.maxTs)}`
-                  : 'Chưa có dữ liệu'}
+                  ? `${fmtDateOnly(signalSpanStats.minTs)} → ${fmtDateOnly(signalSpanStats.maxTs)}`
+                  : t('Chưa có dữ liệu', 'No data yet')}
               </div>
             </div>
           </div>
@@ -291,18 +294,23 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-stone-100">Biên độ MFE vs MAE theo Tín hiệu</h3>
+                  <h3 className="text-sm font-semibold text-stone-100">
+                    {t('Biên độ MFE vs MAE theo Tín hiệu', 'Signal MFE vs MAE Excursion')}
+                  </h3>
                   <p className="text-[11px] text-stone-400">
-                    Đo mức thuận lợi tối đa (MFE) và bất lợi tối đa (MAE) trên 12 tín hiệu gần nhất
+                    {t(
+                      'Đo mức thuận lợi tối đa (MFE) và bất lợi tối đa (MAE) trên 12 tín hiệu gần nhất',
+                      'Measures Maximum Favorable (MFE) and Adverse (MAE) Excursion across the latest 12 signals'
+                    )}
                   </p>
                 </div>
                 <span className="font-mono tabular-nums text-[11px] text-amber-300">
-                  TB: +{ledgerSummary.avgMfePct}% / {ledgerSummary.avgMaePct}%
+                  {t('TB', 'Avg')}: +{ledgerSummary.avgMfePct}% / {ledgerSummary.avgMaePct}%
                 </span>
               </div>
               {perfCharts.signalSeries.length === 0 ? (
                 <div className="h-[240px] flex items-center justify-center text-xs text-stone-500">
-                  Chưa có dữ liệu MFE/MAE để hiển thị biểu đồ.
+                  {t('Chưa có dữ liệu MFE/MAE để hiển thị biểu đồ.', 'No MFE/MAE telemetry available yet.')}
                 </div>
               ) : (
                 <div className="h-[240px] w-full min-w-0">
@@ -349,13 +357,18 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-stone-100">Phân bổ Confidence & Chiều Tín hiệu</h3>
+                  <h3 className="text-sm font-semibold text-stone-100">
+                    {t('Phân bổ Confidence & Chiều Tín hiệu', 'Confidence & Direction Distribution')}
+                  </h3>
                   <p className="text-[11px] text-stone-400">
-                    So sánh điểm tin cậy trung bình và số lượng theo từng hướng & phân hạng S0–S4
+                    {t(
+                      'So sánh điểm tin cậy trung bình và số lượng theo từng hướng & phân hạng S0–S4',
+                      'Compare mean confidence scores and signal counts across bias directions & S0–S4 quality tiers'
+                    )}
                   </p>
                 </div>
                 <span className="font-mono tabular-nums text-[11px] text-stone-400">
-                  Đồng thuận TB: {ledgerSummary.avgAgreeingAgents}/15 Agents
+                  {t('Đồng thuận TB', 'Avg Consensus')}: {ledgerSummary.avgAgreeingAgents}/15 Agents
                 </span>
               </div>
 
@@ -386,7 +399,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                         color: '#E2E8F0',
                       }}
                     />
-                    <Bar dataKey="avgConfidence" name="Confidence TB" radius={[4, 4, 0, 0]} maxBarSize={36}>
+                    <Bar dataKey="avgConfidence" name={t('Confidence TB', 'Avg Confidence')} radius={[4, 4, 0, 0]} maxBarSize={36}>
                       {perfCharts.directionBreakdown.map((row) => (
                         <Cell
                           key={row.direction}
@@ -408,22 +421,22 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                 <table className="w-full text-[11px] font-mono tabular-nums">
                   <thead>
                     <tr className="text-stone-500 border-b border-stone-800/80">
-                      <th className="text-left py-1 font-medium">Hạng</th>
-                      <th className="text-right py-1 font-medium">Số lượng</th>
-                      <th className="text-right py-1 font-medium">Conf. TB</th>
-                      <th className="text-right py-1 font-medium">R:R TB</th>
-                      <th className="text-right py-1 font-medium">MFE TB</th>
+                      <th className="text-left py-1 font-medium">{t('Hạng', 'Tier')}</th>
+                      <th className="text-right py-1 font-medium">{t('Số lượng', 'Count')}</th>
+                      <th className="text-right py-1 font-medium">{t('Conf. TB', 'Avg Conf.')}</th>
+                      <th className="text-right py-1 font-medium">{t('R:R TB', 'Avg R:R')}</th>
+                      <th className="text-right py-1 font-medium">{t('MFE TB', 'Avg MFE')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-800/60">
-                    {perfCharts.tierBreakdown.map((t) => (
-                      <tr key={t.tier} className="text-stone-300">
-                        <td className="py-1 font-semibold text-amber-300">{t.tier}</td>
-                        <td className="py-1 text-right">{t.count}</td>
-                        <td className="py-1 text-right">{t.count > 0 ? `${t.avgConfidence}/100` : '—'}</td>
-                        <td className="py-1 text-right">{t.count > 0 ? `1:${t.avgRiskReward}` : '—'}</td>
+                    {perfCharts.tierBreakdown.map((tierRow) => (
+                      <tr key={tierRow.tier} className="text-stone-300">
+                        <td className="py-1 font-semibold text-amber-300">{tierRow.tier}</td>
+                        <td className="py-1 text-right">{tierRow.count}</td>
+                        <td className="py-1 text-right">{tierRow.count > 0 ? `${tierRow.avgConfidence}/100` : '—'}</td>
+                        <td className="py-1 text-right">{tierRow.count > 0 ? `1:${tierRow.avgRiskReward}` : '—'}</td>
                         <td className="py-1 text-right text-emerald-400">
-                          {t.count > 0 ? `+${t.avgMfePct}%` : '—'}
+                          {tierRow.count > 0 ? `+${tierRow.avgMfePct}%` : '—'}
                         </td>
                       </tr>
                     ))}
@@ -437,16 +450,19 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-semibold text-stone-100">
                 <BarChart3 className="w-4 h-4 text-amber-400" />
-                <span>Nguyên tắc Minh bạch Hiệu suất & Dấu thời gian</span>
+                <span>{t('Nguyên tắc Minh bạch Hiệu suất & Dấu thời gian', 'Performance Transparency & Timestamp Integrity')}</span>
               </div>
               {signalSpanStats && (
                 <span className="font-mono tabular-nums text-[11px] text-amber-300">
-                  Thời lượng theo dõi TB: {formatDurationVi(signalSpanStats.avgAgeMs)}
+                  {t('Thời lượng theo dõi TB:', 'Avg Tracked Duration:')} {formatDurationVi(signalSpanStats.avgAgeMs, locale)}
                 </span>
               )}
             </div>
             <p className="text-stone-400 leading-relaxed">
-              Hệ thống lưu trữ bất biến mọi tín hiệu kèm ngày giờ phát hành theo chuẩn thời gian thực và theo dõi MFE (Biên độ có lợi tối đa), MAE (Biên độ bất lợi tối đa) theo giá thị trường thực tế. Không tự sửa Entry/SL sau khi phát hành để làm đẹp báo cáo.
+              {t(
+                'Hệ thống lưu trữ bất biến mọi tín hiệu kèm ngày giờ phát hành theo chuẩn thời gian thực và theo dõi MFE (Biên độ có lợi tối đa), MAE (Biên độ bất lợi tối đa) theo giá thị trường thực tế. Không tự sửa Entry/SL sau khi phát hành để làm đẹp báo cáo.',
+                'Every signal is logged immutably with real-time timestamps while continuously measuring realized MFE (Maximum Favorable Excursion) and MAE (Maximum Adverse Excursion) against live exchange feeds. Entry and Stop Loss levels are never retroactively altered.'
+              )}
             </p>
           </div>
         </div>
@@ -474,7 +490,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
           >
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
               <div className="flex items-center justify-between text-stone-400">
-                <span>Sổ cái &amp; Trong Entry</span>
+                <span>{t('Sổ cái & Trong Entry', 'Ledger & In Entry')}</span>
                 <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               </div>
               <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
@@ -490,23 +506,23 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
 
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
               <div className="flex items-center justify-between text-stone-400">
-                <span>Trạng thái &amp; Đang lãi</span>
+                <span>{t('Trạng thái & Đang lãi', 'Status & In Profit')}</span>
                 <Activity className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               </div>
               <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
                 {ledgerSummary.activeCount}{' '}
                 <span className="text-xs font-normal text-stone-400">
-                  chạy ({liveTelemetry.inProfitCount} lãi) · {ledgerSummary.pendingCount} chờ
+                  {t('chạy', 'active')} ({liveTelemetry.inProfitCount} {t('lãi', 'green')}) · {ledgerSummary.pendingCount} {t('chờ', 'pending')}
                 </span>
               </div>
               <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-500">
-                TP: {ledgerSummary.tpHitCount} · SL: {ledgerSummary.slHitCount} · Hủy: {ledgerSummary.cancelledCount}
+                TP: {ledgerSummary.tpHitCount} · SL: {ledgerSummary.slHitCount} · {t('Hủy', 'Cxl')}: {ledgerSummary.cancelledCount}
               </div>
             </div>
 
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
               <div className="flex items-center justify-between text-stone-400">
-                <span>Confidence &amp; R:R TB</span>
+                <span>{t('Confidence & R:R TB', 'Avg Confidence & R:R')}</span>
                 <BarChart3 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               </div>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono tabular-nums">
@@ -514,7 +530,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                 <span className="text-xs font-medium text-stone-300">R:R 1:{ledgerSummary.avgRiskReward}</span>
               </div>
               <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-500">
-                Đồng thuận TB: {ledgerSummary.avgAgreeingAgents}/15 · Live TB:{' '}
+                {t('Đồng thuận TB', 'Avg Consensus')}: {ledgerSummary.avgAgreeingAgents}/15 · {t('Live TB', 'Live Avg')}:{' '}
                 <span className={liveTelemetry.avgLivePnlPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                   {liveTelemetry.avgLivePnlPct >= 0 ? '+' : ''}
                   {liveTelemetry.avgLivePnlPct}%
@@ -524,7 +540,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
 
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
               <div className="flex items-center justify-between text-stone-400">
-                <span>Biên độ MFE / MAE TB</span>
+                <span>{t('Biên độ MFE / MAE TB', 'Avg MFE / MAE Range')}</span>
                 <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               </div>
               <div className="mt-1 text-lg font-bold font-mono tabular-nums">
@@ -534,8 +550,8 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
               </div>
               <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-500">
                 {ledgerSummary.bestMfeSignal
-                  ? `Đỉnh: ${ledgerSummary.bestMfeSignal.symbol} (+${ledgerSummary.bestMfeSignal.mfePct}%)`
-                  : 'Chưa có dữ liệu MFE'}
+                  ? `${t('Đỉnh', 'Peak')}: ${ledgerSummary.bestMfeSignal.symbol} (+${ledgerSummary.bestMfeSignal.mfePct}%)`
+                  : t('Chưa có dữ liệu MFE', 'No MFE data yet')}
               </div>
             </div>
           </div>
@@ -555,7 +571,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                         : 'bg-[#0A0908] border border-stone-800 text-stone-300 hover:text-stone-100'
                     }`}
                   >
-                    {f.label}
+                    {t(f.labelVi, f.labelEn)}
                   </button>
                 ))}
               </div>
@@ -567,8 +583,8 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Tìm coin, chiến lược..."
-                    aria-label="Tìm kiếm tín hiệu theo mã coin hoặc chiến lược"
+                    placeholder={t('Tìm coin, chiến lược...', 'Search symbol, strategy...')}
+                    aria-label={t('Tìm kiếm tín hiệu theo mã coin hoặc chiến lược', 'Search signals by symbol or strategy')}
                     className="w-full rounded-lg border border-stone-800 bg-[#0A0908] pl-8 pr-2.5 py-1.5 text-xs text-stone-100 placeholder:text-stone-500 min-h-[34px] focus:outline-none focus:border-amber-500"
                   />
                 </div>
@@ -579,55 +595,55 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:border-amber-500/60 hover:text-amber-300 disabled:opacity-40 whitespace-nowrap min-h-[34px]"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Xuất CSV</span>
+                  <span>{t('Xuất CSV', 'Export CSV')}</span>
                 </button>
               </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-stone-800/80 text-xs">
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] text-stone-500 uppercase tracking-wider">Hạng chất lượng</span>
+                <span className="text-[10px] text-stone-500 uppercase tracking-wider">{t('Hạng chất lượng', 'Quality Tier')}</span>
                 <select
-                  aria-label="Lọc theo hạng chất lượng"
+                  aria-label={t('Lọc theo hạng chất lượng', 'Filter by quality tier')}
                   value={tierFilter}
                   onChange={(e) => setTierFilter(e.target.value as SignalQualityFilter)}
                   className="rounded-lg border border-stone-800 bg-[#0A0908] px-2.5 py-1.5 text-xs text-stone-200 min-h-[34px]"
                 >
-                  <option value="ALL">Tất cả hạng (S0–S4)</option>
+                  <option value="ALL">{t('Tất cả hạng (S0–S4)', 'All Tiers (S0–S4)')}</option>
                   <option value="S4">S4 · Institutional</option>
                   <option value="S3">S3 · Calibrated</option>
-                  <option value="S2">S2 · Theo dõi</option>
-                  <option value="S1">S1 · Thận trọng</option>
-                  <option value="S0">S0 · Chặn rủi ro</option>
+                  <option value="S2">{t('S2 · Theo dõi', 'S2 · Watch')}</option>
+                  <option value="S1">{t('S1 · Thận trọng', 'S1 · Caution')}</option>
+                  <option value="S0">{t('S0 · Chặn rủi ro', 'S0 · Risk Blocked')}</option>
                 </select>
               </label>
 
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] text-stone-500 uppercase tracking-wider">Trạng thái lệnh</span>
+                <span className="text-[10px] text-stone-500 uppercase tracking-wider">{t('Trạng thái lệnh', 'Signal Status')}</span>
                 <select
-                  aria-label="Lọc theo trạng thái tín hiệu"
+                  aria-label={t('Lọc theo trạng thái tín hiệu', 'Filter by signal status')}
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value as SignalStatusFilter)}
                   className="rounded-lg border border-stone-800 bg-[#0A0908] px-2.5 py-1.5 text-xs text-stone-200 min-h-[34px]"
                 >
-                  <option value="ALL">Tất cả trạng thái</option>
-                  <option value="ACTIVE">Đang hoạt động</option>
-                  <option value="PENDING">Chờ xác nhận</option>
-                  <option value="HIT_TP">Đã đạt TP1/TP2/TP3</option>
-                  <option value="HIT_SL">SL đạt</option>
-                  <option value="CANCELLED">Hủy / Hết hiệu lực</option>
+                  <option value="ALL">{t('Tất cả trạng thái', 'All Statuses')}</option>
+                  <option value="ACTIVE">{t('Đang hoạt động', 'Active')}</option>
+                  <option value="PENDING">{t('Chờ xác nhận', 'Pending Confirmation')}</option>
+                  <option value="HIT_TP">{t('Đã đạt TP1/TP2/TP3', 'TP1/TP2/TP3 Hit')}</option>
+                  <option value="HIT_SL">{t('SL đạt', 'Stop Loss Hit')}</option>
+                  <option value="CANCELLED">{t('Hủy / Hết hiệu lực', 'Cancelled / Expired')}</option>
                 </select>
               </label>
 
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] text-stone-500 uppercase tracking-wider">Khung thời gian</span>
+                <span className="text-[10px] text-stone-500 uppercase tracking-wider">{t('Khung thời gian', 'Timeframe')}</span>
                 <select
-                  aria-label="Lọc theo khung thời gian"
+                  aria-label={t('Lọc theo khung thời gian', 'Filter by timeframe')}
                   value={tfFilter}
                   onChange={(e) => setTfFilter(e.target.value as SignalTimeframeFilter)}
                   className="rounded-lg border border-stone-800 bg-[#0A0908] px-2.5 py-1.5 text-xs text-stone-200 min-h-[34px]"
                 >
-                  <option value="ALL">Tất cả khung</option>
+                  <option value="ALL">{t('Tất cả khung', 'All Timeframes')}</option>
                   <option value="15m">15M</option>
                   <option value="1h">1H</option>
                   <option value="4h">4H</option>
@@ -636,17 +652,17 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
               </label>
 
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] text-stone-500 uppercase tracking-wider">Sắp xếp theo</span>
+                <span className="text-[10px] text-stone-500 uppercase tracking-wider">{t('Sắp xếp theo', 'Sort By')}</span>
                 <select
-                  aria-label="Sắp xếp danh sách tín hiệu"
+                  aria-label={t('Sắp xếp danh sách tín hiệu', 'Sort signals list')}
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as SignalSortBy)}
                   className="rounded-lg border border-stone-800 bg-[#0A0908] px-2.5 py-1.5 text-xs text-stone-200 min-h-[34px]"
                 >
-                  <option value="NEWEST">Mới phát hiện nhất</option>
-                  <option value="HIGHEST_CONFIDENCE">Confidence cao nhất</option>
-                  <option value="HIGHEST_RR">Risk : Reward cao nhất</option>
-                  <option value="BEST_MFE">MFE thuận lợi nhất</option>
+                  <option value="NEWEST">{t('Mới phát hiện nhất', 'Newest First')}</option>
+                  <option value="HIGHEST_CONFIDENCE">{t('Confidence cao nhất', 'Highest Confidence')}</option>
+                  <option value="HIGHEST_RR">{t('Risk : Reward cao nhất', 'Highest Risk : Reward')}</option>
+                  <option value="BEST_MFE">{t('MFE thuận lợi nhất', 'Best MFE')}</option>
                 </select>
               </label>
             </div>
@@ -669,7 +685,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                   className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-300 hover:text-amber-200 whitespace-nowrap"
                 >
                   <RotateCcw className="w-3 h-3" />
-                  <span>Đặt lại bộ lọc</span>
+                  <span>{t('Đặt lại bộ lọc', 'Reset Filters')}</span>
                 </button>
               )}
             </div>
@@ -678,7 +694,10 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
           {groupedSignals.length === 0 ? (
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-8 text-center text-xs text-stone-400 space-y-2">
               <div>
-                Chưa có tín hiệu nào khớp với bộ lọc hiện tại. Hãy đổi tiêu chí lọc hoặc chạy hệ thống Multi-Agent để sinh tín hiệu mới.
+                {t(
+                  'Chưa có tín hiệu nào khớp với bộ lọc hiện tại. Hãy đổi tiêu chí lọc hoặc chạy hệ thống Multi-Agent để sinh tín hiệu mới.',
+                  'No signals match the active filters. Adjust filter criteria or run a Multi-Agent council session to generate fresh setups.'
+                )}
               </div>
               {hasActiveFilters && (
                 <button
@@ -687,7 +706,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-400/20"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Xóa bộ lọc</span>
+                  <span>{t('Xóa bộ lọc', 'Clear Filters')}</span>
                 </button>
               )}
             </div>
@@ -704,7 +723,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                       <span>{group.label}</span>
                     </span>
                     <span className="font-mono tabular-nums text-[11px] text-stone-400">
-                      {group.items.length} tín hiệu
+                      {group.items.length} {t('tín hiệu', 'signals')}
                     </span>
                   </div>
 
@@ -749,18 +768,18 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                             <span className="text-stone-600">·</span>
                             <span className="text-[11px] text-amber-300/90 font-medium">{sig.strategyName}</span>
                             <span className="text-stone-600">·</span>
-                            <span className="text-[11px] text-stone-400">{getTradingSessionVi(sig.detectedAt)}</span>
+                            <span className="text-[11px] text-stone-400">{fmtSession(sig.detectedAt)}</span>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-mono tabular-nums">
                             <span className="text-stone-300">
-                              Trạng thái: <strong className="text-stone-100">{sig.status}</strong>
+                              {t('Trạng thái:', 'Status:')} <strong className="text-stone-100">{td(sig.status)}</strong>
                             </span>
                             <span className="text-stone-600">·</span>
-                            <span className="text-amber-300" title={`Phát hiện lúc ${formatFullDateTimeVi(sig.detectedAt)}`}>
-                              {formatFullDateTimeVi(sig.detectedAt)}
+                            <span className="text-amber-300" title={`${t('Phát hiện lúc', 'Detected at')} ${fmtFullDateTime(sig.detectedAt)}`}>
+                              {fmtFullDateTime(sig.detectedAt)}
                             </span>
-                            <span className="text-stone-500">({formatRelativeTimeVi(sig.detectedAt)})</span>
+                            <span className="text-stone-500">({fmtRelTime(sig.detectedAt)})</span>
                           </div>
                         </div>
 
@@ -786,13 +805,13 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                             </div>
                           </div>
                           <div>
-                            <div className="text-stone-400 text-[11px]">Confidence · R:R · Xác suất</div>
+                            <div className="text-stone-400 text-[11px]">{t('Confidence · R:R · Xác suất', 'Confidence · R:R · Prob.')}</div>
                             <div className="text-amber-300">
                               {sig.confidenceScore}/100 · 1:{sig.riskReward} · {sig.estimatedProbabilityPct}%
                             </div>
                           </div>
                           <div>
-                            <div className="text-stone-400 text-[11px]">MFE / MAE · Đồng thuận</div>
+                            <div className="text-stone-400 text-[11px]">{t('MFE / MAE · Đồng thuận', 'MFE / MAE · Consensus')}</div>
                             <div className="text-stone-200">
                               <span className="text-emerald-400">+{sig.mfePct}%</span> /{' '}
                               <span className="text-rose-400">{sig.maePct}%</span> ·{' '}
@@ -805,7 +824,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                         <div className="rounded-lg border border-stone-800/90 bg-[#0A0908] px-3 py-2.5 space-y-2">
                           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-stone-400">Giá live:</span>
+                              <span className="text-stone-400">{t('Giá live:', 'Live price:')}</span>
                               <PriceFlashValue value={ladder.currentPrice} className="font-bold text-stone-100" />
                               <span className="text-stone-600">·</span>
                               <span
@@ -814,13 +833,16 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                                 }
                               >
                                 {ladder.inEntryZone
-                                  ? 'Đang nằm trong Entry Zone'
-                                  : `Cách Entry ${ladder.distToEntryPct >= 0 ? '+' : ''}${ladder.distToEntryPct}%`}
+                                  ? t('Đang nằm trong Entry Zone', 'Inside Entry Zone')
+                                  : t(
+                                      `Cách Entry ${ladder.distToEntryPct >= 0 ? '+' : ''}${ladder.distToEntryPct}%`,
+                                      `From Entry ${ladder.distToEntryPct >= 0 ? '+' : ''}${ladder.distToEntryPct}%`
+                                    )}
                               </span>
                             </div>
                             <div className="flex items-center gap-2 text-stone-400">
                               <span>
-                                Tới TP1:{' '}
+                                {t('Tới TP1:', 'To TP1:')}{' '}
                                 <strong className="text-emerald-400">
                                   {ladder.distToTp1Pct >= 0 ? '+' : ''}
                                   {ladder.distToTp1Pct}%
@@ -828,7 +850,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                               </span>
                               <span className="text-stone-600">·</span>
                               <span>
-                                Đệm SL:{' '}
+                                {t('Đệm SL:', 'SL Buffer:')}{' '}
                                 <strong className="text-rose-400">
                                   {ladder.distToSlPct >= 0 ? '+' : ''}
                                   {ladder.distToSlPct}%
@@ -872,7 +894,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                             <div
                               className="absolute -top-1 -bottom-1 w-1.5 -ml-[3px] rounded-sm bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.75)]"
                               style={{ left: `${ladder.currentPct}%` }}
-                              title={`Giá hiện tại: ${formatPrice(ladder.currentPrice)}`}
+                              title={`${t('Giá hiện tại:', 'Current price:')} ${formatPrice(ladder.currentPrice)}`}
                             />
                           </div>
 
@@ -888,10 +910,10 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                         {/* Thesis & Contrarian */}
                         <div className="text-xs text-stone-300 space-y-1">
                           <div>
-                            <strong className="text-stone-200">Luận điểm chính:</strong> {sig.mainThesis}
+                            <strong className="text-stone-200">{t('Luận điểm chính:', 'Primary Thesis:')}</strong> {sig.mainThesis}
                           </div>
                           <div className="text-amber-200/90">
-                            <strong>Phản biện:</strong> {sig.contrarianThesis}
+                            <strong>{t('Phản biện:', 'Contrarian:')}</strong> {sig.contrarianThesis}
                           </div>
                         </div>
 
@@ -905,10 +927,10 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                               <div className="space-y-2">
                                 <div className="flex items-center justify-between">
                                   <span className="font-semibold text-stone-200">
-                                    Cấu trúc 9 nhân tố Confidence ({sig.confidenceScore}/100)
+                                    {t(`Cấu trúc 9 nhân tố Confidence (${sig.confidenceScore}/100)`, `9-Factor Confidence Breakdown (${sig.confidenceScore}/100)`)}
                                   </span>
                                   <span className="font-mono tabular-nums text-[11px] text-stone-400">
-                                    Đồng thuận: {sig.agreeingAgents} · Phản đối: {sig.opposingAgents}
+                                    {t('Đồng thuận:', 'Agree:')} {sig.agreeingAgents} · {t('Phản đối:', 'Oppose:')} {sig.opposingAgents}
                                   </span>
                                 </div>
                                 <div className="space-y-1.5">
@@ -916,7 +938,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                                     const pct = Math.min(100, Math.round((Math.abs(row.value) / Math.max(1, row.maxPoints)) * 100));
                                     return (
                                       <div key={row.key} className="grid grid-cols-[135px_1fr_52px] items-center gap-2 text-[11px]">
-                                        <span className="text-stone-400 truncate">{row.labelVi}</span>
+                                        <span className="text-stone-400 truncate">{td(row.labelVi)}</span>
                                         <div className="h-1.5 rounded-full bg-stone-900 overflow-hidden">
                                           <div
                                             className={`h-full rounded-full ${
@@ -942,32 +964,32 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
 
                               <div className="space-y-2.5">
                                 <div className="rounded-md border border-stone-800 bg-[#12100E] px-3 py-2 text-[11px] text-stone-300">
-                                  <span className="font-semibold text-amber-300">Ghi chú Risk Gate: </span>
+                                  <span className="font-semibold text-amber-300">{t('Ghi chú Risk Gate:', 'Risk Gate Notes:')} </span>
                                   <span>{sig.riskGateNotes || sig.calibrationNotice}</span>
                                 </div>
 
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
                                   <div className="space-y-1">
-                                    <div className="font-semibold text-emerald-400">Điều kiện Xác nhận</div>
+                                    <div className="font-semibold text-emerald-400">{t('Điều kiện Xác nhận', 'Confirmation Criteria')}</div>
                                     <ul className="space-y-1 text-stone-300 list-disc pl-4">
                                       {sig.confirmationConditions.length > 0 ? (
                                         sig.confirmationConditions.map((cond, idx) => (
                                           <li key={idx}>{cond}</li>
                                         ))
                                       ) : (
-                                        <li className="text-stone-500">Chưa có điều kiện bổ sung</li>
+                                        <li className="text-stone-500">{t('Chưa có điều kiện bổ sung', 'No extra conditions')}</li>
                                       )}
                                     </ul>
                                   </div>
                                   <div className="space-y-1">
-                                    <div className="font-semibold text-rose-400">Điều kiện Vô hiệu hóa</div>
+                                    <div className="font-semibold text-rose-400">{t('Điều kiện Vô hiệu hóa', 'Invalidation Criteria')}</div>
                                     <ul className="space-y-1 text-stone-300 list-disc pl-4">
                                       {sig.invalidationConditions.length > 0 ? (
                                         sig.invalidationConditions.map((cond, idx) => (
                                           <li key={idx}>{cond}</li>
                                         ))
                                       ) : (
-                                        <li className="text-stone-500">Đóng nến phá vỡ Stop Loss</li>
+                                        <li className="text-stone-500">{t('Đóng nến phá vỡ Stop Loss', 'Candle close beyond Stop Loss')}</li>
                                       )}
                                     </ul>
                                   </div>
@@ -981,12 +1003,12 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-800/60 text-[11px] text-stone-400">
                           <div className="flex flex-wrap items-center gap-2">
                             <CheckCircle2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                            <span>{sig.calibrationNotice} · Risk Gate: {sig.riskGateVerdict}</span>
+                            <span>{td(sig.calibrationNotice)} · Risk Gate: {td(sig.riskGateVerdict)}</span>
                             <span className="text-stone-600">·</span>
                             <span className="font-mono tabular-nums text-stone-400">
                               {hasCheckedProgress
-                                ? `Theo dõi: ${formatDurationVi(trackedDurationMs)} · Cập nhật ${formatFullDateTimeVi(sig.lastCheckedAt)}`
-                                : `Tuổi tín hiệu: ${formatDurationVi(trackedDurationMs)}`}
+                                ? `${t('Theo dõi:', 'Tracked:')} ${formatDurationVi(trackedDurationMs, locale)} · ${t('Cập nhật', 'Updated')} ${fmtFullDateTime(sig.lastCheckedAt)}`
+                                : `${t('Tuổi tín hiệu:', 'Signal age:')} ${formatDurationVi(trackedDurationMs, locale)}`}
                             </span>
                           </div>
 
@@ -1000,12 +1022,12 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                               {isExpanded ? (
                                 <>
                                   <ChevronUp className="w-3.5 h-3.5" />
-                                  <span>Thu gọn phân tích</span>
+                                  <span>{t('Thu gọn phân tích', 'Collapse Details')}</span>
                                 </>
                               ) : (
                                 <>
                                   <ChevronDown className="w-3.5 h-3.5" />
-                                  <span>9 nhân tố & Checklist</span>
+                                  <span>{t('9 nhân tố & Checklist', '9 Factors & Checklist')}</span>
                                 </>
                               )}
                             </button>
@@ -1021,13 +1043,13 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                                     zoneMin: sig.entryZone.min,
                                     zoneMax: sig.entryZone.max,
                                     suggestedSide: sig.direction === 'SHORT' ? 'SHORT' : 'LONG',
-                                    note: `Tín hiệu ${sig.direction} (${sig.qualityTier}) ${sig.timeframe.toUpperCase()}`,
+                                    note: `${t('Tín hiệu', 'Signal')} ${sig.direction} (${sig.qualityTier}) ${sig.timeframe.toUpperCase()}`,
                                   })
                                 }
                                 className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 font-medium text-amber-300 hover:bg-amber-400/20 whitespace-nowrap"
                               >
                                 <BellPlus className="w-3.5 h-3.5" />
-                                <span>Cảnh báo giá</span>
+                                <span>{t('Cảnh báo giá', 'Price Alert')}</span>
                               </button>
                             )}
 
@@ -1047,7 +1069,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                                 className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 font-semibold text-emerald-300 hover:bg-emerald-500/20 whitespace-nowrap"
                               >
                                 <Crosshair className="w-3.5 h-3.5" />
-                                <span>Vào lệnh Mô phỏng</span>
+                                <span>{t('Vào lệnh Mô phỏng', 'Paper Trade')}</span>
                               </button>
                             )}
 
@@ -1058,7 +1080,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                                 className="inline-flex items-center gap-1 px-1.5 py-1 text-rose-400 hover:text-rose-300 whitespace-nowrap"
                               >
                                 <XCircle className="w-3.5 h-3.5" />
-                                <span>Hủy theo dõi</span>
+                                <span>{t('Hủy theo dõi', 'Cancel Tracking')}</span>
                               </button>
                             )}
                           </div>

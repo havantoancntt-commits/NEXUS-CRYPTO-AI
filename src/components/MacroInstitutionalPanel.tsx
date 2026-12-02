@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts';
 import { MacroAssetQuote, MacroContextSummary } from '../engine/types';
+import { useLocale } from '../i18n/LocaleContext';
 import { formatCompactUsd } from '../utils/format';
 
 interface MacroInstitutionalPanelProps {
@@ -30,19 +31,20 @@ const EtfTooltip: React.FC<{
   active?: boolean;
   payload?: Array<{ payload?: EtfChartRow }>;
 }> = ({ active, payload }) => {
+  const { t, td } = useLocale();
   if (!active || !payload || payload.length === 0 || !payload[0].payload) return null;
   const row = payload[0].payload;
   return (
     <div className="rounded-lg border border-stone-700 bg-[#0A0908]/95 px-3 py-2 text-xs shadow-xl">
       <div className="font-semibold text-stone-100">
-        {row.symbol} · {row.nameVi}
+        {row.symbol} · {td(row.nameVi)}
       </div>
       <div className="mt-1 font-mono tabular-nums text-amber-300">
-        Giá: ${row.price.toFixed(2)} ({row.change1dPct >= 0 ? '+' : ''}
+        {t('Giá:', 'Price:')} ${row.price.toFixed(2)} ({row.change1dPct >= 0 ? '+' : ''}
         {row.change1dPct.toFixed(2)}% 1D)
       </div>
       <div className="font-mono tabular-nums text-stone-300">
-        GTGD phiên: ${row.dollarVolumeB.toFixed(2)}B
+        {t('GTGD phiên:', 'Session Vol:')} ${row.dollarVolumeB.toFixed(2)}B
       </div>
     </div>
   );
@@ -65,6 +67,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
   initialMacro = null,
   onMacroUpdated,
 }) => {
+  const { t, td } = useLocale();
   const [macro, setMacro] = useState<MacroContextSummary | null>(initialMacro);
   const [loading, setLoading] = useState(!initialMacro);
   const [refreshing, setRefreshing] = useState(false);
@@ -114,22 +117,22 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
   }> = [
     {
       key: 'dxy',
-      label: 'Chỉ số USD (DXY)',
+      label: t('Chỉ số USD (DXY)', 'USD Index (DXY)'),
       quote: macro?.dxy ?? null,
       subText:
         macro?.dxy?.change5dPct !== null && macro?.dxy?.change5dPct !== undefined
-          ? `5D ${macro.dxy.change5dPct >= 0 ? '+' : ''}${macro.dxy.change5dPct.toFixed(2)}% · Nghịch pha Crypto`
-          : 'Đo sức mạnh đồng bạc xanh',
+          ? `5D ${macro.dxy.change5dPct >= 0 ? '+' : ''}${macro.dxy.change5dPct.toFixed(2)}% · ${t('Nghịch pha Crypto', 'Inverse to Crypto')}`
+          : t('Đo sức mạnh đồng bạc xanh', 'Measures US Dollar strength'),
     },
     {
       key: 'us10y',
-      label: 'Lợi suất Mỹ 10Y',
+      label: t('Lợi suất Mỹ 10Y', 'US 10Y Yield'),
       quote: macro?.us10y ?? null,
       unitSuffix: '%',
       subText:
         macro?.treasuryAvgBillRatePct !== null && macro?.treasuryAvgBillRatePct !== undefined
-          ? `T-Bills TB ${macro.treasuryAvgBillRatePct.toFixed(2)}% (US Treasury)`
-          : 'Chi phí vốn phi rủi ro toàn cầu',
+          ? `${t('T-Bills TB', 'Avg T-Bills')} ${macro.treasuryAvgBillRatePct.toFixed(2)}% (US Treasury)`
+          : t('Chi phí vốn phi rủi ro toàn cầu', 'Global risk-free rate benchmark'),
     },
     {
       key: 'sp500',
@@ -137,8 +140,8 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
       quote: macro?.sp500 ?? null,
       subText:
         macro?.sp500?.change5dPct !== null && macro?.sp500?.change5dPct !== undefined
-          ? `5D ${macro.sp500.change5dPct >= 0 ? '+' : ''}${macro.sp500.change5dPct.toFixed(2)}% · Khẩu vị rủi ro`
-          : 'Tham chiếu chứng khoán Mỹ',
+          ? `5D ${macro.sp500.change5dPct >= 0 ? '+' : ''}${macro.sp500.change5dPct.toFixed(2)}% · ${t('Khẩu vị rủi ro', 'Risk Appetite')}`
+          : t('Tham chiếu chứng khoán Mỹ', 'US Equities Risk Benchmark'),
     },
   ];
 
@@ -155,7 +158,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
   return (
     <section
       data-testid="macro-institutional-panel"
-      aria-label="Vĩ mô và Dòng vốn ETF Tổ chức"
+      aria-label={t('Vĩ mô và Dòng vốn ETF Tổ chức', 'Macro & Institutional ETF Flows')}
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4"
     >
       {/* Header Strip */}
@@ -164,11 +167,14 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
           <div className="flex items-center gap-2">
             <Landmark className="w-5 h-5 text-amber-400 shrink-0" />
             <h3 className="text-base font-bold text-stone-100">
-              Vĩ mô Toàn cầu &amp; Dòng vốn Spot ETF Tổ chức
+              {t('Vĩ mô Toàn cầu & Dòng vốn Spot ETF Tổ chức', 'Global Macro & Institutional Spot ETF Flows')}
             </h3>
           </div>
           <p className="mt-0.5 text-xs text-stone-400">
-            Đồng bộ trực tiếp vào Agent Vĩ mô (AG-10), Bộ lọc Risk Gate &amp; Chỉ số Hội tụ 6 Trụ cột NEXUS
+            {t(
+              'Đồng bộ trực tiếp vào Agent Vĩ mô (AG-10), Bộ lọc Risk Gate & Chỉ số Hội tụ 6 Trụ cột NEXUS',
+              'Synced directly to Macro Agent (AG-10), Risk Gate & 6-Pillar NEXUS Confluence Engine'
+            )}
           </p>
         </div>
 
@@ -176,10 +182,10 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
           {macro && (
             <div className="text-right font-mono tabular-nums text-xs">
               <div className={`font-bold ${regimeColor}`}>
-                {macro.macroRegime} · {macro.macroScore}/100
+                {td(macro.macroRegime)} · {macro.macroScore}/100
               </div>
               <div className="text-[11px] text-stone-400">
-                {macro.sourcesAvailableCount} nguồn vĩ mô xác thực
+                {macro.sourcesAvailableCount} {t('nguồn vĩ mô xác thực', 'verified macro feeds')}
               </div>
             </div>
           )}
@@ -192,7 +198,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
             className="nexus-pressable inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[36px]"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>Cập nhật Vĩ mô</span>
+            <span>{t('Cập nhật Vĩ mô', 'Refresh Macro')}</span>
           </button>
         </div>
       </div>
@@ -222,7 +228,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
                 <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-stone-100">
                   {c.quote?.available && c.quote.price !== null
                     ? `${c.quote.price.toLocaleString('en-US')}${c.unitSuffix ?? ''}`
-                    : 'Chưa nối'}
+                    : t('Chưa nối', 'Offline')}
                 </div>
                 <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-400 truncate">
                   {c.subText}
@@ -233,7 +239,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
             {/* Spot ETF Basket Summary Card */}
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3.5 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2 text-xs text-stone-400">
-                <span>Rổ ETF (IBIT · FBTC · ETHA)</span>
+                <span>{t('Rổ ETF (IBIT · FBTC · ETHA)', 'ETF Basket (IBIT · FBTC · ETHA)')}</span>
                 {macro && macro.etfProxies.some((e) => e.available) ? (
                   renderDelta(macro.etfWeightedChange1dPct)
                 ) : (
@@ -246,7 +252,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
                   : 'N/A'}
               </div>
               <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-400 truncate">
-                {macro?.etfFlowVerdictVi ?? 'Chưa kết nối ETF'}
+                {macro?.etfFlowVerdictVi ? td(macro.etfFlowVerdictVi) : t('Chưa kết nối ETF', 'ETF feed offline')}
               </div>
             </div>
           </div>
@@ -256,7 +262,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
             <div className="lg:col-span-6 rounded-lg border border-stone-800 bg-[#0A0908] p-3.5">
               <div className="flex items-center justify-between gap-2 mb-2 text-xs">
                 <span className="font-semibold text-stone-200">
-                  Thanh khoản Phiên Spot ETF Crypto ($ Tỷ)
+                  {t('Thanh khoản Phiên Spot ETF Crypto ($ Tỷ)', 'Spot Crypto ETF Session Liquidity ($B)')}
                 </span>
                 <span className="font-mono text-[11px] text-stone-400">IBIT · FBTC · ETHA</span>
               </div>
@@ -296,7 +302,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
                 </div>
               ) : (
                 <div className="h-[132px] flex items-center justify-center text-xs text-stone-400">
-                  Không có dữ liệu phiên Spot ETF trực tiếp.
+                  {t('Không có dữ liệu phiên Spot ETF trực tiếp.', 'No live Spot ETF session data available.')}
                 </div>
               )}
             </div>
@@ -306,7 +312,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-stone-200">
                     <Globe2 className="w-4 h-4 text-amber-400" />
-                    <span>Nhận định Vĩ mô AG-10 · Đồng bộ Risk Gate</span>
+                    <span>{t('Nhận định Vĩ mô AG-10 · Đồng bộ Risk Gate', 'AG-10 Macro Verdict · Risk Gate Sync')}</span>
                   </span>
                   {macro && (
                     <span className={`inline-flex items-center gap-1 font-mono font-bold ${
@@ -326,7 +332,9 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
                   )}
                 </div>
                 <p className="text-stone-300 leading-relaxed">
-                  {macro?.liquidityHeadwindVi ?? 'Đang tổng hợp dữ liệu DXY, lợi suất US10Y và rổ Spot ETF.'}
+                  {macro?.liquidityHeadwindVi
+                    ? td(macro.liquidityHeadwindVi)
+                    : t('Đang tổng hợp dữ liệu DXY, lợi suất US10Y và rổ Spot ETF.', 'Synthesizing DXY, US 10Y yields, and Spot ETF basket.')}
                 </p>
               </div>
 

@@ -172,7 +172,7 @@ export function filterAndSummarizeHeatmapCoins(
     return true;
   });
 
-  const baseForStats = filtered.length > 0 ? filtered : coins;
+  const baseForStats = filtered;
   let advancersCount = 0;
   let declinersCount = 0;
   let neutralCount = 0;

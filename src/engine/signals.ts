@@ -143,12 +143,12 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
 
   if (isLong && nearestSupport && nearestSupport < price && price - nearestSupport < atr * 2.6) {
     stopLoss = nearestSupport - atr * 0.35;
-    entryMin = Math.max(nearestSupport + atr * 0.15, price - atr * 0.45);
     entryMax = price * 1.002;
+    entryMin = Math.min(price * 0.999, Math.max(nearestSupport + atr * 0.15, price - atr * 0.45));
   } else if (isShort && nearestResistance && nearestResistance > price && nearestResistance - price < atr * 2.6) {
     stopLoss = nearestResistance + atr * 0.35;
     entryMin = price * 0.998;
-    entryMax = Math.min(nearestResistance - atr * 0.15, price + atr * 0.45);
+    entryMax = Math.max(price * 1.001, Math.min(nearestResistance - atr * 0.15, price + atr * 0.45));
   }
 
   const midEntry = (entryMin + entryMax) / 2;

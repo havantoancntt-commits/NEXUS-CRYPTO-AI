@@ -1,4 +1,5 @@
 import React from 'react';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface EquityPoint {
   time: number;
@@ -10,10 +11,11 @@ export const EquityCurveChart: React.FC<{ data: EquityPoint[]; initialCapital: n
   data,
   initialCapital,
 }) => {
+  const { t } = useLocale();
   if (data.length < 2) {
     return (
       <div className="flex h-48 items-center justify-center rounded-xl border border-stone-800 bg-[#14120F] text-sm text-stone-400">
-        Chưa đủ điểm dữ liệu để vẽ đường cong vốn.
+        {t('Chưa đủ điểm dữ liệu để vẽ đường cong vốn.', 'Insufficient data points to render equity curve.')}
       </div>
     );
   }
@@ -44,9 +46,9 @@ export const EquityCurveChart: React.FC<{ data: EquityPoint[]; initialCapital: n
   return (
     <div className="rounded-xl border border-stone-800 bg-[#14120F] p-3">
       <div className="mb-2 flex items-center justify-between text-xs text-stone-400">
-        <span>Đường cong vốn (Equity Curve)</span>
+        <span>{t('Đường cong vốn (Equity Curve)', 'Equity Curve')}</span>
         <span className="font-mono tabular-nums text-stone-200">
-          Vốn cuối: ${lastEq.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+          {t('Vốn cuối:', 'Final Equity:')} ${lastEq.toLocaleString('en-US', { minimumFractionDigits: 2 })}
         </span>
       </div>
       <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto">

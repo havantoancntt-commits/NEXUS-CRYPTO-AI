@@ -1,10 +1,13 @@
 import React from 'react';
 import { Award, Cpu, Layers, ShieldCheck } from 'lucide-react';
+import { useLocale } from '../i18n/LocaleContext';
 
 export const AppFooter: React.FC = () => {
+  const { t } = useLocale();
+
   return (
     <footer
-      aria-label="Thông tin phát triển và bản quyền"
+      aria-label={t('Thông tin phát triển và bản quyền', 'Authorship & Copyright Information')}
       data-testid="app-footer"
       className="mx-auto max-w-7xl px-4 pt-6 pb-4"
     >
@@ -34,14 +37,17 @@ export const AppFooter: React.FC = () => {
 
             <div className="rounded-xl border border-stone-800/80 bg-[#0A0908]/80 px-4 py-3">
               <p className="text-sm sm:text-[15px] font-semibold text-stone-100">
-                Ứng dụng do{' '}
+                {t('Ứng dụng do', 'Architected & engineered by')}{' '}
                 <span className="text-amber-300 font-bold tracking-tight">
-                  Giáo Sư - Prof.TOAN
+                  {t('Giáo Sư - Prof.TOAN', 'Prof.TOAN')}
                 </span>{' '}
-                trực tiếp nghiên cứu, kiến trúc &amp; phát triển.
+                {t('trực tiếp nghiên cứu, kiến trúc & phát triển.', '— Principal Quant Researcher.')}
               </p>
               <p className="mt-1.5 text-xs sm:text-[13px] leading-relaxed text-stone-400">
-                Nền tảng tình báo thị trường tiền điện tử chuẩn định chế: hợp nhất luồng giá đa sàn theo thời gian thực, điều phối 15 AI Agents phản biện 7 vòng độc lập, dự báo biến động EWMA–Parkinson kết hợp AI và trực quan hóa dữ liệu chuyên sâu bằng D3.js, Recharts &amp; Lõi không gian 3D.
+                {t(
+                  'Nền tảng tình báo thị trường tiền điện tử chuẩn định chế: hợp nhất luồng giá đa sàn theo thời gian thực, điều phối 15 AI Agents phản biện 7 vòng độc lập, dự báo biến động EWMA–Parkinson kết hợp AI và trực quan hóa dữ liệu chuyên sâu bằng D3.js, Recharts & Lõi không gian 3D.',
+                  'Institutional multi-exchange crypto intelligence terminal: unified real-time order-flow streams, 15 adversarial AI Agents across 7 consensus rounds, EWMA–Parkinson volatility forecasting, and deep D3.js, Recharts & 3D spatial visualization.'
+                )}
               </p>
             </div>
           </div>
@@ -52,10 +58,13 @@ export const AppFooter: React.FC = () => {
               <Cpu className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <div>
                 <div className="text-xs font-semibold text-stone-100">
-                  Kiến trúc Đa Tác Nhân
+                  {t('Kiến trúc Đa Tác Nhân', 'Multi-Agent Consensus')}
                 </div>
                 <div className="text-[11px] text-stone-400">
-                  15 AI Agents chuyên biệt · Phản biện chéo &amp; Veto rủi ro
+                  {t(
+                    '15 AI Agents chuyên biệt · Phản biện chéo & Veto rủi ro',
+                    '15 specialized AI Agents · Cross-examination & Risk Veto'
+                  )}
                 </div>
               </div>
             </div>
@@ -64,7 +73,7 @@ export const AppFooter: React.FC = () => {
               <Layers className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               <div>
                 <div className="text-xs font-semibold text-stone-100">
-                  Trực quan hóa Dữ liệu Thực
+                  {t('Trực quan hóa Dữ liệu Thực', 'Live Quant Visualization')}
                 </div>
                 <div className="text-[11px] text-stone-400">
                   D3.js Candlestick, Treemap Top 50, Volatility &amp; Risk Radar
@@ -76,10 +85,13 @@ export const AppFooter: React.FC = () => {
               <ShieldCheck className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
               <div>
                 <div className="text-xs font-semibold text-stone-100">
-                  Kỷ luật Quản trị Rủi ro
+                  {t('Kỷ luật Quản trị Rủi ro', 'Institutional Risk Governance')}
                 </div>
                 <div className="text-[11px] text-stone-400">
-                  Kiểm định Fail-Safe · Paper Trading &amp; Cảnh báo ngưỡng giá
+                  {t(
+                    'Kiểm định Fail-Safe · Paper Trading & Cảnh báo ngưỡng giá',
+                    'Fail-Safe verification · Paper Trading & Price Alert Engine'
+                  )}
                 </div>
               </div>
             </div>
@@ -89,11 +101,15 @@ export const AppFooter: React.FC = () => {
         {/* Bottom Legal & Authorship Line */}
         <div className="mt-5 pt-3.5 border-t border-stone-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-stone-400">
           <div className="font-mono text-stone-300">
-            &copy; 2026 NEXUS CRYPTO INTELLIGENCE AI · Thiết kế &amp; Phát triển bởi{' '}
-            <span className="font-semibold text-amber-300">Giáo Sư - Prof.TOAN</span>
+            &copy; 2026 NEXUS CRYPTO INTELLIGENCE AI ·{' '}
+            {t('Thiết kế & Phát triển bởi', 'Designed & Built by')}{' '}
+            <span className="font-semibold text-amber-300">{t('Giáo Sư - Prof.TOAN', 'Prof.TOAN')}</span>
           </div>
           <div className="text-stone-500">
-            Dữ liệu &amp; mô hình định lượng phục vụ nghiên cứu chuyên sâu, không phải khuyến nghị đầu tư tài chính.
+            {t(
+              'Dữ liệu & mô hình định lượng phục vụ nghiên cứu chuyên sâu, không phải khuyến nghị đầu tư tài chính.',
+              'Quantitative analytics & models are provided for institutional research only and do not constitute financial advice.'
+            )}
           </div>
         </div>
       </div>

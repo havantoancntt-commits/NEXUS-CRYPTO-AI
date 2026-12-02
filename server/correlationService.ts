@@ -2,7 +2,12 @@ import { buildCorrelationMatrix } from '../src/engine/correlationMatrix';
 import { isStablecoinPair } from '../src/engine/dataFusion';
 import { evaluateCoinQuality } from '../src/engine/junkFilter';
 import { CorrelationMatrixSummary, CorrelationWindow, Timeframe } from '../src/engine/types';
-import { fetchAllTickers, fetchKlines, fetchMarketCapDirectory } from './marketService';
+import {
+  fetchAllTickers,
+  fetchKlines,
+  fetchMarketCapDirectory,
+  normalizeBaseAssetForCapLookup,
+} from './marketService';
 
 interface CachedCorrelation {
   data: CorrelationMatrixSummary;
@@ -49,7 +54,7 @@ export async function computeTopCoinsCorrelationMatrix(
       if (isStablecoinPair(t.symbol, t.price, t.high24h, t.low24h) || t.price <= 0 || t.volume24hQuote <= 0) {
         return false;
       }
-      const capEntry = marketCapDir?.get(t.baseAsset.toUpperCase());
+      const capEntry = marketCapDir?.get(normalizeBaseAssetForCapLookup(t.baseAsset));
       const q = evaluateCoinQuality({
         ticker: t,
         marketCapUsd: capEntry?.marketCapUsd,

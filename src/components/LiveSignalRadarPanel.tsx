@@ -18,9 +18,10 @@ import {
   TradingSignal,
 } from '../engine/types';
 import { fetchJsonSafe } from '../utils/api';
-import { formatPrice, formatRelativeTimeVi } from '../utils/format';
+import { formatPrice } from '../utils/format';
 import { PaperOrderDraft } from './PaperTradingView';
 import { PriceFlashValue } from './PriceFlashValue';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface LiveSignalRadarPanelProps {
   priceMap: Record<string, number>;
@@ -49,6 +50,7 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
   onRunAgentDebate,
   isRunningAgentDebate = false,
 }) => {
+  const { locale, t, td, fmtRelTime } = useLocale();
   const [timeframe, setTimeframe] = useState<Timeframe>('1h');
   const [onlyActionable, setOnlyActionable] = useState(false);
   const [autoSync, setAutoSync] = useState(true);
@@ -69,18 +71,20 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
         const res = await fetchJsonSafe<LiveSignalRadarResponse>(
           `/api/signals/live-radar?timeframe=${tf}&refresh=${force ? '1' : '0'}`,
           undefined,
-          'Không thể quét Radar tín hiệu trực tiếp'
+          t('Không thể quét Radar tín hiệu trực tiếp', 'Unable to scan Live Signal Radar')
         );
         setRadar(res);
         setErrorMsg(null);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Lỗi kết nối Radar');
+        setErrorMsg(
+          err instanceof Error ? err.message : t('Lỗi kết nối Radar', 'Radar connection error')
+        );
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [radar]
+    [radar, locale]
   );
 
   useEffect(() => {
@@ -143,7 +147,7 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
   return (
     <section
       data-testid="live-signal-radar"
-      aria-label="Radar Tín hiệu Đa sàn Thời gian thực"
+      aria-label={t('Radar Tín hiệu Đa sàn Thời gian thực', 'Real-Time Multi-Exchange Signal Radar')}
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-3.5"
     >
       {/* Header & Execution Controls */}
@@ -152,12 +156,12 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <Radar className="w-4 h-4 text-amber-400 shrink-0" />
             <h3 className="text-sm sm:text-base font-bold text-stone-100">
-              Radar Tín hiệu Trực tiếp Đa sàn
+              {t('Radar Tín hiệu Trực tiếp Đa sàn', 'Live Multi-Exchange Signal Radar')}
             </h3>
             {radar && (
               <span className="text-[11px] font-mono tabular-nums text-stone-400">
                 <span className="hidden sm:inline text-stone-600 mr-1.5">·</span>
-                {radar.pairsScanned} cặp · {radar.scanLatencyMs}ms · Vĩ mô{' '}
+                {radar.pairsScanned} {t('cặp', 'pairs')} · {radar.scanLatencyMs}ms · {t('Vĩ mô', 'Macro')}{' '}
                 <strong className="text-amber-300">
                   {radar.macroScore !== null ? `${radar.macroScore}/100` : '—'}
                 </strong>
@@ -165,7 +169,10 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
             )}
           </div>
           <p className="text-xs text-stone-400">
-            Tính toán đồng bộ từ nến Spot/Perp, phân kỳ CVD, cụm thanh lý OI và Risk Gate 9 nhân tố · cập nhật giá từng giây qua WebSocket
+            {t(
+              'Tính toán đồng bộ từ nến Spot/Perp, phân kỳ CVD, cụm thanh lý OI và Risk Gate 9 nhân tố · cập nhật giá từng giây qua WebSocket',
+              'Synchronized Spot/Perp candles, CVD divergence, OI liquidation clusters & 9-factor Risk Gate · sub-second WebSocket ticks'
+            )}
           </p>
         </div>
 
@@ -197,7 +204,7 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                 : 'border-stone-800 bg-[#0A0908] text-stone-300 hover:text-stone-100'
             }`}
           >
-            {onlyActionable ? 'Chỉ kèo LONG/SHORT' : 'Tất cả trạng thái'}
+            {onlyActionable ? t('Chỉ kèo LONG/SHORT', 'LONG/SHORT Only') : t('Tất cả trạng thái', 'All Setups')}
           </button>
 
           <button
@@ -208,9 +215,9 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                 ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
                 : 'border-stone-800 bg-[#0A0908] text-stone-400 hover:text-stone-200'
             }`}
-            title="Tự động đồng bộ Radar mỗi 20 giây"
+            title={t('Tự động đồng bộ Radar mỗi 20 giây', 'Auto-sync Radar every 20s')}
           >
-            {autoSync ? 'Auto 20s: BẬT' : 'Auto 20s: TẮT'}
+            {autoSync ? t('Auto 20s: BẬT', 'Auto 20s: ON') : t('Auto 20s: TẮT', 'Auto 20s: OFF')}
           </button>
 
           <button
@@ -220,7 +227,7 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
             className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:border-amber-500/60 hover:text-amber-300 disabled:opacity-50 whitespace-nowrap min-h-[34px]"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>Quét lại</span>
+            <span>{t('Quét lại', 'Rescan')}</span>
           </button>
 
           <button
@@ -231,7 +238,7 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
             className="nexus-pressable nexus-cta-gold inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-50 whitespace-nowrap min-h-[34px]"
           >
             <Zap className={`w-3.5 h-3.5 ${publishing ? 'animate-pulse' : ''}`} />
-            <span>{publishing ? 'Đang phát hành...' : 'Phát hành Top Tín hiệu'}</span>
+            <span>{publishing ? t('Đang phát hành...', 'Publishing...') : t('Phát hành Top Tín hiệu', 'Publish Top Signals')}</span>
           </button>
         </div>
       </div>
@@ -240,17 +247,17 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-400 font-mono tabular-nums">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span>
-            Khả thi:{' '}
+            {t('Khả thi:', 'Actionable:')}{' '}
             <strong className="text-emerald-400">{radar?.actionableCount ?? 0}</strong>
           </span>
           <span className="text-stone-600">·</span>
           <span>
-            Quan sát / Biến động cao:{' '}
+            {t('Quan sát / Biến động cao:', 'Watch / High Vol:')}{' '}
             <strong className="text-amber-300">{radar?.waitCount ?? 0}</strong>
           </span>
           <span className="text-stone-600">·</span>
           <span>
-            Risk Gate chặn:{' '}
+            {t('Risk Gate chặn:', 'Risk Vetoed:')}{' '}
             <strong className="text-rose-400">{radar?.vetoedCount ?? 0}</strong>
           </span>
           {radar && (radar.junkFilteredCount ?? 0) > 0 && (
@@ -260,19 +267,19 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                 data-testid="radar-junk-filtered-stat"
                 title={
                   radar.junkFilteredSymbols && radar.junkFilteredSymbols.length > 0
-                    ? `Đã loại khỏi Radar: ${radar.junkFilteredSymbols.join(', ')}`
+                    ? `${t('Đã loại khỏi Radar:', 'Filtered from Radar:')} ${radar.junkFilteredSymbols.join(', ')}`
                     : undefined
                 }
               >
-                Đã lọc{' '}
-                <strong className="text-stone-200">{radar.junkFilteredCount}</strong> coin rác
+                {t('Đã lọc', 'Filtered')}{' '}
+                <strong className="text-stone-200">{radar.junkFilteredCount}</strong> {t('coin rác', 'junk coins')}
               </span>
             </>
           )}
           {radar && (
             <>
               <span className="text-stone-600">·</span>
-              <span>Cập nhật: {formatRelativeTimeVi(radar.generatedAt)}</span>
+              <span>{t('Cập nhật:', 'Updated:')} {fmtRelTime(radar.generatedAt)}</span>
             </>
           )}
         </div>
@@ -299,8 +306,15 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
       ) : liveCandidates.length === 0 ? (
         <div className="rounded-lg border border-stone-800/80 bg-[#0A0908] p-6 text-center text-xs text-stone-400 space-y-2">
           <div>
-            Hiện chưa có thiết lập {onlyActionable ? 'LONG/SHORT đạt chuẩn Risk Gate' : 'phù hợp'} trên khung{' '}
-            {timeframe.toUpperCase()}.
+            {onlyActionable
+              ? t(
+                  `Hiện chưa có thiết lập LONG/SHORT đạt chuẩn Risk Gate trên khung ${timeframe.toUpperCase()}.`,
+                  `No Risk-Gate verified LONG/SHORT setups found on ${timeframe.toUpperCase()} yet.`
+                )
+              : t(
+                  `Hiện chưa có thiết lập phù hợp trên khung ${timeframe.toUpperCase()}.`,
+                  `No matching setups on ${timeframe.toUpperCase()} right now.`
+                )}
           </div>
           {onlyActionable && (
             <button
@@ -308,7 +322,7 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
               onClick={() => setOnlyActionable(false)}
               className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
             >
-              Hiển thị cả WAIT &amp; Risk Gate
+              {t('Hiển thị cả WAIT & Risk Gate', 'Show WAIT & Risk Gate Setups')}
             </button>
           )}
         </div>
@@ -319,12 +333,12 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-stone-800 text-[11px] text-stone-400 font-medium">
-                  <th className="py-2.5 px-3 text-left">Cặp · Khung</th>
-                  <th className="py-2.5 px-3 text-left">Hướng · Hạng</th>
-                  <th className="py-2.5 px-3 text-right">Giá Live · Entry</th>
+                  <th className="py-2.5 px-3 text-left">{t('Cặp · Khung', 'Pair · TF')}</th>
+                  <th className="py-2.5 px-3 text-left">{t('Hướng · Hạng', 'Side · Tier')}</th>
+                  <th className="py-2.5 px-3 text-right">{t('Giá Live · Entry', 'Live Price · Entry')}</th>
                   <th className="py-2.5 px-3 text-right">Entry Zone / SL / TP1–TP2</th>
                   <th className="py-2.5 px-3 text-right">Conf · R:R · CVD</th>
-                  <th className="py-2.5 px-3 text-right">Thao tác nhanh</th>
+                  <th className="py-2.5 px-3 text-right">{t('Thao tác nhanh', 'Quick Actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-800/70">
@@ -370,7 +384,7 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                           <div className={`font-bold ${dirTone}`}>
                             {sig.direction} · {sig.qualityTier}
                           </div>
-                          <div className="text-[11px] text-stone-400">{sig.riskGateVerdict}</div>
+                          <div className="text-[11px] text-stone-400">{td(sig.riskGateVerdict)}</div>
                         </td>
 
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">
@@ -387,14 +401,17 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                             }`}
                           >
                             {sig.direction === 'NO TRADE'
-                              ? 'Risk Gate chặn'
+                              ? t('Risk Gate chặn', 'Risk Gate Veto')
                               : sig.direction === 'HIGH RISK'
-                              ? 'Biến động cao'
+                              ? t('Biến động cao', 'High Volatility')
                               : sig.direction === 'WAIT'
-                              ? 'Chờ xác nhận'
+                              ? t('Chờ xác nhận', 'Awaiting Confirmation')
                               : item.inEntryZone
-                              ? 'Trong Entry Zone'
-                              : `Cách Entry ${item.distanceToEntryPct >= 0 ? '+' : ''}${item.distanceToEntryPct}%`}
+                              ? t('Trong Entry Zone', 'Inside Entry Zone')
+                              : t(
+                                  `Cách Entry ${item.distanceToEntryPct >= 0 ? '+' : ''}${item.distanceToEntryPct}%`,
+                                  `${item.distanceToEntryPct >= 0 ? '+' : ''}${item.distanceToEntryPct}% from Entry`
+                                )}
                           </div>
                         </td>
 
@@ -416,7 +433,7 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                             {sig.confidenceScore}/100 · 1:{sig.riskReward}
                           </div>
                           <div className="text-[11px] text-stone-400 mt-0.5">
-                            {item.cvdRegime || 'CVD Cân bằng'}
+                            {td(item.cvdRegime || 'CÂN BẰNG')}
                           </div>
                         </td>
 
@@ -435,10 +452,10 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                               <Lock className="w-3 h-3" />
                               <span>
                                 {locked
-                                  ? 'Đã lưu'
+                                  ? t('Đã lưu', 'Locked')
                                   : lockingSymbol === sig.symbol
-                                  ? 'Đang lưu...'
-                                  : 'Lưu'}
+                                  ? t('Đang lưu...', 'Saving...')
+                                  : t('Lưu', 'Lock')}
                               </span>
                             </button>
 
@@ -448,7 +465,7 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                                 disabled={isRunningAgentDebate}
                                 onClick={() => void onRunAgentDebate(sig.symbol, sig.timeframe)}
                                 className="inline-flex items-center gap-1 rounded border border-stone-700 bg-[#12100E] px-2 py-1 text-[11px] font-medium text-stone-200 hover:border-amber-500/60 hover:text-amber-300 disabled:opacity-50 whitespace-nowrap"
-                                title="Chạy 15 AI Agents phản biện 7 vòng cho cặp này"
+                                title={t('Chạy 15 AI Agents phản biện 7 vòng cho cặp này', 'Run 7-round 15-Agent debate for this pair')}
                               >
                                 <Cpu className="w-3 h-3 text-amber-400" />
                                 <span>15 AI</span>
@@ -471,13 +488,13 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                                 className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 whitespace-nowrap"
                               >
                                 <Crosshair className="w-3 h-3" />
-                                <span>Lệnh</span>
+                                <span>{t('Lệnh', 'Trade')}</span>
                               </button>
                             )}
 
                             <button
                               type="button"
-                              aria-label={`Chi tiết luận điểm ${sig.symbol}`}
+                              aria-label={t(`Chi tiết luận điểm ${sig.symbol}`, `Thesis details for ${sig.symbol}`)}
                               aria-expanded={isOpen}
                               onClick={() => setExpandedSymbol(isOpen ? null : sig.symbol)}
                               className="inline-flex items-center justify-center rounded border border-stone-800 bg-[#12100E] p-1 text-stone-400 hover:text-stone-100"
@@ -496,21 +513,21 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                         <tr className="bg-[#12100E]/80">
                           <td colSpan={6} className="px-4 py-3 text-xs space-y-1.5 border-t border-stone-800/60">
                             <div className="text-stone-200">
-                              <strong className="text-amber-300">Luận điểm Radar:</strong> {sig.mainThesis}
+                              <strong className="text-amber-300">{t('Luận điểm Radar:', 'Radar Thesis:')}</strong> {sig.mainThesis}
                             </div>
                             <div className="text-amber-200/85">
-                              <strong>Phản biện &amp; Rủi ro:</strong> {sig.contrarianThesis}
+                              <strong>{t('Phản biện & Rủi ro:', 'Counter-Thesis & Risk:')}</strong> {sig.contrarianThesis}
                             </div>
                             <div className="text-[11px] font-mono tabular-nums text-stone-400 flex flex-wrap gap-x-4 gap-y-1">
-                              <span>Chiến lược: {sig.strategyName}</span>
+                              <span>{t('Chiến lược:', 'Strategy:')} {sig.strategyName}</span>
                               {sig.coinQuality && (
                                 <span>
-                                  Chất lượng tài sản: {sig.coinQuality.score}/100 ({sig.coinQuality.verdict})
+                                  {t('Chất lượng tài sản:', 'Asset Quality:')} {sig.coinQuality.score}/100 ({td(sig.coinQuality.verdict)})
                                 </span>
                               )}
                               <span>Risk Gate: {sig.riskGateNotes}</span>
                               {item.dominantMagnetSide && (
-                                <span>Nam châm Thanh lý: {item.dominantMagnetSide}</span>
+                                <span>{t('Nam châm Thanh lý:', 'Liquidation Magnet:')} {item.dominantMagnetSide}</span>
                               )}
                             </div>
                           </td>
@@ -581,13 +598,13 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                       }
                     >
                       {sig.direction === 'NO TRADE'
-                        ? 'Risk Gate chặn'
+                        ? t('Risk Gate chặn', 'Risk Gate Veto')
                         : sig.direction === 'HIGH RISK'
-                        ? 'Biến động cao'
+                        ? t('Biến động cao', 'High Volatility')
                         : sig.direction === 'WAIT'
-                        ? 'Chờ xác nhận'
+                        ? t('Chờ xác nhận', 'Awaiting Confirmation')
                         : item.inEntryZone
-                        ? 'Trong Entry Zone'
+                        ? t('Trong Entry Zone', 'Inside Entry Zone')
                         : `Entry ${item.distanceToEntryPct >= 0 ? '+' : ''}${item.distanceToEntryPct}%`}
                     </span>
                   </div>
@@ -619,7 +636,7 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                       }`}
                     >
                       <Lock className="w-3 h-3" />
-                      <span>{locked ? 'Đã lưu' : 'Lưu sổ cái'}</span>
+                      <span>{locked ? t('Đã lưu', 'Locked') : t('Lưu sổ cái', 'Lock Signal')}</span>
                     </button>
 
                     {onRunAgentDebate && (
@@ -650,7 +667,7 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
                         className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 min-h-[32px]"
                       >
                         <Crosshair className="w-3 h-3" />
-                        <span>Mô phỏng</span>
+                        <span>{t('Mô phỏng', 'Paper Trade')}</span>
                       </button>
                     )}
                   </div>

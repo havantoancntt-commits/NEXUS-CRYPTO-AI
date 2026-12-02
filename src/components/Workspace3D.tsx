@@ -5,6 +5,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { AGENTS_CATALOG } from '../engine/agentsCatalog';
 import { AgentDefinition, AgentReport, AgentStatus } from '../engine/types';
 import { ChevronDown, ChevronUp, Cpu, Layers, RotateCcw, ShieldAlert } from 'lucide-react';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface Workspace3DProps {
   agentReports?: AgentReport[];
@@ -40,6 +41,7 @@ export const Workspace3D: React.FC<Workspace3DProps> = ({
   isRunningDebate = false,
   onSelectAgent,
 }) => {
+  const { locale, t, td } = useLocale();
   const mountRef = useRef<HTMLDivElement>(null);
   const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
   const [selectedAgent, setSelectedAgent] = useState<AgentDefinition>(AGENTS_CATALOG[14]); // AG-15 Synthesis default
@@ -402,9 +404,14 @@ export const Workspace3D: React.FC<Workspace3DProps> = ({
         {/* Top Minimal Overlay Bar */}
         <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
           <div className="pointer-events-auto rounded-lg border border-stone-800 bg-[#12100E]/95 px-3 py-2">
-            <div className="text-xs font-semibold text-amber-300">Trung tâm Chỉ huy 3D Nexus Core</div>
+            <div className="text-xs font-semibold text-amber-300">
+              {t('Trung tâm Chỉ huy 3D Nexus Core', 'Nexus Core 3D Command Center')}
+            </div>
             <div className="text-[11px] text-stone-400">
-              15 Tác nhân Độc lập · Chạm vào khối 3D hoặc chọn bên dưới để kiểm tra
+              {t(
+                '15 Tác nhân Độc lập · Chạm vào khối 3D hoặc chọn bên dưới để kiểm tra',
+                '15 Independent Agents · Click 3D nodes or select below to inspect'
+              )}
             </div>
           </div>
           <div className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-stone-800 bg-[#12100E]/95 p-1">
@@ -417,7 +424,7 @@ export const Workspace3D: React.FC<Workspace3DProps> = ({
                   : 'text-stone-400 hover:text-stone-100'
               }`}
             >
-              Chế độ 3D
+              {t('Chế độ 3D', '3D View')}
             </button>
             <button
               type="button"
@@ -428,7 +435,7 @@ export const Workspace3D: React.FC<Workspace3DProps> = ({
                   : 'text-stone-400 hover:text-stone-100'
               }`}
             >
-              Sơ đồ 2D
+              {t('Sơ đồ 2D', '2D Map')}
             </button>
           </div>
         </div>
@@ -469,11 +476,15 @@ export const Workspace3D: React.FC<Workspace3DProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-xs font-semibold text-amber-400">{ag.code}</span>
                       <span className="text-[11px] font-medium text-stone-300">
-                        {rep ? `${rep.stance} · ${rep.confidence}%` : st}
+                        {rep ? `${rep.stance} · ${rep.confidence}%` : td(st)}
                       </span>
                     </div>
-                    <div className="mt-1 text-xs font-semibold text-stone-100 truncate">{ag.nameVi}</div>
-                    <div className="mt-0.5 text-[11px] text-stone-400 line-clamp-1">{ag.roleVi}</div>
+                    <div className="mt-1 text-xs font-semibold text-stone-100 truncate">
+                      {locale === 'en' ? ag.nameEn || ag.nameVi : ag.nameVi}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-stone-400 line-clamp-1">
+                      {locale === 'en' ? ag.roleEn || ag.roleVi : ag.roleVi}
+                    </div>
                   </button>
                 );
               })}
@@ -490,17 +501,17 @@ export const Workspace3D: React.FC<Workspace3DProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#12100E]/95 px-3 py-1 text-[11px] font-medium text-stone-300 hover:text-stone-100"
             >
               {dockCollapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              <span>{dockCollapsed ? 'Mở thanh điều khiển 3D' : 'Thu gọn'}</span>
+              <span>{dockCollapsed ? t('Mở thanh điều khiển 3D', 'Expand 3D Controls') : t('Thu gọn', 'Collapse')}</span>
             </button>
           </div>
           {!dockCollapsed && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-800 bg-[#12100E]/95 px-3 py-2">
               <div className="flex items-center gap-1 overflow-x-auto">
                 {[
-                  { id: 0 as const, label: 'Tất cả (15)' },
-                  { id: 1 as const, label: 'Vòng 1: Tình báo' },
-                  { id: 2 as const, label: 'Vòng 2: Định lượng' },
-                  { id: 3 as const, label: 'Vòng 3: Rủi ro' },
+                  { id: 0 as const, label: t('Tất cả (15)', 'All (15)') },
+                  { id: 1 as const, label: t('Vòng 1: Tình báo', 'Ring 1: Intel') },
+                  { id: 2 as const, label: t('Vòng 2: Định lượng', 'Ring 2: Quant') },
+                  { id: 3 as const, label: t('Vòng 3: Rủi ro', 'Ring 3: Risk') },
                 ].map((r) => (
                   <button
                     key={r.id}
@@ -522,7 +533,7 @@ export const Workspace3D: React.FC<Workspace3DProps> = ({
                     className="inline-flex items-center gap-1 rounded-md border border-stone-700 px-2.5 py-1 text-[11px] text-stone-300 hover:bg-stone-800 whitespace-nowrap"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    <span>Góc chuẩn</span>
+                    <span>{t('Góc chuẩn', 'Default')}</span>
                   </button>
                   <button
                     type="button"
@@ -530,7 +541,7 @@ export const Workspace3D: React.FC<Workspace3DProps> = ({
                     className="inline-flex items-center gap-1 rounded-md border border-stone-700 px-2.5 py-1 text-[11px] text-stone-300 hover:bg-stone-800 whitespace-nowrap"
                   >
                     <Layers className="w-3 h-3" />
-                    <span>Nhìn từ trên</span>
+                    <span>{t('Nhìn từ trên', 'Top View')}</span>
                   </button>
                   <button
                     type="button"
@@ -538,7 +549,7 @@ export const Workspace3D: React.FC<Workspace3DProps> = ({
                     className="inline-flex items-center gap-1 rounded-md border border-stone-700 px-2.5 py-1 text-[11px] text-stone-300 hover:bg-stone-800 whitespace-nowrap"
                   >
                     <ShieldAlert className="w-3 h-3" />
-                    <span>Cổng Rủi ro</span>
+                    <span>{t('Cổng Rủi ro', 'Risk Gate')}</span>
                   </button>
                 </div>
               )}
@@ -554,40 +565,51 @@ export const Workspace3D: React.FC<Workspace3DProps> = ({
             <Cpu className="w-5 h-5 text-amber-400 shrink-0" />
             <div>
               <h3 className="text-sm font-semibold text-stone-100">
-                {selectedAgent.code} · {selectedAgent.nameVi}
+                {selectedAgent.code} · {locale === 'en' ? selectedAgent.nameEn || selectedAgent.nameVi : selectedAgent.nameVi}
               </h3>
-              <p className="text-xs text-stone-400">{selectedAgent.roleVi}</p>
+              <p className="text-xs text-stone-400">
+                {locale === 'en' ? selectedAgent.roleEn || selectedAgent.roleVi : selectedAgent.roleVi}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-3 text-xs font-mono tabular-nums">
-            <span className="text-stone-400">Vòng: {selectedAgent.ring}</span>
+            <span className="text-stone-400">{t('Vòng:', 'Ring:')} {selectedAgent.ring}</span>
             {selectedAgent.hasVetoPower && (
-              <span className="font-semibold text-rose-400">Có quyền Phủ quyết</span>
+              <span className="font-semibold text-rose-400">{t('Có quyền Phủ quyết', 'Veto Authority')}</span>
             )}
           </div>
         </div>
 
         <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div>
-            <div className="font-semibold text-stone-300 mb-1">Nhiệm vụ & Đầu vào dữ liệu</div>
+            <div className="font-semibold text-stone-300 mb-1">
+              {t('Nhiệm vụ & Đầu vào dữ liệu', 'Mandate & Data Inputs')}
+            </div>
             <p className="text-stone-400 leading-relaxed">{selectedAgent.descriptionVi}</p>
             <div className="mt-2 text-stone-500">
-              Dữ liệu đầu vào: {selectedAgent.inputsRequired.join(' · ')}
+              {t('Dữ liệu đầu vào:', 'Inputs:')} {selectedAgent.inputsRequired.join(' · ')}
             </div>
           </div>
           <div>
-            <div className="font-semibold text-stone-300 mb-1">Báo cáo Phiên gần nhất</div>
+            <div className="font-semibold text-stone-300 mb-1">
+              {t('Báo cáo Phiên gần nhất', 'Latest Session Report')}
+            </div>
             {selectedReport ? (
               <div className="space-y-1.5">
                 <div className="font-mono text-amber-300">
-                  Lập trường: {selectedReport.stance} · Độ tin cậy: {selectedReport.confidence}%
+                  {t('Lập trường:', 'Stance:')} {selectedReport.stance} · {t('Độ tin cậy:', 'Confidence:')} {selectedReport.confidence}%
                 </div>
                 <p className="text-stone-300 leading-relaxed">{selectedReport.thesis}</p>
-                <div className="text-orange-300/90">Vô hiệu hóa: {selectedReport.invalidationCondition}</div>
+                <div className="text-orange-300/90">
+                  {t('Vô hiệu hóa:', 'Invalidation:')} {selectedReport.invalidationCondition}
+                </div>
               </div>
             ) : (
               <p className="text-stone-400">
-                Chưa có phiên phân tích nào được chạy. Chọn một đồng coin và nhấn &ldquo;Phân tích Đa tác nhân&rdquo; để kích hoạt Agent này.
+                {t(
+                  'Chưa có phiên phân tích nào được chạy. Chọn một đồng coin và nhấn "Phân tích Đa tác nhân" để kích hoạt Agent này.',
+                  'No analysis session executed yet. Select a coin and run Multi-Agent Debate to activate this agent.'
+                )}
               </p>
             )}
           </div>

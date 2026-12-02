@@ -14,6 +14,7 @@ import {
   PortfolioRiskRadarPoint,
   PortfolioRiskSummary,
 } from '../engine/portfolio';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface PortfolioRiskRadarChartProps {
   riskSummary: PortfolioRiskSummary | null;
@@ -24,6 +25,7 @@ export const PortfolioRiskRadarChart: React.FC<PortfolioRiskRadarChartProps> = (
   riskSummary,
   accountEquityUsd,
 }) => {
+  const { t, td } = useLocale();
   const radar = useMemo(() => {
     if (!riskSummary || riskSummary.totalNotionalUsd <= 0) return null;
     return computePortfolioRiskRadarAxes(riskSummary, accountEquityUsd);
@@ -35,7 +37,10 @@ export const PortfolioRiskRadarChart: React.FC<PortfolioRiskRadarChartProps> = (
         data-testid="portfolio-risk-radar-empty"
         className="rounded-lg border border-stone-800/90 bg-[#0A0908] px-4 py-6 text-center text-xs text-stone-400"
       >
-        Chưa có vị thế đang mở để vẽ biểu đồ Radar đánh giá đa chiều mức độ rủi ro danh mục.
+        {t(
+          'Chưa có vị thế đang mở để vẽ biểu đồ Radar đánh giá đa chiều mức độ rủi ro danh mục.',
+          'No open positions yet to plot multi-axis portfolio risk radar.'
+        )}
       </div>
     );
   }
@@ -69,10 +74,10 @@ export const PortfolioRiskRadarChart: React.FC<PortfolioRiskRadarChartProps> = (
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="font-semibold text-stone-200">
-          Biểu đồ Radar Mức độ Rủi ro Danh mục (Recharts)
+          {t('Biểu đồ Radar Mức độ Rủi ro Danh mục (Recharts)', 'Portfolio Risk Radar (Recharts)')}
         </span>
         <span className={`font-mono font-bold tabular-nums ${toneStyles.textClass}`}>
-          Rủi ro {radar.severityLabel} · {riskSummary.portfolioRiskScore}/100
+          {t('Rủi ro', 'Risk')} {td(radar.severityLabel)} · {riskSummary.portfolioRiskScore}/100
         </span>
       </div>
 
@@ -87,14 +92,16 @@ export const PortfolioRiskRadarChart: React.FC<PortfolioRiskRadarChartProps> = (
                 borderColor: toneStyles.stroke,
               }}
             />
-            <span>Hồ sơ rủi ro hiện tại</span>
+            <span>{t('Hồ sơ rủi ro hiện tại', 'Current Risk Profile')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-4 h-0.5 border-t-2 border-dashed border-amber-400 inline-block" />
-            <span>Ngưỡng an toàn</span>
+            <span>{t('Ngưỡng an toàn', 'Safe Threshold')}</span>
           </span>
         </div>
-        <span className="font-mono text-[10px] text-stone-500">Thang chuẩn hóa 0–100</span>
+        <span className="font-mono text-[10px] text-stone-500">
+          {t('Thang chuẩn hóa 0–100', 'Normalized 0–100 Scale')}
+        </span>
       </div>
 
       {/* Recharts Radar */}
@@ -105,6 +112,7 @@ export const PortfolioRiskRadarChart: React.FC<PortfolioRiskRadarChartProps> = (
             <PolarAngleAxis
               dataKey="axis"
               tick={{ fill: '#CBD5E1', fontSize: 11 }}
+              tickFormatter={(v) => td(String(v))}
             />
             <PolarRadiusAxis
               angle={30}
@@ -114,7 +122,7 @@ export const PortfolioRiskRadarChart: React.FC<PortfolioRiskRadarChartProps> = (
               axisLine={false}
             />
             <Radar
-              name="Ngưỡng an toàn"
+              name={t('Ngưỡng an toàn', 'Safe Threshold')}
               dataKey="safeThreshold"
               stroke="#F59E0B"
               strokeWidth={1.5}
@@ -124,7 +132,7 @@ export const PortfolioRiskRadarChart: React.FC<PortfolioRiskRadarChartProps> = (
               isAnimationActive={false}
             />
             <Radar
-              name="Rủi ro hiện tại"
+              name={t('Rủi ro hiện tại', 'Current Risk')}
               dataKey="score"
               stroke={toneStyles.stroke}
               strokeWidth={2.2}
@@ -143,10 +151,10 @@ export const PortfolioRiskRadarChart: React.FC<PortfolioRiskRadarChartProps> = (
               itemStyle={{ color: '#F1F5F9' }}
               formatter={(value, name, item) => {
                 const payload = item?.payload as PortfolioRiskRadarPoint | undefined;
-                if (name === 'Ngưỡng an toàn') {
-                  return [`${value}/100 (${payload?.safeDisplay ?? ''})`, 'Ngưỡng an toàn'];
+                if (name === 'Ngưỡng an toàn' || name === 'Safe Threshold') {
+                  return [`${value}/100 (${payload?.safeDisplay ?? ''})`, t('Ngưỡng an toàn', 'Safe Threshold')];
                 }
-                return [`${value}/100 (${payload?.rawDisplay ?? ''})`, 'Hiện tại'];
+                return [`${value}/100 (${payload?.rawDisplay ?? ''})`, t('Hiện tại', 'Current')];
               }}
             />
           </RadarChart>
@@ -181,7 +189,7 @@ export const PortfolioRiskRadarChart: React.FC<PortfolioRiskRadarChartProps> = (
               className="rounded border border-stone-800/80 bg-[#14120F]/60 px-2.5 py-1.5 space-y-0.5"
             >
               <div className="flex items-center justify-between text-stone-400">
-                <span>{ax.axis}</span>
+                <span>{td(ax.axis)}</span>
                 <span className={`font-mono font-semibold tabular-nums ${exceeded ? 'text-rose-400' : 'text-amber-300'}`}>
                   {ax.score}/100
                 </span>
@@ -203,14 +211,19 @@ export const PortfolioRiskRadarChart: React.FC<PortfolioRiskRadarChartProps> = (
           {riskSummary.alerts.map((msg, idx) => (
             <div key={idx} className="flex items-start gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-              <span>{msg}</span>
+              <span>{td(msg)}</span>
             </div>
           ))}
         </div>
       ) : (
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/15 px-3 py-2 text-[11px] text-emerald-300 flex items-center gap-1.5">
           <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-          <span>Các chỉ số rủi ro danh mục hiện nằm trong ngưỡng kiểm soát an toàn.</span>
+          <span>
+            {t(
+              'Các chỉ số rủi ro danh mục hiện nằm trong ngưỡng kiểm soát an toàn.',
+              'Portfolio risk metrics are currently within safe governance thresholds.'
+            )}
+          </span>
         </div>
       )}
     </div>

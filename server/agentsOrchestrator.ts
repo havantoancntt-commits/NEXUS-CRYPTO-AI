@@ -557,6 +557,7 @@ export async function runMultiAgentAnalysis(params: {
           fearGreedValue: global.fearGreedValue,
           macroContext,
           cvdLiquidation,
+          coinQuality: deep.coinQuality,
           verifiedBacktestSample: calibration.sampleSize,
           verifiedBacktestWinRate: calibration.winRatePct,
         })
@@ -825,6 +826,7 @@ QUY TẮC BẮT BUỘC:
         fearGreedValue: global.fearGreedValue,
         macroContext,
         cvdLiquidation,
+        coinQuality: deep.coinQuality,
         verifiedBacktestSample: calibration.sampleSize,
         verifiedBacktestWinRate: calibration.winRatePct,
         aiDirectionOverride: parsed.finalDirection,

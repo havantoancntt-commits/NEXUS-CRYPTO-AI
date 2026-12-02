@@ -61,6 +61,24 @@ export function getPriceTargetRoleLabelVi(role: PriceTargetRole): string {
   }
 }
 
+export function getPriceTargetRoleLabel(
+  role: PriceTargetRole,
+  locale: 'vi' | 'en' = 'vi'
+): string {
+  if (locale === 'en') {
+    switch (role) {
+      case 'SUPPORT':
+        return 'Support';
+      case 'RESISTANCE':
+        return 'Resistance';
+      case 'TARGET':
+      default:
+        return 'Target';
+    }
+  }
+  return getPriceTargetRoleLabelVi(role);
+}
+
 export function cyclePriceTargetRole(role: PriceTargetRole): PriceTargetRole {
   if (role === 'SUPPORT') return 'RESISTANCE';
   if (role === 'RESISTANCE') return 'TARGET';

@@ -15,7 +15,12 @@ import {
   VolatilityForecastRegime,
   VolatilityForecastResult,
 } from '../src/engine/types';
-import { fetchAllTickers, fetchKlines, fetchMarketCapDirectory } from './marketService';
+import {
+  fetchAllTickers,
+  fetchKlines,
+  fetchMarketCapDirectory,
+  normalizeBaseAssetForCapLookup,
+} from './marketService';
 import {
   formatGeminiErrorVi,
   generateContentWithRetryFallback,
@@ -188,7 +193,7 @@ export async function computeTopCoinsVolatility24h(
       if (isStablecoinPair(t.symbol, t.price, t.high24h, t.low24h) || t.price <= 0 || t.volume24hQuote <= 0) {
         return false;
       }
-      const capEntry = marketCapDir?.get(t.baseAsset.toUpperCase());
+      const capEntry = marketCapDir?.get(normalizeBaseAssetForCapLookup(t.baseAsset));
       const q = evaluateCoinQuality({
         ticker: t,
         marketCapUsd: capEntry?.marketCapUsd,

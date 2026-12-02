@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import { AlertTriangle, FlaskConical, Play } from 'lucide-react';
 import { BacktestConfig, BacktestResult, BacktestStrategyType, Timeframe } from '../engine/types';
-import { formatDurationVi, formatPrice, formatShortDateTimeVi } from '../utils/format';
+import { useLocale } from '../i18n/LocaleContext';
+import { formatDurationVi, formatPrice } from '../utils/format';
 import { fetchJsonSafe } from '../utils/api';
 import { EquityCurveChart } from './EquityCurveChart';
 
 export const BacktestView: React.FC = () => {
+  const { locale, t, td, fmtShortDateTime } = useLocale();
   const [config, setConfig] = useState<BacktestConfig>({
     symbol: 'BTCUSDT',
     strategy: 'Trend Following',
@@ -36,11 +38,11 @@ export const BacktestView: React.FC = () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(config),
         },
-        'Lỗi chạy Backtest'
+        t('Lỗi chạy Backtest', 'Backtest execution error')
       );
       setResult(json.result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi kết nối máy chủ');
+      setError(err instanceof Error ? err.message : t('Lỗi kết nối máy chủ', 'Server connection error'));
     } finally {
       setLoading(false);
     }
@@ -49,16 +51,19 @@ export const BacktestView: React.FC = () => {
   return (
     <div className="space-y-5">
       <div>
-        <h3 className="text-base font-bold text-stone-100">Động cơ Kiểm thử Lịch sử (Zero Look-Ahead Backtest)</h3>
+        <h3 className="text-base font-bold text-stone-100">{t('Động cơ Kiểm thử Lịch sử (Zero Look-Ahead Backtest)', 'Historical Backtest Engine (Zero Look-Ahead)')}</h3>
         <p className="text-xs text-stone-400">
-          Chạy mô phỏng từng nến trên dữ liệu lịch sử thực tế từ sàn (500 nến gần nhất), tính đủ phí giao dịch, trượt giá và funding.
+          {t(
+            'Chạy mô phỏng từng nến trên dữ liệu lịch sử thực tế từ sàn (500 nến gần nhất), tính đủ phí giao dịch, trượt giá và funding.',
+            'Bar-by-bar simulation on real exchange historical candles (latest 500 bars), accounting for fees, slippage, and funding.'
+          )}
         </p>
       </div>
 
       <form onSubmit={handleRun} className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-4">
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
           <div>
-            <label htmlFor="bt-symbol" className="block text-stone-400 mb-1">Tài sản</label>
+            <label htmlFor="bt-symbol" className="block text-stone-400 mb-1">{t('Tài sản', 'Asset')}</label>
             <select
               id="bt-symbol"
               value={config.symbol}
@@ -72,7 +77,7 @@ export const BacktestView: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="bt-strategy" className="block text-stone-400 mb-1">Chiến lược</label>
+            <label htmlFor="bt-strategy" className="block text-stone-400 mb-1">{t('Chiến lược', 'Strategy')}</label>
             <select
               id="bt-strategy"
               value={config.strategy}
@@ -88,7 +93,7 @@ export const BacktestView: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="bt-tf" className="block text-stone-400 mb-1">Khung thời gian</label>
+            <label htmlFor="bt-tf" className="block text-stone-400 mb-1">{t('Khung thời gian', 'Timeframe')}</label>
             <select
               id="bt-tf"
               value={config.timeframe}
@@ -103,7 +108,7 @@ export const BacktestView: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="bt-cap" className="block text-stone-400 mb-1">Vốn ban đầu ($)</label>
+            <label htmlFor="bt-cap" className="block text-stone-400 mb-1">{t('Vốn ban đầu ($)', 'Initial Capital ($)')}</label>
             <input
               id="bt-cap"
               type="number"
@@ -115,7 +120,7 @@ export const BacktestView: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="bt-risk" className="block text-stone-400 mb-1">Rủi ro/Lệnh (%)</label>
+            <label htmlFor="bt-risk" className="block text-stone-400 mb-1">{t('Rủi ro/Lệnh (%)', 'Risk/Trade (%)')}</label>
             <input
               id="bt-risk"
               type="number"
@@ -129,7 +134,7 @@ export const BacktestView: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="bt-fee" className="block text-stone-400 mb-1">Phí sàn (%)</label>
+            <label htmlFor="bt-fee" className="block text-stone-400 mb-1">{t('Phí sàn (%)', 'Fee (%)')}</label>
             <input
               id="bt-fee"
               type="number"
@@ -142,7 +147,7 @@ export const BacktestView: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="bt-slip" className="block text-stone-400 mb-1">Trượt giá (bps)</label>
+            <label htmlFor="bt-slip" className="block text-stone-400 mb-1">{t('Trượt giá (bps)', 'Slippage (bps)')}</label>
             <input
               id="bt-slip"
               type="number"
@@ -154,7 +159,7 @@ export const BacktestView: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="bt-rr" className="block text-stone-400 mb-1">Tỷ lệ R:R mục tiêu</label>
+            <label htmlFor="bt-rr" className="block text-stone-400 mb-1">{t('Tỷ lệ R:R mục tiêu', 'Target R:R Ratio')}</label>
             <input
               id="bt-rr"
               type="number"
@@ -174,7 +179,7 @@ export const BacktestView: React.FC = () => {
                 onChange={(e) => setConfig({ ...config, allowShort: e.target.checked })}
                 className="rounded border-stone-600 bg-[#0A0908]"
               />
-              <span>Cho phép lệnh SHORT</span>
+              <span>{t('Cho phép lệnh SHORT', 'Allow SHORT')}</span>
             </label>
           </div>
 
@@ -185,7 +190,7 @@ export const BacktestView: React.FC = () => {
               className="w-full inline-flex items-center justify-center gap-2 rounded-lg nexus-cta-gold px-4 py-2 text-xs font-semibold disabled:opacity-50 min-h-[42px]"
             >
               <Play className="w-3.5 h-3.5" />
-              <span>{loading ? 'Đang chạy...' : 'Chạy Backtest'}</span>
+              <span>{loading ? t('Đang chạy...', 'Running...') : t('Chạy Backtest', 'Run Backtest')}</span>
             </button>
           </div>
         </div>
@@ -201,17 +206,17 @@ export const BacktestView: React.FC = () => {
             <div className="rounded-xl border border-amber-500/40 bg-amber-950/20 p-3.5 text-xs text-amber-200 space-y-1">
               <div className="flex items-center gap-1.5 font-semibold">
                 <AlertTriangle className="w-4 h-4 text-amber-400" />
-                <span>Cảnh báo Kiểm toán Chiến lược (Strategy Auditor)</span>
+                <span>{t('Cảnh báo Kiểm toán Chiến lược (Strategy Auditor)', 'Strategy Auditor Warnings')}</span>
               </div>
               {result.auditWarnings.map((w, i) => (
-                <div key={i}>• {w}</div>
+                <div key={i}>• {td(w)}</div>
               ))}
             </div>
           )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
-              <div className="text-stone-400">Lợi nhuận ròng</div>
+              <div className="text-stone-400">{t('Lợi nhuận ròng', 'Net Return')}</div>
               <div
                 className={`mt-1 text-lg font-bold font-mono tabular-nums ${
                   result.totalReturnPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
@@ -222,13 +227,13 @@ export const BacktestView: React.FC = () => {
               </div>
             </div>
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
-              <div className="text-stone-400">Win Rate · Số lệnh</div>
+              <div className="text-stone-400">{t('Win Rate · Số lệnh', 'Win Rate · Trades')}</div>
               <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
-                {result.winRatePct}% · {result.totalTrades} lệnh
+                {result.winRatePct}% · {result.totalTrades} {t('lệnh', 'trades')}
               </div>
             </div>
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
-              <div className="text-stone-400">Profit Factor · Expectancy</div>
+              <div className="text-stone-400">{t('Profit Factor · Expectancy', 'Profit Factor · Expectancy')}</div>
               <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-300">
                 {result.profitFactor} · {result.expectancyR}R
               </div>
@@ -252,7 +257,7 @@ export const BacktestView: React.FC = () => {
                 <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-2.5">
                   <div className="flex items-center justify-between border-b border-stone-800/80 pb-2">
                     <span className="text-sm font-semibold text-stone-100">
-                      Kiểm định Walk-Forward (In-Sample vs Out-of-Sample)
+                      {t('Kiểm định Walk-Forward (In-Sample vs Out-of-Sample)', 'Walk-Forward Validation (In-Sample vs Out-of-Sample)')}
                     </span>
                     <span
                       className={`font-mono font-semibold ${
@@ -263,13 +268,13 @@ export const BacktestView: React.FC = () => {
                           : 'text-rose-400'
                       }`}
                     >
-                      {result.walkForward.robustnessVerdict}
+                      {td(result.walkForward.robustnessVerdict)}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5 font-mono tabular-nums">
                     <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
                       <div className="text-stone-400 text-[11px] font-sans">
-                        In-Sample (60% · {result.walkForward.inSampleTrades} lệnh)
+                        In-Sample (60% · {result.walkForward.inSampleTrades} {t('lệnh', 'trades')})
                       </div>
                       <div className="mt-1 text-sm font-bold text-stone-100">
                         WR {result.walkForward.inSampleWinRatePct}% · {result.walkForward.inSampleExpectancyR}R
@@ -277,7 +282,7 @@ export const BacktestView: React.FC = () => {
                     </div>
                     <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
                       <div className="text-stone-400 text-[11px] font-sans">
-                        Out-of-Sample (40% · {result.walkForward.outOfSampleTrades} lệnh)
+                        Out-of-Sample (40% · {result.walkForward.outOfSampleTrades} {t('lệnh', 'trades')})
                       </div>
                       <div className="mt-1 text-sm font-bold text-amber-300">
                         WR {result.walkForward.outOfSampleWinRatePct}% · {result.walkForward.outOfSampleExpectancyR}R
@@ -285,7 +290,7 @@ export const BacktestView: React.FC = () => {
                     </div>
                   </div>
                   <div className="text-[11px] text-stone-400 font-mono tabular-nums">
-                    Chênh lệch Win Rate OOS: {result.walkForward.degradationPct > 0 ? `-${result.walkForward.degradationPct}%` : `+${Math.abs(result.walkForward.degradationPct)}%`}
+                    {t('Chênh lệch Win Rate OOS:', 'OOS Win Rate Delta:')} {result.walkForward.degradationPct > 0 ? `-${result.walkForward.degradationPct}%` : `+${Math.abs(result.walkForward.degradationPct)}%`}
                   </div>
                 </div>
               )}
@@ -294,27 +299,27 @@ export const BacktestView: React.FC = () => {
                 <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-2.5">
                   <div className="flex items-center justify-between border-b border-stone-800/80 pb-2">
                     <span className="text-sm font-semibold text-stone-100">
-                      Mô phỏng Rủi ro Monte Carlo ({result.monteCarlo.simulations} lần)
+                      {t(`Mô phỏng Rủi ro Monte Carlo (${result.monteCarlo.simulations} lần)`, `Monte Carlo Risk Simulation (${result.monteCarlo.simulations} runs)`)}
                     </span>
                     <span className="font-mono font-semibold text-amber-300">
-                      Xác suất có lãi: {result.monteCarlo.profitProbabilityPct}%
+                      {t('Xác suất có lãi:', 'Profit Prob:')} {result.monteCarlo.profitProbabilityPct}%
                     </span>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono tabular-nums">
                     <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
-                      <div className="text-stone-400 text-[11px] font-sans">Xấu nhất (P5)</div>
+                      <div className="text-stone-400 text-[11px] font-sans">{t('Xấu nhất (P5)', 'Worst (P5)')}</div>
                       <div className={`mt-1 text-sm font-bold ${result.monteCarlo.p05ReturnPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                         {result.monteCarlo.p05ReturnPct >= 0 ? '+' : ''}{result.monteCarlo.p05ReturnPct}%
                       </div>
                     </div>
                     <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
-                      <div className="text-stone-400 text-[11px] font-sans">Trung vị (P50)</div>
+                      <div className="text-stone-400 text-[11px] font-sans">{t('Trung vị (P50)', 'Median (P50)')}</div>
                       <div className={`mt-1 text-sm font-bold ${result.monteCarlo.medianReturnPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                         {result.monteCarlo.medianReturnPct >= 0 ? '+' : ''}{result.monteCarlo.medianReturnPct}%
                       </div>
                     </div>
                     <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
-                      <div className="text-stone-400 text-[11px] font-sans">Lạc quan (P95)</div>
+                      <div className="text-stone-400 text-[11px] font-sans">{t('Lạc quan (P95)', 'Bullish (P95)')}</div>
                       <div className="mt-1 text-sm font-bold text-emerald-400">
                         +{result.monteCarlo.p95ReturnPct}%
                       </div>
@@ -334,51 +339,51 @@ export const BacktestView: React.FC = () => {
           <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-stone-400">
               <div className="space-y-0.5">
-                <span className="font-semibold text-stone-200 block">Nhật ký Giao dịch Backtest (Gần nhất)</span>
+                <span className="font-semibold text-stone-200 block">{t('Nhật ký Giao dịch Backtest (Gần nhất)', 'Backtest Trade Log (Latest)')}</span>
                 <span className="font-mono tabular-nums text-[11px] text-amber-300 block">
-                  Giai đoạn: {formatShortDateTimeVi(result.startTime)} → {formatShortDateTimeVi(result.endTime)} · {formatDurationVi(Math.max(0, result.endTime - result.startTime))} ({result.candleCount} nến)
+                  {t('Giai đoạn:', 'Period:')} {fmtShortDateTime(result.startTime)} → {fmtShortDateTime(result.endTime)} · {formatDurationVi(Math.max(0, result.endTime - result.startTime), locale)} ({result.candleCount} {t('nến', 'candles')})
                 </span>
               </div>
               <span className="font-mono tabular-nums">
-                Long WR: {result.longWinRatePct}% ({result.longTrades}) · Short WR: {result.shortWinRatePct}% ({result.shortTrades}) · Phí đã trừ: ${result.totalFeesPaidUsd}
+                Long WR: {result.longWinRatePct}% ({result.longTrades}) · Short WR: {result.shortWinRatePct}% ({result.shortTrades}) · {t('Phí đã trừ:', 'Total Fees:')} ${result.totalFeesPaidUsd}
               </span>
             </div>
             {result.trades.length === 0 ? (
-              <p className="text-xs text-stone-400 py-3">Không có lệnh nào thỏa điều kiện chiến lược trong giai đoạn dữ liệu này.</p>
+              <p className="text-xs text-stone-400 py-3">{t('Không có lệnh nào thỏa điều kiện chiến lược trong giai đoạn dữ liệu này.', 'No trades matched strategy rules in this historical window.')}</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono tabular-nums">
                   <thead className="border-b border-stone-800 text-stone-400">
                     <tr>
-                      <th className="py-2 px-2">Chiều</th>
-                      <th className="py-2 px-2">Vào lệnh</th>
-                      <th className="py-2 px-2">Thoát lệnh</th>
-                      <th className="py-2 px-2">Giữ lệnh</th>
-                      <th className="py-2 px-2">Giá vào</th>
-                      <th className="py-2 px-2">Giá thoát</th>
-                      <th className="py-2 px-2">Lý do</th>
+                      <th className="py-2 px-2">{t('Chiều', 'Side')}</th>
+                      <th className="py-2 px-2">{t('Vào lệnh', 'Entry Time')}</th>
+                      <th className="py-2 px-2">{t('Thoát lệnh', 'Exit Time')}</th>
+                      <th className="py-2 px-2">{t('Giữ lệnh', 'Duration')}</th>
+                      <th className="py-2 px-2">{t('Giá vào', 'Entry Price')}</th>
+                      <th className="py-2 px-2">{t('Giá thoát', 'Exit Price')}</th>
+                      <th className="py-2 px-2">{t('Lý do', 'Exit Reason')}</th>
                       <th className="py-2 px-2 text-right">PnL ($)</th>
                       <th className="py-2 px-2 text-right">R</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-800/60">
-                    {result.trades.slice(-15).reverse().map((t, i) => (
+                    {result.trades.slice(-15).reverse().map((tr, i) => (
                       <tr key={i}>
-                        <td className={`py-2 px-2 font-semibold ${t.side === 'LONG' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {t.side}
+                        <td className={`py-2 px-2 font-semibold ${tr.side === 'LONG' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {tr.side}
                         </td>
-                        <td className="py-2 px-2 text-stone-300 whitespace-nowrap">{formatShortDateTimeVi(t.entryTime)}</td>
-                        <td className="py-2 px-2 text-stone-400 whitespace-nowrap">{formatShortDateTimeVi(t.exitTime)}</td>
+                        <td className="py-2 px-2 text-stone-300 whitespace-nowrap">{fmtShortDateTime(tr.entryTime)}</td>
+                        <td className="py-2 px-2 text-stone-400 whitespace-nowrap">{fmtShortDateTime(tr.exitTime)}</td>
                         <td className="py-2 px-2 text-amber-300 whitespace-nowrap">
-                          {formatDurationVi(Math.max(0, t.exitTime - t.entryTime))}
+                          {formatDurationVi(Math.max(0, tr.exitTime - tr.entryTime), locale)}
                         </td>
-                        <td className="py-2 px-2 text-stone-200">{formatPrice(t.entryPrice)}</td>
-                        <td className="py-2 px-2 text-stone-200">{formatPrice(t.exitPrice)}</td>
-                        <td className="py-2 px-2 text-stone-400">{t.exitReason}</td>
-                        <td className={`py-2 px-2 text-right ${t.pnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {t.pnlUsd >= 0 ? '+' : ''}${t.pnlUsd}
+                        <td className="py-2 px-2 text-stone-200">{formatPrice(tr.entryPrice)}</td>
+                        <td className="py-2 px-2 text-stone-200">{formatPrice(tr.exitPrice)}</td>
+                        <td className="py-2 px-2 text-stone-400">{td(tr.exitReason)}</td>
+                        <td className={`py-2 px-2 text-right ${tr.pnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {tr.pnlUsd >= 0 ? '+' : ''}${tr.pnlUsd}
                         </td>
-                        <td className="py-2 px-2 text-right text-stone-200">{t.rMultiple}R</td>
+                        <td className="py-2 px-2 text-right text-stone-200">{tr.rMultiple}R</td>
                       </tr>
                     ))}
                   </tbody>
@@ -392,9 +397,12 @@ export const BacktestView: React.FC = () => {
       {!result && !loading && (
         <div className="rounded-xl border border-stone-800 bg-[#12100E] p-8 text-center space-y-2">
           <FlaskConical className="w-8 h-8 text-stone-500 mx-auto" />
-          <div className="text-sm font-semibold text-stone-200">Chưa chạy kiểm thử Backtest</div>
+          <div className="text-sm font-semibold text-stone-200">{t('Chưa chạy kiểm thử Backtest', 'No Backtest Run Yet')}</div>
           <p className="text-xs text-stone-400 max-w-md mx-auto">
-            Hệ thống tuyệt đối không tạo số liệu hiệu suất giả. Hãy chọn thông số thực tế và nhấn &ldquo;Chạy Backtest&rdquo; để kiểm định trên nến lịch sử thật.
+            {t(
+              'Hệ thống tuyệt đối không tạo số liệu hiệu suất giả. Hãy chọn thông số thực tế và nhấn “Chạy Backtest” để kiểm định trên nến lịch sử thật.',
+              'Zero fabricated performance numbers. Configure your parameters and click “Run Backtest” to evaluate against live exchange history.'
+            )}
           </p>
         </div>
       )}

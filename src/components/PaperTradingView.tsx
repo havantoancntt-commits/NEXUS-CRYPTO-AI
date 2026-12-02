@@ -24,14 +24,12 @@ import {
   DateRangePreset,
   filterByDateRange,
   formatDurationVi,
-  formatFullDateTimeVi,
   formatPrice,
-  formatRelativeTimeVi,
-  getTradingSessionVi,
   groupByDateVi,
 } from '../utils/format';
 import { DateRangeFilterBar } from './DateRangeFilterBar';
 import { LiveClockText } from './LiveClockText';
+import { useLocale } from '../i18n/LocaleContext';
 
 export interface PaperOrderDraft {
   symbol: string;
@@ -85,6 +83,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
   onCloseOrCancelOrder,
   onResetAccount,
 }) => {
+  const { locale, t, td, fmtFullDateTime, fmtRelTime, fmtSession } = useLocale();
   const symbolOptions = useMemo(() => {
     const base = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'LINKUSDT', 'AVAXUSDT'];
     for (const r of scannerRows.slice(0, 20)) {
@@ -139,7 +138,10 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
     }
     setFormMsg({
       type: 'ok',
-      text: `Đã nạp thông số từ tín hiệu ${draft.symbol} (${draft.side}). Kiểm tra mức SL/TP trước khi vào lệnh.`,
+      text: t(
+        `Đã nạp thông số từ tín hiệu ${draft.symbol} (${draft.side}). Kiểm tra mức SL/TP trước khi vào lệnh.`,
+        `Loaded parameters from ${draft.symbol} (${draft.side}) signal. Review SL/TP levels before submitting.`
+      ),
     });
     onClearDraft?.();
   }, [draft]);
@@ -211,8 +213,8 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
   }, [orderTab, activeOrders, historyOrders, datePreset, customFrom, customTo]);
 
   const groupedOrders = useMemo(
-    () => groupByDateVi(visibleOrders, (o) => o.closedAt || o.filledAt || o.createdAt),
-    [visibleOrders]
+    () => groupByDateVi(visibleOrders, (o) => o.closedAt || o.filledAt || o.createdAt, Date.now(), locale),
+    [visibleOrders, locale]
   );
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -237,11 +239,14 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
     if (res.ok) {
       setFormMsg({
         type: 'ok',
-        text: `Đã gửi lệnh mô phỏng ${orderType} ${side} ${symbol} theo giá thị trường thực tế.`,
+        text: t(
+          `Đã gửi lệnh mô phỏng ${orderType} ${side} ${symbol} theo giá thị trường thực tế.`,
+          `Submitted paper ${orderType} ${side} order on ${symbol} at live market price.`
+        ),
       });
       setSignalId(undefined);
     } else {
-      setFormMsg({ type: 'err', text: res.error || 'Không thể đặt lệnh.' });
+      setFormMsg({ type: 'err', text: res.error || t('Không thể đặt lệnh.', 'Unable to place order.') });
     }
   };
 
@@ -269,7 +274,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
     if (res.ok) {
       setEditingOrderId(null);
     } else {
-      setFormMsg({ type: 'err', text: res.error || 'Không thể cập nhật SL/TP.' });
+      setFormMsg({ type: 'err', text: res.error || t('Không thể cập nhật SL/TP.', 'Unable to update SL/TP.') });
     }
   };
 
@@ -281,28 +286,31 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
       autoBreakeven: true,
     });
     if (!res.ok) {
-      setFormMsg({ type: 'err', text: res.error || 'Giá hiện tại chưa đủ xa để dời SL về hòa vốn.' });
+      setFormMsg({
+        type: 'err',
+        text: res.error || t('Giá hiện tại chưa đủ xa để dời SL về hòa vốn.', 'Current price is not far enough in profit to move SL to breakeven.'),
+      });
     }
   };
 
   const statusLabel = (s: PaperOrder['status']) => {
     switch (s) {
       case 'PENDING':
-        return 'CHỜ KHỚP LIMIT';
+        return t('CHỜ KHỚP LIMIT', 'PENDING LIMIT');
       case 'OPEN':
-        return 'ĐANG MỞ';
+        return t('ĐANG MỞ', 'OPEN');
       case 'PARTIAL_TP1':
-        return 'ĐÃ CHỐT TP1 (50%)';
+        return t('ĐÃ CHỐT TP1 (50%)', 'PARTIAL TP1 (50%)');
       case 'CLOSED_TP':
-        return 'CHỐT LỜI TP';
+        return t('CHỐT LỜI TP', 'CLOSED TP');
       case 'CLOSED_SL':
-        return 'CHẠM STOP LOSS';
+        return t('CHẠM STOP LOSS', 'STOPPED OUT (SL)');
       case 'CLOSED_MANUAL':
-        return 'ĐÓNG THỦ CÔNG';
+        return t('ĐÓNG THỦ CÔNG', 'CLOSED MANUAL');
       case 'LIQUIDATED':
-        return 'THANH LÝ';
+        return t('THANH LÝ', 'LIQUIDATED');
       case 'CANCELLED':
-        return 'ĐÃ HỦY';
+        return t('ĐÃ HỦY', 'CANCELLED');
     }
   };
 
@@ -311,31 +319,31 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
       {/* Paper Account Top Equity Bar */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs font-mono tabular-nums">
         <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
-          <div className="text-stone-400 font-sans">Tổng Tài sản (Equity)</div>
+          <div className="text-stone-400 font-sans">{t('Tổng Tài sản (Equity)', 'Total Equity')}</div>
           <div className="mt-1 text-lg font-bold text-stone-50">${summary.totalEquityUsd.toLocaleString('en-US')}</div>
           <div className={`text-[11px] ${summary.netReturnPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-            {summary.netReturnPct >= 0 ? '+' : ''}{summary.netReturnPct}% so với gốc
+            {summary.netReturnPct >= 0 ? '+' : ''}{summary.netReturnPct}% {t('so với gốc', 'vs initial')}
           </div>
         </div>
 
         <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
-          <div className="text-stone-400 font-sans">Vốn khả dụng / Ký quỹ</div>
+          <div className="text-stone-400 font-sans">{t('Vốn khả dụng / Ký quỹ', 'Available / Margin')}</div>
           <div className="mt-1 text-lg font-bold text-amber-300">${summary.availableBalanceUsd.toLocaleString('en-US')}</div>
-          <div className="text-[11px] text-stone-400">Đang ký quỹ: ${summary.marginInUseUsd.toLocaleString('en-US')}</div>
+          <div className="text-[11px] text-stone-400">{t('Đang ký quỹ:', 'In Margin:')} ${summary.marginInUseUsd.toLocaleString('en-US')}</div>
         </div>
 
         <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
-          <div className="text-stone-400 font-sans">PnL Chưa chốt (Live)</div>
+          <div className="text-stone-400 font-sans">{t('PnL Chưa chốt (Live)', 'Unrealized PnL (Live)')}</div>
           <div className={`mt-1 text-lg font-bold ${summary.unrealizedPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
             {summary.unrealizedPnlUsd >= 0 ? '+' : ''}${summary.unrealizedPnlUsd.toFixed(2)}
           </div>
           <div className="text-[11px] text-stone-400">
-            {summary.openCount} mở · {summary.pendingCount} chờ Limit
+            {summary.openCount} {t('mở', 'open')} · {summary.pendingCount} {t('chờ Limit', 'pending Limit')}
           </div>
         </div>
 
         <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
-          <div className="text-stone-400 font-sans">PnL Đã chốt & Win Rate</div>
+          <div className="text-stone-400 font-sans">{t('PnL Đã chốt & Win Rate', 'Realized PnL & Win Rate')}</div>
           <div className={`mt-1 text-lg font-bold ${summary.realizedPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
             {summary.realizedPnlUsd >= 0 ? '+' : ''}${summary.realizedPnlUsd.toFixed(2)}
           </div>
@@ -345,14 +353,14 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
         </div>
 
         <div className="col-span-2 md:col-span-1 rounded-xl border border-stone-800 bg-[#12100E] p-3.5 flex flex-col justify-between">
-          <div className="text-stone-400 font-sans">Tài khoản Mô phỏng</div>
+          <div className="text-stone-400 font-sans">{t('Tài khoản Mô phỏng', 'Paper Account')}</div>
           <button
             type="button"
             onClick={() => onResetAccount(10000)}
             className="mt-2 inline-flex items-center justify-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 text-xs font-sans font-medium text-stone-200 hover:bg-stone-800 min-h-[38px]"
           >
             <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
-            <span>Đặt lại $10,000</span>
+            <span>{t('Đặt lại $10,000', 'Reset $10,000')}</span>
           </button>
         </div>
       </div>
@@ -368,14 +376,14 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Activity className="w-4 h-4 text-amber-400" />
-                <h3 className="text-sm font-semibold text-stone-100">Đặt lệnh Mô phỏng Thời gian thực</h3>
+                <h3 className="text-sm font-semibold text-stone-100">{t('Đặt lệnh Mô phỏng Thời gian thực', 'Live Paper Order Ticket')}</h3>
               </div>
               <span className="font-mono text-xs text-amber-300">
-                {livePrice > 0 ? formatPrice(livePrice) : 'Đang nạp giá'}
+                {livePrice > 0 ? formatPrice(livePrice) : t('Đang nạp giá', 'Loading price')}
               </span>
             </div>
             <div className="flex items-center justify-between text-[11px] text-stone-400">
-              <span>Giờ khớp thị trường</span>
+              <span>{t('Giờ khớp thị trường', 'Market Clock')}</span>
               <LiveClockText className="text-stone-300" />
             </div>
           </div>
@@ -383,7 +391,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
           {/* Pair & Order Type */}
           <div className="grid grid-cols-2 gap-2.5 text-xs">
             <div>
-              <label htmlFor="pt-symbol" className="block text-stone-400 mb-1">Cặp giao dịch</label>
+              <label htmlFor="pt-symbol" className="block text-stone-400 mb-1">{t('Cặp giao dịch', 'Trading Pair')}</label>
               <select
                 id="pt-symbol"
                 value={symbol}
@@ -400,18 +408,18 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
               </select>
             </div>
             <div>
-              <span className="block text-stone-400 mb-1">Loại lệnh</span>
+              <span className="block text-stone-400 mb-1">{t('Loại lệnh', 'Order Type')}</span>
               <div className="grid grid-cols-2 gap-1 rounded-lg border border-stone-800 bg-[#0A0908] p-1">
-                {(['MARKET', 'LIMIT'] as const).map((t) => (
+                {(['MARKET', 'LIMIT'] as const).map((ordType) => (
                   <button
-                    key={t}
+                    key={ordType}
                     type="button"
-                    onClick={() => setOrderType(t)}
+                    onClick={() => setOrderType(ordType)}
                     className={`py-1.5 rounded text-xs font-semibold min-h-[30px] ${
-                      orderType === t ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
+                      orderType === ordType ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
                     }`}
                   >
-                    {t}
+                    {ordType}
                   </button>
                 ))}
               </div>
@@ -433,7 +441,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
               }`}
             >
               <TrendingUp className="w-4 h-4" />
-              <span>MUA / LONG</span>
+              <span>{t('MUA / LONG', 'BUY / LONG')}</span>
             </button>
             <button
               type="button"
@@ -448,14 +456,14 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
               }`}
             >
               <TrendingDown className="w-4 h-4" />
-              <span>BÁN / SHORT</span>
+              <span>{t('BÁN / SHORT', 'SELL / SHORT')}</span>
             </button>
           </div>
 
           {/* Leverage Selector */}
           <div className="space-y-1.5 text-xs">
             <div className="flex items-center justify-between text-stone-400">
-              <span>Đòn bẩy Isolated</span>
+              <span>{t('Đòn bẩy Isolated', 'Isolated Leverage')}</span>
               <span className="font-mono font-bold text-amber-300">{leverage}x</span>
             </div>
             <div className="grid grid-cols-6 gap-1.5">
@@ -480,7 +488,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
           <div className="grid grid-cols-2 gap-2.5 text-xs">
             {orderType === 'LIMIT' ? (
               <div>
-                <label htmlFor="pt-limit" className="block text-stone-400 mb-1">Giá Limit ($)</label>
+                <label htmlFor="pt-limit" className="block text-stone-400 mb-1">{t('Giá Limit ($)', 'Limit Price ($)')}</label>
                 <input
                   id="pt-limit"
                   type="number"
@@ -492,7 +500,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
               </div>
             ) : (
               <div>
-                <span className="block text-stone-400 mb-1">Giá khớp Market ước tính</span>
+                <span className="block text-stone-400 mb-1">{t('Giá khớp Market ước tính', 'Est. Market Fill')}</span>
                 <div className="rounded-lg border border-stone-800 bg-[#0A0908] px-3 py-2 font-mono text-stone-200 min-h-[40px] flex items-center">
                   {livePrice > 0 ? formatPrice(livePrice) : '—'}
                 </div>
@@ -500,7 +508,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
             )}
             <div>
               <label htmlFor="pt-qty" className="block text-stone-400 mb-1">
-                Khối lượng ({symbol.replace('USDT', '')})
+                {t('Khối lượng', 'Quantity')} ({symbol.replace('USDT', '')})
               </label>
               <input
                 id="pt-qty"
@@ -525,7 +533,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                     : 'border-stone-800 bg-[#0A0908] text-stone-400 hover:text-stone-200'
                 }`}
               >
-                {pct}% vốn
+                {pct}% {t('vốn', 'cap')}
               </button>
             ))}
           </div>
@@ -555,7 +563,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
               />
             </div>
             <div>
-              <label htmlFor="pt-tp2" className="block text-emerald-400 mb-1">TP2 Mục tiêu ($)</label>
+              <label htmlFor="pt-tp2" className="block text-emerald-400 mb-1">{t('TP2 Mục tiêu ($)', 'TP2 Target ($)')}</label>
               <input
                 id="pt-tp2"
                 type="number"
@@ -572,7 +580,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
             <div className="flex items-center justify-between gap-2">
               <label htmlFor="pt-autobe" className="text-stone-200 flex items-center gap-1.5 cursor-pointer">
                 <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-                <span>Tự động Dời SL Hòa vốn (+1R)</span>
+                <span>{t('Tự động Dời SL Hòa vốn (+1R)', 'Auto-Move SL to Breakeven (+1R)')}</span>
               </label>
               <input
                 id="pt-autobe"
@@ -583,7 +591,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
               />
             </div>
             <div className="flex items-center justify-between gap-2">
-              <label htmlFor="pt-trail" className="text-stone-300">Trailing Stop thông minh (%)</label>
+              <label htmlFor="pt-trail" className="text-stone-300">{t('Trailing Stop thông minh (%)', 'Smart Trailing Stop (%)')}</label>
               <input
                 id="pt-trail"
                 type="number"
@@ -600,20 +608,20 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
           {/* Pre-trade Margin & Risk Preview */}
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
             <div>
-              <span className="text-stone-400">Ký quỹ / Phí: </span>
+              <span className="text-stone-400">{t('Ký quỹ / Phí:', 'Margin / Fee:')} </span>
               <span className="text-stone-100">${requiredMarginUsd.toFixed(2)} / ${estFeeUsd.toFixed(2)}</span>
             </div>
             <div className="text-right">
-              <span className="text-stone-400">R:R ước tính: </span>
+              <span className="text-stone-400">{t('R:R ước tính:', 'Est. R:R:')} </span>
               <span className="text-amber-300">1 : {estRR}</span>
             </div>
             <div>
-              <span className="text-stone-400">Danh nghĩa: </span>
+              <span className="text-stone-400">{t('Danh nghĩa:', 'Notional:')} </span>
               <span className="text-stone-200">${notionalUsd.toFixed(0)}</span>
             </div>
             <div className="text-right">
-              <span className="text-stone-400">Thanh lý: </span>
-              <span className="text-amber-300">{estLiqPrice > 0 ? formatPrice(estLiqPrice) : 'Không'}</span>
+              <span className="text-stone-400">{t('Thanh lý:', 'Est. Liq:')} </span>
+              <span className="text-amber-300">{estLiqPrice > 0 ? formatPrice(estLiqPrice) : t('Không', 'None')}</span>
             </div>
           </div>
 
@@ -638,8 +646,8 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
             }`}
           >
             {submitting
-              ? 'Đang khớp lệnh...'
-              : `${orderType === 'MARKET' ? 'Vào lệnh ngay' : 'Đặt lệnh chờ Limit'} ${side} ${symbol}`}
+              ? t('Đang khớp lệnh...', 'Submitting order...')
+              : `${orderType === 'MARKET' ? t('Vào lệnh ngay', 'Execute Market') : t('Đặt lệnh chờ Limit', 'Place Limit')} ${side} ${symbol}`}
           </button>
         </form>
 
@@ -648,9 +656,12 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
           <div className="space-y-2.5 border-b border-stone-800/80 pb-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-stone-100">Theo dõi Lệnh Thông minh (Live Mark-to-Market)</h3>
+                <h3 className="text-sm font-semibold text-stone-100">{t('Theo dõi Lệnh Thông minh (Live Mark-to-Market)', 'Smart Order Tracker (Live Mark-to-Market)')}</h3>
                 <p className="text-[11px] text-stone-400">
-                  Tự động đối chiếu WebSocket · Trailing Stop · Auto-BE · TP1/TP2 · Thanh lý Isolated
+                  {t(
+                    'Tự động đối chiếu WebSocket · Trailing Stop · Auto-BE · TP1/TP2 · Thanh lý Isolated',
+                    'Auto WebSocket mark-to-market · Trailing Stop · Auto-BE · TP1/TP2 · Isolated Liquidation'
+                  )}
                 </p>
               </div>
               <div className="flex items-center gap-1 rounded-lg border border-stone-800 bg-[#0A0908] p-1 text-xs">
@@ -661,7 +672,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                     orderTab === 'active' ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
                   }`}
                 >
-                  Đang chạy ({activeOrders.length})
+                  {t('Đang chạy', 'Active')} ({activeOrders.length})
                 </button>
                 <button
                   type="button"
@@ -670,7 +681,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                     orderTab === 'history' ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
                   }`}
                 >
-                  Lịch sử ({historyOrders.length})
+                  {t('Lịch sử', 'History')} ({historyOrders.length})
                 </button>
               </div>
             </div>
@@ -694,16 +705,19 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
               className="rounded-lg border border-stone-800 bg-[#0A0908] px-4 py-10 text-center text-xs text-stone-400"
             >
               {activeOrders.length === 0
-                ? 'Chưa có lệnh mô phỏng nào đang mở hoặc chờ khớp. Hãy đặt lệnh ở bảng bên trái hoặc vào từ một Tín hiệu AI.'
-                : 'Không có lệnh đang chạy nào trong khoảng ngày đã chọn.'}
+                ? t(
+                    'Chưa có lệnh mô phỏng nào đang mở hoặc chờ khớp. Hãy đặt lệnh ở bảng bên trái hoặc vào từ một Tín hiệu AI.',
+                    'No active or pending paper orders yet. Submit an order on the left or open one from an AI Signal.'
+                  )
+                : t('Không có lệnh đang chạy nào trong khoảng ngày đã chọn.', 'No active orders match the selected date range.')}
             </div>
           )}
 
           {orderTab === 'history' && visibleOrders.length === 0 && (
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] px-4 py-10 text-center text-xs text-stone-400">
               {historyOrders.length === 0
-                ? 'Chưa có lệnh nào đã đóng trong lịch sử tài khoản mô phỏng.'
-                : 'Không có lệnh lịch sử nào trong khoảng ngày đã chọn.'}
+                ? t('Chưa có lệnh nào đã đóng trong lịch sử tài khoản mô phỏng.', 'No closed orders in paper trading history yet.')
+                : t('Không có lệnh lịch sử nào trong khoảng ngày đã chọn.', 'No closed orders match the selected date range.')}
             </div>
           )}
 
@@ -725,7 +739,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                       <span>{group.label}</span>
                     </span>
                     <span className="font-mono tabular-nums text-stone-400">
-                      {group.items.length} lệnh ·{' '}
+                      {group.items.length} {t('lệnh', 'orders')} ·{' '}
                       <strong className={dayPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                         {dayPnl >= 0 ? '+' : ''}${dayPnl.toFixed(2)}
                       </strong>
@@ -812,19 +826,19 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                     {/* Date, Session & Holding Duration Line */}
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-stone-400">
                       <span>
-                        Đặt: {formatFullDateTimeVi(order.createdAt)}
+                        {t('Đặt:', 'Placed:')} {fmtFullDateTime(order.createdAt)}
                         {order.filledAt && order.filledAt !== order.createdAt
-                          ? ` · Khớp: ${formatFullDateTimeVi(order.filledAt)}`
+                          ? ` · ${t('Khớp:', 'Filled:')} ${fmtFullDateTime(order.filledAt)}`
                           : ''}
-                        {order.closedAt ? ` · Đóng: ${formatFullDateTimeVi(order.closedAt)}` : ''}
+                        {order.closedAt ? ` · ${t('Đóng:', 'Closed:')} ${fmtFullDateTime(order.closedAt)}` : ''}
                       </span>
                       <span className="text-stone-300">
                         {order.status === 'PENDING'
-                          ? `Chờ khớp: ${formatDurationVi(Math.max(0, Date.now() - order.createdAt))}`
+                          ? `${t('Chờ khớp:', 'Pending:')} ${formatDurationVi(Math.max(0, Date.now() - order.createdAt), locale)}`
                           : order.closedAt
-                          ? `Giữ lệnh: ${formatDurationVi(Math.max(0, order.closedAt - (order.filledAt || order.createdAt)))}`
-                          : `Đang giữ: ${formatDurationVi(Math.max(0, Date.now() - (order.filledAt || order.createdAt)))}`}{' '}
-                        · {getTradingSessionVi(order.filledAt || order.createdAt)}
+                          ? `${t('Giữ lệnh:', 'Held:')} ${formatDurationVi(Math.max(0, order.closedAt - (order.filledAt || order.createdAt)), locale)}`
+                          : `${t('Đang giữ:', 'Holding:')} ${formatDurationVi(Math.max(0, Date.now() - (order.filledAt || order.createdAt)), locale)}`}{' '}
+                        · {fmtSession(order.filledAt || order.createdAt)}
                       </span>
                     </div>
                   </div>
@@ -839,19 +853,19 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                         style={{ width: `${progressPct}%` }}
                       />
                       <div
-                        title="Giá vào lệnh"
+                        title={t('Giá vào lệnh', 'Entry Price')}
                         className="absolute top-0 bottom-0 w-0.5 bg-stone-200"
                         style={{ left: `${entryBarPct}%` }}
                       />
                       <div
-                        title="Giá thị trường hiện tại"
+                        title={t('Giá thị trường hiện tại', 'Current Market Price')}
                         className="absolute top-0 bottom-0 w-1.5 -ml-0.5 rounded-full bg-amber-400"
                         style={{ left: `${progressPct}%` }}
                       />
                     </div>
                     <div className="flex justify-between text-[10px] font-mono tabular-nums text-stone-400">
                       <span className="text-rose-400/90">SL {formatPrice(order.stopLoss)}</span>
-                      <span className="text-amber-300">TT: {formatPrice(liveCur)}</span>
+                      <span className="text-amber-300">{t('TT:', 'Mkt:')} {formatPrice(liveCur)}</span>
                       <span className="text-emerald-400/90">TP {formatPrice(order.takeProfit2)}</span>
                     </div>
                   </div>
@@ -859,7 +873,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                   {/* Metrics Grid */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono tabular-nums">
                     <div>
-                      <div className="text-stone-400">Entry · KL</div>
+                      <div className="text-stone-400">{t('Entry · KL', 'Entry · Qty')}</div>
                       <div className="text-stone-100">
                         {formatPrice(order.entryPrice)} · {isActive ? order.remainingQuantity : order.initialQuantity}
                       </div>
@@ -875,9 +889,9 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                       <div className="text-stone-200">+{order.mfePct}% / {order.maePct}%</div>
                     </div>
                     <div>
-                      <div className="text-stone-400">Thanh lý</div>
+                      <div className="text-stone-400">{t('Thanh lý', 'Liq. Price')}</div>
                       <div className="text-amber-300">
-                        {order.liquidationPrice > 0 ? formatPrice(order.liquidationPrice) : 'Không'}
+                        {order.liquidationPrice > 0 ? formatPrice(order.liquidationPrice) : t('Không', 'None')}
                       </div>
                     </div>
                   </div>
@@ -886,7 +900,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                   {isEditing && (
                     <div className="rounded-md border border-amber-500/40 bg-[#12100E] p-2.5 grid grid-cols-2 sm:grid-cols-4 gap-2 items-end text-[11px]">
                       <div>
-                        <label className="block text-rose-400 mb-1">SL mới ($)</label>
+                        <label className="block text-rose-400 mb-1">{t('SL mới ($)', 'New SL ($)')}</label>
                         <input
                           type="number"
                           step="any"
@@ -896,7 +910,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                         />
                       </div>
                       <div>
-                        <label className="block text-emerald-400 mb-1">TP2 mới ($)</label>
+                        <label className="block text-emerald-400 mb-1">{t('TP2 mới ($)', 'New TP2 ($)')}</label>
                         <input
                           type="number"
                           step="any"
@@ -922,7 +936,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                           className="flex-1 inline-flex items-center justify-center gap-1 rounded nexus-cta-gold px-2 py-1.5 font-semibold"
                         >
                           <Check className="w-3.5 h-3.5" />
-                          <span>Lưu</span>
+                          <span>{t('Lưu', 'Save')}</span>
                         </button>
                         <button
                           type="button"
@@ -940,13 +954,13 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                     <div className="flex flex-wrap items-center gap-2 text-stone-400">
                       {order.autoBreakeven && (
                         <span className="text-amber-400">
-                          {order.breakevenMoved ? 'Đã dời SL Hòa vốn' : 'Auto-BE bật'}
+                          {order.breakevenMoved ? t('Đã dời SL Hòa vốn', 'Moved SL to BE') : t('Auto-BE bật', 'Auto-BE On')}
                         </span>
                       )}
                       {order.trailingStopPct && (
                         <span className="text-amber-300">· Trailing {order.trailingStopPct}%</span>
                       )}
-                      {order.exitReason && <span className="text-stone-300">· {order.exitReason}</span>}
+                      {order.exitReason && <span className="text-stone-300">· {td(order.exitReason)}</span>}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -956,7 +970,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                         className="inline-flex items-center gap-1 text-stone-400 hover:text-stone-200"
                       >
                         <Clock className="w-3.5 h-3.5" />
-                        <span>Nhật ký ({order.events.length})</span>
+                        <span>{t('Nhật ký', 'Log')} ({order.events.length})</span>
                         {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                       </button>
 
@@ -968,7 +982,7 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                               onClick={() => handleMoveToBreakeven(order)}
                               className="text-amber-400 hover:text-amber-300 font-medium"
                             >
-                              Dời SL Hòa vốn
+                              {t('Dời SL Hòa vốn', 'Move SL to BE')}
                             </button>
                           )}
                           <button
@@ -977,14 +991,14 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                             className="inline-flex items-center gap-1 text-stone-300 hover:text-white"
                           >
                             <Edit3 className="w-3 h-3" />
-                            <span>Sửa SL/TP</span>
+                            <span>{t('Sửa SL/TP', 'Edit SL/TP')}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => onCloseOrCancelOrder(order.orderId)}
                             className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 font-semibold text-rose-300 hover:bg-rose-500/20"
                           >
-                            {order.status === 'PENDING' ? 'Hủy lệnh' : 'Đóng Market'}
+                            {order.status === 'PENDING' ? t('Hủy lệnh', 'Cancel Order') : t('Đóng Market', 'Close Market')}
                           </button>
                         </>
                       )}
@@ -998,10 +1012,10 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
                         const deltaMs = Math.max(0, ev.time - order.createdAt);
                         return (
                           <div key={idx} className="flex flex-wrap items-center justify-between gap-2 text-stone-300">
-                            <span>• {ev.label} @ {formatPrice(ev.price)}</span>
+                            <span>• {td(ev.label)} @ {formatPrice(ev.price)}</span>
                             <span className="text-stone-400">
-                              {formatFullDateTimeVi(ev.time)}
-                              {idx > 0 ? ` (+${formatDurationVi(deltaMs)})` : ` · ${formatRelativeTimeVi(ev.time)}`}
+                              {fmtFullDateTime(ev.time)}
+                              {idx > 0 ? ` (+${formatDurationVi(deltaMs, locale)})` : ` · ${fmtRelTime(ev.time)}`}
                             </span>
                           </div>
                         );

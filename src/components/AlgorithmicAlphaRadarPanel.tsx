@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Activity, Cpu } from 'lucide-react';
 import { ScannerRow } from '../engine/types';
+import { useLocale } from '../i18n/LocaleContext';
 import { formatPct, formatPrice } from '../utils/format';
 
 interface AlgorithmicAlphaRadarPanelProps {
@@ -16,6 +17,7 @@ export const AlgorithmicAlphaRadarPanel: React.FC<AlgorithmicAlphaRadarPanelProp
   onOpenCoin,
   onQuickDebate,
 }) => {
+  const { t } = useLocale();
   const [filter, setFilter] = useState<AlgoFilter>('ALL');
 
   const computedRows = useMemo(() => {
@@ -44,7 +46,7 @@ export const AlgorithmicAlphaRadarPanel: React.FC<AlgorithmicAlphaRadarPanelProp
   return (
     <section
       data-testid="algo-alpha-panel"
-      aria-label="Radar Thuật toán Định lượng Đa tài sản"
+      aria-label={t('Radar Thuật toán Định lượng Đa tài sản', 'Multi-Asset Quantitative Algorithm Radar')}
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-3">
@@ -52,15 +54,18 @@ export const AlgorithmicAlphaRadarPanel: React.FC<AlgorithmicAlphaRadarPanelProp
           <div className="flex items-center gap-2">
             <Cpu className="w-4 h-4 text-amber-400" />
             <h3 className="text-base font-semibold text-stone-100">
-              Radar Thuật toán Định lượng (Hurst · Kalman · Kelly)
+              {t('Radar Thuật toán Định lượng (Hurst · Kalman · Kelly)', 'Quantitative Algorithm Radar (Hurst · Kalman · Kelly)')}
             </h3>
           </div>
           <p className="text-xs text-stone-400 mt-0.5">
-            Phân loại cấu trúc chuỗi thời gian theo thời gian thực để chọn chiến lược phù hợp và kiểm soát nhiễu
+            {t(
+              'Phân loại cấu trúc chuỗi thời gian theo thời gian thực để chọn chiến lược phù hợp và kiểm soát nhiễu',
+              'Real-time time-series regime classification to match optimal strategies and filter market noise'
+            )}
           </p>
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg border border-stone-800 bg-[#0A0908] p-1">
+        <div className="flex flex-wrap items-center gap-1 max-w-full rounded-lg border border-stone-800 bg-[#0A0908] p-1">
           <button
             type="button"
             onClick={() => setFilter('ALL')}
@@ -68,7 +73,7 @@ export const AlgorithmicAlphaRadarPanel: React.FC<AlgorithmicAlphaRadarPanelProp
               filter === 'ALL' ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
             }`}
           >
-            Tất cả
+            {t('Tất cả', 'All')}
           </button>
           <button
             type="button"
@@ -77,7 +82,7 @@ export const AlgorithmicAlphaRadarPanel: React.FC<AlgorithmicAlphaRadarPanelProp
               filter === 'TREND' ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
             }`}
           >
-            Xu hướng bền (H&gt;0.55)
+            {t('Xu hướng bền (H>0.55)', 'Persistent Trend (H>0.55)')}
           </button>
           <button
             type="button"
@@ -86,29 +91,32 @@ export const AlgorithmicAlphaRadarPanel: React.FC<AlgorithmicAlphaRadarPanelProp
               filter === 'MEAN_REV' ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
             }`}
           >
-            Đảo chiều Kalman
+            {t('Đảo chiều Kalman', 'Kalman Mean Reversion')}
           </button>
         </div>
       </div>
 
       {computedRows.length === 0 ? (
         <div className="py-5 text-center text-xs text-stone-400">
-          Chưa có tài sản nào khớp bộ lọc thuật toán hiện tại. Chuyển về &ldquo;Tất cả&rdquo; để xem toàn bộ bảng xếp hạng.
+          {t(
+            'Chưa có tài sản nào khớp bộ lọc thuật toán hiện tại. Chuyển về “Tất cả” để xem toàn bộ bảng xếp hạng.',
+            'No assets match the active algorithmic filter. Switch to “All” to view the full ranking.'
+          )}
         </div>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs font-mono tabular-nums">
             <thead className="border-b border-stone-800 text-stone-400">
               <tr>
-                <th className="py-2 px-2 font-sans font-medium">Tài sản</th>
-                <th className="py-2 px-2 text-right font-sans font-medium">Giá</th>
+                <th className="py-2 px-2 font-sans font-medium">{t('Tài sản', 'Asset')}</th>
+                <th className="py-2 px-2 text-right font-sans font-medium">{t('Giá', 'Price')}</th>
                 <th className="py-2 px-2 text-right font-sans font-medium">24h</th>
                 <th className="py-2 px-2 text-right font-sans font-medium">Hurst (R/S)</th>
-                <th className="py-2 px-2 text-right font-sans font-medium">Độ rõ</th>
+                <th className="py-2 px-2 text-right font-sans font-medium">{t('Độ rõ', 'Clarity')}</th>
                 <th className="py-2 px-2 text-right font-sans font-medium">Kalman Z</th>
                 <th className="py-2 px-2 text-right font-sans font-medium">Half-Kelly</th>
-                <th className="py-2 px-2 font-sans font-medium">Chế độ thuật toán</th>
-                <th className="py-2 px-2 text-right font-sans font-medium">Tác vụ</th>
+                <th className="py-2 px-2 font-sans font-medium">{t('Chế độ thuật toán', 'Algo Regime')}</th>
+                <th className="py-2 px-2 text-right font-sans font-medium">{t('Tác vụ', 'Action')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-800/70">
@@ -122,7 +130,7 @@ export const AlgorithmicAlphaRadarPanel: React.FC<AlgorithmicAlphaRadarPanelProp
                     ? 'Trend Following'
                     : row.hurstRegime === 'MEAN_REVERTING'
                     ? 'Mean Reversion'
-                    : 'Nhiễu / Giảm size';
+                    : t('Nhiễu / Giảm size', 'Noise / Reduce Size');
 
                 return (
                   <tr
@@ -180,7 +188,7 @@ export const AlgorithmicAlphaRadarPanel: React.FC<AlgorithmicAlphaRadarPanelProp
                         className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-400/20"
                       >
                         <Activity className="w-3 h-3" />
-                        <span>Phân tích AI</span>
+                        <span>{t('Phân tích AI', 'AI Analysis')}</span>
                       </button>
                     </td>
                   </tr>

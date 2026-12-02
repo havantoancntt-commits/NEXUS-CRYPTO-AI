@@ -29,8 +29,9 @@ import {
   OnChainFlowSummary,
   OnChainWhalePattern,
 } from '../engine/types';
+import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
-import { formatCompactUsd, formatRelativeTimeVi } from '../utils/format';
+import { formatCompactUsd } from '../utils/format';
 
 interface OnChainFlowPanelProps {
   btcTicker: MarketTicker | null;
@@ -63,6 +64,7 @@ interface FlowTooltipProps {
 }
 
 const OnChainFlowTooltip: React.FC<FlowTooltipProps> = ({ active, payload }) => {
+  const { t } = useLocale();
   if (!active || !payload || payload.length === 0) return null;
   const pt = payload[0]?.payload;
   if (!pt) return null;
@@ -70,25 +72,25 @@ const OnChainFlowTooltip: React.FC<FlowTooltipProps> = ({ active, payload }) => 
   return (
     <div className="rounded-lg border border-stone-700 bg-[#0A0908]/95 px-3 py-2 text-xs shadow-xl">
       <div className="font-mono font-bold text-stone-100 border-b border-stone-800 pb-1 mb-1.5">
-        Khung giờ {pt.timeLabel}
+        {t('Khung giờ', 'Session Window')} {pt.timeLabel}
       </div>
       <div className="space-y-1 font-mono tabular-nums text-[11px]">
         <div className="flex items-center justify-between gap-4">
-          <span className="text-stone-400 font-sans">Mua chủ động:</span>
+          <span className="text-stone-400 font-sans">{t('Mua chủ động:', 'Taker Buy:')}</span>
           <span className="text-emerald-400">{formatCompactUsd(pt.buyUsd)}</span>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <span className="text-stone-400 font-sans">Bán chủ động:</span>
+          <span className="text-stone-400 font-sans">{t('Bán chủ động:', 'Taker Sell:')}</span>
           <span className="text-rose-400">{formatCompactUsd(pt.sellUsd)}</span>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <span className="text-stone-400 font-sans">Dòng tiền ròng:</span>
+          <span className="text-stone-400 font-sans">{t('Dòng tiền ròng:', 'Net Flow:')}</span>
           <span className={pt.netFlowUsd >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
             {formatSignedCompactUsd(pt.netFlowUsd)}
           </span>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <span className="text-stone-400 font-sans">Tỷ lệ Mua/Bán:</span>
+          <span className="text-stone-400 font-sans">{t('Tỷ lệ Mua/Bán:', 'Buy/Sell Ratio:')}</span>
           <span className="text-amber-300">{pt.buySellRatio.toFixed(2)}x</span>
         </div>
       </div>
@@ -100,6 +102,7 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
   btcTicker,
   global,
 }) => {
+  const { t, td, fmtRelTime } = useLocale();
   const fallbackSummary = useMemo(
     () => buildFallbackOnChainSummary(btcTicker, global),
     [btcTicker, global]
@@ -117,15 +120,15 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
       const res = await fetchJsonSafe<OnChainFlowSummary>(
         `/api/market/onchain-flow${forceRefresh ? '?refresh=1' : ''}`,
         undefined,
-        'Không thể tải dữ liệu dòng tiền On-chain'
+        t('Không thể tải dữ liệu dòng tiền On-chain', 'Unable to load on-chain flow data')
       );
       setServerSummary(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi đồng bộ dữ liệu On-chain');
+      setError(err instanceof Error ? err.message : t('Lỗi đồng bộ dữ liệu On-chain', 'On-chain data sync error'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void loadOnChainFlow(false);
@@ -147,7 +150,7 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
   return (
     <section
       data-testid="onchain-flow-panel"
-      aria-label="Chỉ số On-chain, Tỷ lệ Nạp/Rút Sàn và Whale Transfers"
+      aria-label={t('Chỉ số On-chain, Tỷ lệ Nạp/Rút Sàn và Whale Transfers', 'On-chain Flow, Exchange Inflow/Outflow Ratio & Whale Transfers')}
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5"
     >
       {/* Header */}
@@ -156,23 +159,26 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <Waves className="w-5 h-5 text-amber-400 shrink-0" />
             <h3 className="text-base font-semibold text-stone-100">
-              Chỉ số On-chain, Dòng tiền Sàn &amp; Whale Transfers
+              {t('Chỉ số On-chain, Dòng tiền Sàn & Whale Transfers', 'On-chain Metrics, Exchange Flow & Whale Transfers')}
             </h3>
             <span className={`text-xs font-mono font-bold ${getFlowRegimeClass(active.flowRegime)}`}>
-              · {active.flowRegime}
+              · {td(active.flowRegime)}
             </span>
           </div>
           <p className="mt-1 text-xs text-stone-400">
-            Theo dõi tỷ lệ dòng tiền mua/rút so với nạp/bán, biến động cung Stablecoin &amp; giao dịch BTC khối lớn trên chuỗi ·{' '}
-            <span className="text-stone-300">{active.source}</span> · Cập nhật{' '}
-            {formatRelativeTimeVi(active.generatedAt)}
+            {t(
+              'Theo dõi tỷ lệ dòng tiền mua/rút so với nạp/bán, biến động cung Stablecoin & giao dịch BTC khối lớn trên chuỗi',
+              'Tracks buy/outflow vs sell/inflow ratios, stablecoin supply deltas & large on-chain BTC whale transfers'
+            )}{' '}
+            · <span className="text-stone-300">{active.source}</span> · {t('Cập nhật', 'Updated')}{' '}
+            {fmtRelTime(active.generatedAt)}
           </p>
         </div>
 
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
           <div
             role="group"
-            aria-label="Chọn biểu đồ dòng tiền sàn"
+            aria-label={t('Chọn biểu đồ dòng tiền sàn', 'Select exchange flow chart mode')}
             className="inline-flex rounded-lg border border-stone-800 bg-[#0A0908] p-0.5 whitespace-nowrap"
           >
             <button
@@ -185,7 +191,7 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
                   : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              Dòng tiền Ròng 24h
+              {t('Dòng tiền Ròng 24h', '24h Net Flow')}
             </button>
             <button
               type="button"
@@ -197,7 +203,7 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
                   : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              Mua vs Bán ($M)
+              {t('Mua vs Bán ($M)', 'Buy vs Sell ($M)')}
             </button>
           </div>
 
@@ -205,18 +211,18 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
             type="button"
             onClick={() => void loadOnChainFlow(true)}
             disabled={loading}
-            aria-label="Làm mới chỉ số On-chain"
+            aria-label={t('Làm mới chỉ số On-chain', 'Refresh on-chain metrics')}
             className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-50 min-h-[36px]"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-amber-400' : ''}`} />
-            <span>Làm mới</span>
+            <span>{t('Làm mới', 'Refresh')}</span>
           </button>
         </div>
       </div>
 
       {error && (
         <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          {error} — Đang hiển thị số liệu dự phòng từ kết nối mạng cơ sở.
+          {error} — {t('Đang hiển thị số liệu dự phòng từ kết nối mạng cơ sở.', 'Displaying fallback metrics from baseline feed.')}
         </div>
       )}
 
@@ -226,7 +232,7 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between text-[11px] text-stone-400">
-              <span>Tỷ lệ Mua/Rút vs Bán/Nạp</span>
+              <span>{t('Tỷ lệ Mua/Rút vs Bán/Nạp', 'Outflow/Buy vs Inflow/Sell')}</span>
               <ArrowDownUp className="w-3.5 h-3.5 text-amber-400" />
             </div>
             <div className="mt-1 text-base sm:text-lg font-bold font-mono tabular-nums text-amber-300">
@@ -241,8 +247,8 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
               />
             </div>
             <div className="mt-1 flex items-center justify-between text-[10px] font-mono tabular-nums">
-              <span className="text-emerald-400">Rút/Mua {active.outflowDemandPct}%</span>
-              <span className="text-rose-400">Nạp/Bán {active.inflowSupplyPct}%</span>
+              <span className="text-emerald-400">{t('Rút/Mua', 'Out/Buy')} {active.outflowDemandPct}%</span>
+              <span className="text-rose-400">{t('Nạp/Bán', 'In/Sell')} {active.inflowSupplyPct}%</span>
             </div>
           </div>
         </div>
@@ -250,7 +256,7 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
         {/* 24h Net Flow */}
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Dòng tiền Ròng Sàn 24h</span>
+            <span>{t('Dòng tiền Ròng Sàn 24h', '24h Net Exchange Flow')}</span>
             <Activity className="w-3.5 h-3.5 text-emerald-400" />
           </div>
           <div
@@ -261,14 +267,14 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
             {formatSignedCompactUsd(active.netExchangeFlow24hUsd)}
           </div>
           <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-400 truncate">
-            Mua {formatCompactUsd(active.buyFlow24hUsd)} · Bán {formatCompactUsd(active.sellFlow24hUsd)}
+            {t('Mua', 'Buy')} {formatCompactUsd(active.buyFlow24hUsd)} · {t('Bán', 'Sell')} {formatCompactUsd(active.sellFlow24hUsd)}
           </div>
         </div>
 
         {/* Stablecoin Dry Powder */}
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Tổng Cung Stablecoin</span>
+            <span>{t('Tổng Cung Stablecoin', 'Total Stablecoin Supply')}</span>
             <Coins className="w-3.5 h-3.5 text-amber-400" />
           </div>
           <div className="mt-1 text-base sm:text-lg font-bold font-mono tabular-nums text-stone-100">
@@ -286,7 +292,7 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
         {/* Whale Transfers Volume */}
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
           <div className="flex items-center justify-between text-[11px] text-stone-400">
-            <span>Khối lượng Whale Transfers</span>
+            <span>{t('Khối lượng Whale Transfers', 'Whale Transfer Volume')}</span>
             <Fish className="w-3.5 h-3.5 text-orange-400" />
           </div>
           <div className="mt-1 text-base sm:text-lg font-bold font-mono tabular-nums text-orange-300">
@@ -294,8 +300,8 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
           </div>
           <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-400 truncate">
             {active.whaleTransfers.length > 0
-              ? `~${formatCompactUsd(active.whaleTotalUsd)} (${active.whaleTransfers.length} lệnh lớn)`
-              : 'Đang quét giao dịch khối mới'}
+              ? `~${formatCompactUsd(active.whaleTotalUsd)} (${active.whaleTransfers.length} ${t('lệnh lớn', 'whale txs')})`
+              : t('Đang quét giao dịch khối mới', 'Scanning latest block transfers')}
           </div>
         </div>
       </div>
@@ -308,24 +314,24 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400">
               <span>
                 {chartMode === 'NET_FLOW'
-                  ? 'Dòng tiền Ròng theo giờ (BTC + ETH Taker Flow, đơn vị $M)'
-                  : 'So sánh Lực Mua chủ động vs Bán chủ động 24H ($M)'}
+                  ? t('Dòng tiền Ròng theo giờ (BTC + ETH Taker Flow, đơn vị $M)', 'Hourly Net Flow (BTC + ETH Taker Flow, $M)')
+                  : t('So sánh Lực Mua chủ động vs Bán chủ động 24H ($M)', '24H Active Buy vs Sell Volume ($M)')}
               </span>
               <div className="flex items-center gap-3">
                 <span className="inline-flex items-center gap-1">
                   <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
-                  <span>Mua / Tích lũy</span>
+                  <span>{t('Mua / Tích lũy', 'Buy / Accumulate')}</span>
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
-                  <span>Bán / Áp lực nạp</span>
+                  <span>{t('Bán / Áp lực nạp', 'Sell / Inflow Pressure')}</span>
                 </span>
               </div>
             </div>
 
             {chartData.length === 0 ? (
               <div className="h-[220px] flex items-center justify-center text-xs text-stone-400">
-                Đang đồng bộ chuỗi dòng tiền 24 giờ...
+                {t('Đang đồng bộ chuỗi dòng tiền 24 giờ...', 'Syncing 24h hourly flow series...')}
               </div>
             ) : (
               <div className="h-[220px] w-full min-w-0">
@@ -404,10 +410,10 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
             <div className="rounded-lg border border-stone-800/90 bg-[#0A0908] p-3">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-200 mb-2">
                 <Coins className="w-3.5 h-3.5 text-amber-400" />
-                <span>Dòng chảy Stablecoin (DefiLlama)</span>
+                <span>{t('Dòng chảy Stablecoin (DefiLlama)', 'Stablecoin Flow (DefiLlama)')}</span>
               </div>
               {active.stablecoins.length === 0 ? (
-                <div className="text-[11px] text-stone-400">Đang tải dữ liệu cung stablecoin...</div>
+                <div className="text-[11px] text-stone-400">{t('Đang tải dữ liệu cung stablecoin...', 'Loading stablecoin supply...')}</div>
               ) : (
                 <div className="space-y-1.5">
                   {active.stablecoins.slice(0, 4).map((st) => (
@@ -435,11 +441,11 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
             <div className="rounded-lg border border-stone-800/90 bg-[#0A0908] p-3">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-200 mb-2">
                 <Cpu className="w-3.5 h-3.5 text-amber-400" />
-                <span>Sức khỏe Mạng Bitcoin (Mempool)</span>
+                <span>{t('Sức khỏe Mạng Bitcoin (Mempool)', 'Bitcoin Network Health (Mempool)')}</span>
               </div>
               <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] font-mono tabular-nums">
                 <div>
-                  <span className="text-stone-400 font-sans">Block mới nhất:</span>
+                  <span className="text-stone-400 font-sans">{t('Block mới nhất:', 'Latest Block:')}</span>
                   <div className="text-stone-100 font-semibold">
                     {active.networkPulse.latestBlockHeight
                       ? `#${active.networkPulse.latestBlockHeight.toLocaleString('en-US')}`
@@ -447,7 +453,7 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
                   </div>
                 </div>
                 <div>
-                  <span className="text-stone-400 font-sans">Phí ưu tiên:</span>
+                  <span className="text-stone-400 font-sans">{t('Phí ưu tiên:', 'Priority Fee:')}</span>
                   <div className="text-amber-300 font-semibold">
                     {active.networkPulse.fastestFeeSat !== null
                       ? `${active.networkPulse.fastestFeeSat} sat/vB`
@@ -455,7 +461,7 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
                   </div>
                 </div>
                 <div>
-                  <span className="text-stone-400 font-sans">Hàng đợi Mempool:</span>
+                  <span className="text-stone-400 font-sans">{t('Hàng đợi Mempool:', 'Mempool Queue:')}</span>
                   <div className="text-stone-200">
                     {active.networkPulse.mempoolTxCount
                       ? `${active.networkPulse.mempoolTxCount.toLocaleString('en-US')} tx`
@@ -477,11 +483,11 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
           {/* Decision Callout */}
           <div className="rounded-lg border border-amber-500/25 bg-[#0A0908] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-amber-300 mb-1">
-              <span>Tổng hợp Tín hiệu Giao dịch theo Dòng tiền</span>
-              <span className={getFlowRegimeClass(active.flowRegime)}>{active.flowRegime}</span>
+              <span>{t('Tổng hợp Tín hiệu Giao dịch theo Dòng tiền', 'Flow-Based Trading Synthesis')}</span>
+              <span className={getFlowRegimeClass(active.flowRegime)}>{td(active.flowRegime)}</span>
             </div>
-            <p className="text-xs text-stone-200 leading-relaxed">{active.tradingDecisionVi}</p>
-            <p className="mt-1.5 text-[11px] text-stone-400">{active.provenanceNote}</p>
+            <p className="text-xs text-stone-200 leading-relaxed">{td(active.tradingDecisionVi)}</p>
+            <p className="mt-1.5 text-[11px] text-stone-400">{td(active.provenanceNote)}</p>
           </div>
         </div>
 
@@ -491,20 +497,20 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
             <div>
               <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-100">
                 <Fish className="w-4 h-4 text-amber-400" />
-                <span>Giao dịch Cá voi BTC Thực tế (Whale Transfers)</span>
+                <span>{t('Giao dịch Cá voi BTC Thực tế (Whale Transfers)', 'Live BTC Whale Transfers')}</span>
               </div>
               <div className="text-[11px] text-stone-400 mt-0.5">
-                Lọc giao dịch giá trị lớn trực tiếp từ Block &amp; Mempool Bitcoin
+                {t('Lọc giao dịch giá trị lớn trực tiếp từ Block & Mempool Bitcoin', 'Filtered high-value transfers directly from Bitcoin Block & Mempool')}
               </div>
             </div>
             <span className="text-[11px] font-mono text-amber-300 shrink-0">
-              {active.whaleTransfers.length} lệnh
+              {active.whaleTransfers.length} {t('lệnh', 'txs')}
             </span>
           </div>
 
           {active.whaleTransfers.length === 0 ? (
             <div className="flex-1 flex items-center justify-center py-10 text-xs text-stone-400 text-center">
-              Đang quét các giao dịch giá trị lớn trên mạng lưới Bitcoin...
+              {t('Đang quét các giao dịch giá trị lớn trên mạng lưới Bitcoin...', 'Scanning Bitcoin network for high-value whale transfers...')}
             </div>
           ) : (
             <div className="space-y-2 max-h-[485px] overflow-y-auto pr-0.5">
@@ -534,7 +540,7 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
 
                   <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px]">
                     <span className={`font-medium ${getWhalePatternClass(tx.pattern)}`}>
-                      {tx.pattern}
+                      {td(tx.pattern)}
                     </span>
                     <span className="font-mono text-stone-400">
                       {tx.vinCount} in → {tx.voutCount} out
@@ -544,7 +550,7 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
                   <div className="mt-1 flex items-center justify-between gap-2 text-[10px] font-mono text-stone-500">
                     <span>TX: {tx.shortHash}</span>
                     <span>
-                      Phí {tx.feeSats.toLocaleString('en-US')} sat · {formatRelativeTimeVi(tx.timestamp)}
+                      {t('Phí', 'Fee')} {tx.feeSats.toLocaleString('en-US')} sat · {fmtRelTime(tx.timestamp)}
                     </span>
                   </div>
                 </a>

@@ -19,14 +19,8 @@ import {
   Timeframe,
   TradingSignal,
 } from '../engine/types';
-import {
-  formatCompactUsd,
-  formatFullDateTimeVi,
-  formatPct,
-  formatPrice,
-  formatRelativeTimeVi,
-  getTradingSessionVi,
-} from '../utils/format';
+import { useLocale } from '../i18n/LocaleContext';
+import { formatCompactUsd, formatPct, formatPrice } from '../utils/format';
 import { fetchJsonSafe } from '../utils/api';
 import { CandlestickChart } from './CandlestickChart';
 import { DerivativesCvdLiquidationPanel } from './DerivativesCvdLiquidationPanel';
@@ -83,6 +77,7 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
   onOpenPaperTrade,
   onOpenPriceAlert,
 }) => {
+  const { t, td, fmtFullDateTime, fmtRelTime, fmtSession } = useLocale();
   const [activeSymbol, setActiveSymbol] = useState(symbol);
   const [timeframe, setTimeframe] = useState<Timeframe>('1h');
   const [data, setData] = useState<CoinDeepData | null>(null);
@@ -153,11 +148,13 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#12100E] px-3 py-2 text-xs font-medium text-stone-200 hover:bg-stone-800 min-h-[42px]"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Quay lại</span>
+            <span>{t('Quay lại', 'Back')}</span>
           </button>
           <div>
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-              <h2 className="text-lg font-bold text-stone-100">Phân tích Chuyên sâu {activeSymbol}</h2>
+              <h2 className="text-lg font-bold text-stone-100">
+                {t(`Phân tích Chuyên sâu ${activeSymbol}`, `Deep Analysis · ${activeSymbol}`)}
+              </h2>
               {data?.coinQuality && (
                 <span
                   data-testid="coin-quality-verdict"
@@ -169,14 +166,17 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
                       : 'text-emerald-400'
                   }`}
                 >
-                  · Chất lượng {data.coinQuality.score}/100 ({data.coinQuality.verdict})
+                  · {t('Chất lượng', 'Quality')} {data.coinQuality.score}/100 ({td(data.coinQuality.verdict)})
                 </span>
               )}
             </div>
             <p className="text-xs text-stone-400">
               {data?.dataQuality
-                ? `Nguồn: ${data.dataQuality.source} · Trễ ${data.dataQuality.latencyMs}ms · Độ đầy đủ ${data.dataQuality.completenessPct}% · Cập nhật ${formatFullDateTimeVi(data.dataQuality.fetchedAt)}`
-                : 'Đang nạp dữ liệu đa khung thời gian'}
+                ? `${t('Nguồn', 'Source')}: ${data.dataQuality.source} · ${t('Trễ', 'Latency')} ${data.dataQuality.latencyMs}ms · ${t(
+                    'Độ đầy đủ',
+                    'Completeness'
+                  )} ${data.dataQuality.completenessPct}% · ${t('Cập nhật', 'Updated')} ${fmtFullDateTime(data.dataQuality.fetchedAt)}`
+                : t('Đang nạp dữ liệu đa khung thời gian', 'Loading multi-timeframe market feeds')}
             </p>
           </div>
         </div>
@@ -201,7 +201,10 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
 
       {loading && (
         <div className="rounded-xl border border-stone-800 bg-[#12100E] p-8 text-center text-sm text-stone-400">
-          Đang tải nến lịch sử, sổ lệnh và tính toán chỉ báo định lượng cho {activeSymbol}...
+          {t(
+            `Đang tải nến lịch sử, sổ lệnh và tính toán chỉ báo định lượng cho ${activeSymbol}...`,
+            `Loading OHLCV history, order book & quantitative indicators for ${activeSymbol}...`
+          )}
         </div>
       )}
 
@@ -216,7 +219,7 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
           {/* Ticker + Derivatives Top Strip */}
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
-              <div className="text-xs text-stone-400">Giá hiện tại</div>
+              <div className="text-xs text-stone-400">{t('Giá hiện tại', 'Spot Price')}</div>
               <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-50">
                 {formatPrice(effectivePrice)}
               </div>
@@ -248,8 +251,8 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
               </div>
               <div className="text-xs text-stone-400">
                 {data.ticker.fundingRate !== undefined && data.ticker.fundingRate > 0.0005
-                  ? 'Long đông đúc'
-                  : 'Cân bằng'}
+                  ? t('Long đông đúc', 'Crowded Longs')
+                  : t('Cân bằng', 'Balanced')}
               </div>
             </div>
 
@@ -264,14 +267,14 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
             </div>
 
             <div className="col-span-2 md:col-span-1 rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
-              <div className="text-xs text-stone-400">Sổ lệnh (Bid/Ask)</div>
+              <div className="text-xs text-stone-400">{t('Sổ lệnh (Bid/Ask)', 'Order Book (Bid/Ask)')}</div>
               <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
-                {data.orderBook ? `${data.orderBook.bidImbalancePct}% Mua` : 'N/A'}
+                {data.orderBook ? `${data.orderBook.bidImbalancePct}% ${t('Mua', 'Bid')}` : 'N/A'}
               </div>
               <div className="text-xs text-stone-400">
                 {data.orderBook
                   ? `Bid ${formatPrice(data.orderBook.bestBid)}`
-                  : 'Không có Order Book'}
+                  : t('Không có Order Book', 'No Order Book')}
               </div>
             </div>
           </div>
@@ -294,19 +297,25 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
                   />
                   <span>
                     {data.coinQuality.isJunk
-                      ? `Cảnh báo Anti-Junk AI: ${activeSymbol} bị phân loại COIN RÁC (${data.coinQuality.score}/100)`
-                      : `Lưu ý thanh khoản & cấu trúc: ${activeSymbol} (${data.coinQuality.score}/100 · ${data.coinQuality.verdict})`}
+                      ? t(
+                          `Cảnh báo Anti-Junk AI: ${activeSymbol} bị phân loại COIN RÁC (${data.coinQuality.score}/100)`,
+                          `Anti-Junk AI Warning: ${activeSymbol} classified as JUNK COIN (${data.coinQuality.score}/100)`
+                        )
+                      : t(
+                          `Lưu ý thanh khoản & cấu trúc: ${activeSymbol} (${data.coinQuality.score}/100 · ${data.coinQuality.verdict})`,
+                          `Liquidity & Structure Advisory: ${activeSymbol} (${data.coinQuality.score}/100 · ${td(data.coinQuality.verdict)})`
+                        )}
                   </span>
                 </div>
                 {data.coinQuality.flags.length > 0 && (
                   <span className="font-mono text-[11px] opacity-90">
-                    {data.coinQuality.flags.join(' · ')}
+                    {data.coinQuality.flags.map((fl) => td(fl)).join(' · ')}
                   </span>
                 )}
               </div>
               <ul className="list-disc pl-5 space-y-0.5 text-[11px] opacity-90">
                 {data.coinQuality.reasonsVi.map((reason, idx) => (
-                  <li key={idx}>{reason}</li>
+                  <li key={idx}>{td(reason)}</li>
                 ))}
               </ul>
             </div>
@@ -315,7 +324,7 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
           {/* Timeframe & AI Analysis Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-800 bg-[#12100E] p-3">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs text-stone-400 mr-1">Khung thời gian:</span>
+              <span className="text-xs text-stone-400 mr-1">{t('Khung thời gian:', 'Timeframe:')}</span>
               {TIMEFRAMES.map((tf) => (
                 <button
                   key={tf}
@@ -359,7 +368,11 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg nexus-cta-gold px-4 py-2 text-xs font-semibold disabled:opacity-50 min-h-[42px]"
               >
                 <Cpu className="w-4 h-4" />
-                <span>{isAnalyzing ? '15 Agents đang tranh luận...' : 'Tranh luận 7 vòng'}</span>
+                <span>
+                  {isAnalyzing
+                    ? t('15 Agents đang tranh luận...', '15 Agents debating...')
+                    : t('Tranh luận 7 vòng', '7-Round AI Debate')}
+                </span>
               </button>
             </div>
           </div>
@@ -371,7 +384,9 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
                 candles={syncedCandles}
                 signal={activeSignal}
                 symbol={activeSymbol}
+                timeframe={timeframe}
                 livePrice={effectivePrice}
+                vwap={data.primaryTech.vwap}
                 supportLevels={data.primaryTech.supportLevels}
                 resistanceLevels={data.primaryTech.resistanceLevels}
                 liquidationClusters={data.cvdLiquidation?.liquidation.clusters}
@@ -394,7 +409,9 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
 
             <div className="lg:col-span-4 rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-stone-800/80 pb-2.5">
-                <span className="text-sm font-semibold text-stone-100">Định giá Tín hiệu & Risk Gate</span>
+                <span className="text-sm font-semibold text-stone-100">
+                  {t('Định giá Tín hiệu & Risk Gate', 'Signal Valuation & Risk Gate')}
+                </span>
                 {activeSignal && (
                   <span
                     className={`font-mono text-sm font-bold ${
@@ -413,9 +430,9 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
               {activeSignal && (
                 <div className="space-y-2.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono tabular-nums text-stone-400">
-                    <span>Phát hiện: {formatFullDateTimeVi(activeSignal.detectedAt)}</span>
+                    <span>{t('Phát hiện:', 'Detected:')} {fmtFullDateTime(activeSignal.detectedAt)}</span>
                     <span>
-                      {formatRelativeTimeVi(activeSignal.detectedAt)} · {getTradingSessionVi(activeSignal.detectedAt)}
+                      {fmtRelTime(activeSignal.detectedAt)} · {fmtSession(activeSignal.detectedAt)}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2 font-mono tabular-nums">
@@ -455,13 +472,13 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
                   <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
                     <div className="flex items-center gap-1.5 font-semibold text-stone-200">
                       <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Risk Gate: {activeSignal.riskGateVerdict}</span>
+                      <span>Risk Gate: {td(activeSignal.riskGateVerdict)}</span>
                     </div>
-                    <p className="mt-1 text-stone-400 leading-relaxed">{activeSignal.riskGateNotes}</p>
+                    <p className="mt-1 text-stone-400 leading-relaxed">{td(activeSignal.riskGateNotes)}</p>
                   </div>
 
                   <div className="text-[11px] text-amber-300/90 leading-relaxed">
-                    {activeSignal.calibrationNotice}
+                    {td(activeSignal.calibrationNotice)}
                   </div>
 
                   <div className="flex flex-col gap-2">
@@ -486,7 +503,7 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
                         className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-2 text-xs font-semibold text-white min-h-[40px]"
                       >
                         <Crosshair className="w-3.5 h-3.5" />
-                        <span>Vào lệnh Mô phỏng</span>
+                        <span>{t('Vào lệnh Mô phỏng', 'Open Paper Trade')}</span>
                       </button>
                     )}
 
@@ -502,13 +519,16 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
                             zoneMax: activeSignal.entryZone.max,
                             targetPrice: effectivePrice * 0.985,
                             suggestedSide: activeSignal.direction === 'SHORT' ? 'SHORT' : 'LONG',
-                            note: `Theo dõi vùng vào lệnh ${activeSymbol} (${timeframe})`,
+                            note: t(
+                              `Theo dõi vùng vào lệnh ${activeSymbol} (${timeframe})`,
+                              `Watch entry zone for ${activeSymbol} (${timeframe})`
+                            ),
                           });
                         }}
                         className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-400/20 px-3 py-2 text-xs font-semibold text-amber-300 min-h-[38px]"
                       >
                         <Bell className="w-3.5 h-3.5" />
-                        <span>Đặt ngưỡng cảnh báo giá</span>
+                        <span>{t('Đặt ngưỡng cảnh báo giá', 'Set Price Alert')}</span>
                       </button>
                     )}
                   </div>
@@ -539,15 +559,17 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
           {/* Technical, Quant, Smart Money Breakdowns */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 text-xs space-y-2">
-              <h3 className="text-sm font-semibold text-stone-100">Phân tích Kỹ thuật & Đa khung</h3>
+              <h3 className="text-sm font-semibold text-stone-100">
+                {t('Phân tích Kỹ thuật & Đa khung', 'Multi-Timeframe Technicals')}
+              </h3>
               <div className="flex justify-between">
-                <span className="text-stone-400">Cấu trúc ({timeframe})</span>
-                <span className="font-mono text-stone-100">{data.primaryTech.structure}</span>
+                <span className="text-stone-400">{t(`Cấu trúc (${timeframe})`, `Structure (${timeframe})`)}</span>
+                <span className="font-mono text-stone-100">{td(data.primaryTech.structure)}</span>
               </div>
               {data.higherTech && (
                 <div className="flex justify-between">
-                  <span className="text-stone-400">Khung lớn ({data.higherTimeframe})</span>
-                  <span className="font-mono text-amber-300">{data.higherTech.structure}</span>
+                  <span className="text-stone-400">{t(`Khung lớn (${data.higherTimeframe})`, `HTF (${data.higherTimeframe})`)}</span>
+                  <span className="font-mono text-amber-300">{td(data.higherTech.structure)}</span>
                 </div>
               )}
               <div className="flex justify-between">
@@ -565,20 +587,26 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
               <div className="flex justify-between">
                 <span className="text-stone-400">BOS / CHoCH</span>
                 <span className="font-mono text-stone-100">
-                  {data.primaryTech.bosDetected} / {data.primaryTech.chochDetected}
+                  {td(data.primaryTech.bosDetected)} / {td(data.primaryTech.chochDetected)}
                 </span>
               </div>
-              <div className="pt-1 text-stone-300">Mẫu nến: {data.primaryTech.candlestickPattern}</div>
+              <div className="pt-1 text-stone-300">
+                {t('Mẫu nến:', 'Pattern:')} {td(data.primaryTech.candlestickPattern)}
+              </div>
             </div>
 
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 text-xs space-y-2">
-              <h3 className="text-sm font-semibold text-stone-100">Phân tích Định lượng (Quant)</h3>
+              <h3 className="text-sm font-semibold text-stone-100">
+                {t('Phân tích Định lượng (Quant)', 'Quantitative Metrics')}
+              </h3>
               <div className="flex justify-between">
-                <span className="text-stone-400">Cỡ mẫu nến</span>
-                <span className="font-mono text-stone-100">{data.quant.sampleSize} nến</span>
+                <span className="text-stone-400">{t('Cỡ mẫu nến', 'Candle Sample')}</span>
+                <span className="font-mono text-stone-100">
+                  {data.quant.sampleSize} {t('nến', 'bars')}
+                </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-stone-400">Biến động năm hóa</span>
+                <span className="text-stone-400">{t('Biến động năm hóa', 'Annualized Vol')}</span>
                 <span className="font-mono text-stone-100">{data.quant.annualizedVolatilityPct}%</span>
               </div>
               <div className="flex justify-between">
@@ -594,23 +622,28 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-stone-400">Xác suất tiếp diễn (Lịch sử)</span>
+                <span className="text-stone-400">{t('Xác suất tiếp diễn (Lịch sử)', 'Continuation Prob (Hist.)')}</span>
                 <span className="font-mono text-amber-300">
-                  Tăng {data.quant.historicalBullContinuationProb}% · Giảm {data.quant.historicalBearContinuationProb}%
+                  {t('Tăng', 'Bull')} {data.quant.historicalBullContinuationProb}% · {t('Giảm', 'Bear')}{' '}
+                  {data.quant.historicalBearContinuationProb}%
                 </span>
               </div>
-              <div className="pt-1 text-stone-400">Trạng thái: {data.quant.volatilityRegime}</div>
+              <div className="pt-1 text-stone-400">
+                {t('Trạng thái:', 'Regime:')} {td(data.quant.volatilityRegime)}
+              </div>
             </div>
 
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 text-xs space-y-2">
-              <h3 className="text-sm font-semibold text-stone-100">Smart Money & Thanh khoản</h3>
+              <h3 className="text-sm font-semibold text-stone-100">
+                {t('Smart Money & Thanh khoản', 'Smart Money & Liquidity')}
+              </h3>
               <div className="flex justify-between">
-                <span className="text-stone-400">Quét thanh khoản</span>
-                <span className="font-mono text-stone-100">{data.liquidity.liquiditySweep}</span>
+                <span className="text-stone-400">{t('Quét thanh khoản', 'Liquidity Sweep')}</span>
+                <span className="font-mono text-stone-100">{td(data.liquidity.liquiditySweep)}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-stone-400">Cảnh báo Bẫy giá</span>
-                <span className="font-mono text-amber-300">{data.liquidity.trapRisk}</span>
+                <span className="text-stone-400">{t('Cảnh báo Bẫy giá', 'Trap Risk')}</span>
+                <span className="font-mono text-amber-300">{td(data.liquidity.trapRisk)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-stone-400">Buy-side Pools</span>
@@ -625,11 +658,11 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-stone-400">Order Block gần nhất</span>
+                <span className="text-stone-400">{t('Order Block gần nhất', 'Nearest Order Block')}</span>
                 <span className="font-mono text-stone-200">
                   {data.liquidity.nearestOrderBlock
                     ? `${data.liquidity.nearestOrderBlock.type} (${formatPrice(data.liquidity.nearestOrderBlock.low)})`
-                    : 'Chưa rõ'}
+                    : t('Chưa rõ', 'None')}
                 </span>
               </div>
             </div>

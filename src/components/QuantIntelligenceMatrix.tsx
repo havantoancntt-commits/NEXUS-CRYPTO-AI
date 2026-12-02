@@ -1,6 +1,7 @@
 import React from 'react';
 import { Activity, Cpu, Gauge, ShieldAlert, TrendingUp } from 'lucide-react';
 import { QuantMetrics } from '../engine/types';
+import { useLocale } from '../i18n/LocaleContext';
 import { formatPrice } from '../utils/format';
 
 interface QuantIntelligenceMatrixProps {
@@ -9,10 +10,10 @@ interface QuantIntelligenceMatrixProps {
   currentPrice: number;
 }
 
-const HURST_LABEL: Record<'TRENDING_PERSISTENT' | 'RANDOM_WALK' | 'MEAN_REVERTING', string> = {
-  TRENDING_PERSISTENT: 'Xu hướng bền vững (Trend)',
-  RANDOM_WALK: 'Nhiễu ngẫu nhiên (Random Walk)',
-  MEAN_REVERTING: 'Đảo chiều cân bằng (Mean-Rev)',
+const HURST_LABEL: Record<'TRENDING_PERSISTENT' | 'RANDOM_WALK' | 'MEAN_REVERTING', { vi: string; en: string }> = {
+  TRENDING_PERSISTENT: { vi: 'Xu hướng bền vững (Trend)', en: 'Persistent Trend' },
+  RANDOM_WALK: { vi: 'Nhiễu ngẫu nhiên (Random Walk)', en: 'Random Walk Noise' },
+  MEAN_REVERTING: { vi: 'Đảo chiều cân bằng (Mean-Rev)', en: 'Mean-Reverting Regime' },
 };
 
 export const QuantIntelligenceMatrix: React.FC<QuantIntelligenceMatrixProps> = ({
@@ -20,6 +21,7 @@ export const QuantIntelligenceMatrix: React.FC<QuantIntelligenceMatrixProps> = (
   symbol,
   currentPrice,
 }) => {
+  const { locale, t } = useLocale();
   const adv = quant.advanced;
   if (!adv) return null;
 
@@ -29,14 +31,14 @@ export const QuantIntelligenceMatrix: React.FC<QuantIntelligenceMatrixProps> = (
   return (
     <section
       data-testid="quant-intelligence-matrix"
-      aria-label="Ma trận Thuật toán Định lượng Chuyên sâu"
+      aria-label={t('Ma trận Thuật toán Định lượng Chuyên sâu', 'Deep Quantitative Algorithm Matrix')}
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-3">
         <div className="flex items-center gap-2">
           <Cpu className="w-4 h-4 text-amber-400" />
           <h3 className="text-sm sm:text-base font-semibold text-stone-100">
-            Thuật toán Định lượng Thế hệ mới · {symbol}
+            {t('Thuật toán Định lượng Thế hệ mới', 'Next-Gen Quantitative Models')} · {symbol}
           </h3>
         </div>
         <div className="text-xs font-mono tabular-nums text-stone-400">
@@ -63,7 +65,7 @@ export const QuantIntelligenceMatrix: React.FC<QuantIntelligenceMatrixProps> = (
                 : 'text-amber-300'
             }`}
           >
-            {HURST_LABEL[adv.hurstRegime]}
+            {HURST_LABEL[adv.hurstRegime][locale]}
           </div>
         </div>
 
@@ -77,7 +79,7 @@ export const QuantIntelligenceMatrix: React.FC<QuantIntelligenceMatrixProps> = (
             {formatPrice(adv.kalmanFairValue)}
           </div>
           <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-400">
-            Lệch {adv.kalmanZScore >= 0 ? '+' : ''}
+            {t('Lệch', 'Dev')} {adv.kalmanZScore >= 0 ? '+' : ''}
             {adv.kalmanZScore.toFixed(2)}σ ({kalmanGapPct >= 0 ? '+' : ''}
             {kalmanGapPct.toFixed(2)}%)
           </div>
@@ -86,7 +88,7 @@ export const QuantIntelligenceMatrix: React.FC<QuantIntelligenceMatrixProps> = (
         {/* 3. Shannon Clarity & Kaufman Efficiency */}
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 flex flex-col justify-between">
           <div className="flex items-center justify-between text-stone-400">
-            <span>Độ rõ Tín hiệu</span>
+            <span>{t('Độ rõ Tín hiệu', 'Signal Clarity')}</span>
             <Gauge className="w-3.5 h-3.5 text-emerald-400" />
           </div>
           <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-amber-300">
@@ -100,7 +102,7 @@ export const QuantIntelligenceMatrix: React.FC<QuantIntelligenceMatrixProps> = (
         {/* 4. Garman-Klass & CVaR 95% */}
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 flex flex-col justify-between">
           <div className="flex items-center justify-between text-stone-400">
-            <span>Rủi ro Đuôi (CVaR 95%)</span>
+            <span>{t('Rủi ro Đuôi (CVaR 95%)', 'Tail Risk (CVaR 95%)')}</span>
             <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
           </div>
           <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-rose-300">
@@ -113,7 +115,7 @@ export const QuantIntelligenceMatrix: React.FC<QuantIntelligenceMatrixProps> = (
 
         {/* 5. Microstructure CVD & VWAP Z */}
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 flex flex-col justify-between">
-          <div className="text-stone-400">Áp lực Dòng lệnh (CVD)</div>
+          <div className="text-stone-400">{t('Áp lực Dòng lệnh (CVD)', 'Orderflow Bias (CVD)')}</div>
           <div
             className={`mt-1.5 text-lg font-bold font-mono tabular-nums ${
               adv.cvdFlowBias > 8
@@ -133,7 +135,7 @@ export const QuantIntelligenceMatrix: React.FC<QuantIntelligenceMatrixProps> = (
 
         {/* 6. Half-Kelly & BTC Beta/Alpha */}
         <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 flex flex-col justify-between">
-          <div className="text-stone-400">Vốn tối ưu Half-Kelly</div>
+          <div className="text-stone-400">{t('Vốn tối ưu Half-Kelly', 'Optimal Half-Kelly')}</div>
           <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-emerald-300">
             {adv.halfKellyPct.toFixed(2)}%
           </div>
@@ -142,7 +144,7 @@ export const QuantIntelligenceMatrix: React.FC<QuantIntelligenceMatrixProps> = (
               ? `β=${adv.btcBeta} · ρ=${adv.btcCorrelation} · α ${
                   (adv.idiosyncraticAlphaPct ?? 0) >= 0 ? '+' : ''
                 }${adv.idiosyncraticAlphaPct}%`
-              : 'Chuẩn tham chiếu BTC'}
+              : t('Chuẩn tham chiếu BTC', 'BTC Benchmark Asset')}
           </div>
         </div>
       </div>

@@ -3,6 +3,7 @@ import { Cpu, ExternalLink, MessageSquareWarning, Play, ShieldAlert } from 'luci
 import { AGENTS_CATALOG } from '../engine/agentsCatalog';
 import { AnalysisMode, DebateSession, Timeframe } from '../engine/types';
 import { formatTimeVi } from '../utils/format';
+import { useLocale } from '../i18n/LocaleContext';
 
 interface AgentsDebateViewProps {
   debates: DebateSession[];
@@ -15,6 +16,7 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
   onRunDebate,
   isAnalyzing,
 }) => {
+  const { locale, t, td } = useLocale();
   const [symbol, setSymbol] = useState('BTCUSDT');
   const [timeframe, setTimeframe] = useState<Timeframe>('1h');
   const [mode, setMode] = useState<AnalysisMode>('full_debate');
@@ -27,9 +29,14 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-stone-100">Chiến trường Phản biện Đa tác nhân (15 AI Agents)</h2>
+          <h2 className="text-lg font-bold text-stone-100">
+            {t('Chiến trường Phản biện Đa tác nhân (15 AI Agents)', 'Multi-Agent Adversarial Arena (15 AI Agents)')}
+          </h2>
           <p className="text-xs text-stone-400">
-            Các Agent phân tích độc lập, phản biện chéo 7 vòng và qua Cổng Kiểm soát Rủi ro trước khi tổng hợp tín hiệu
+            {t(
+              'Các Agent phân tích độc lập, phản biện chéo 7 vòng và qua Cổng Kiểm soát Rủi ro trước khi tổng hợp tín hiệu',
+              'Independent multi-agent intelligence, 7-round cross-examination, and Risk Gate veto before signal synthesis'
+            )}
           </p>
         </div>
         <div className="flex items-center gap-1 rounded-lg border border-stone-800 bg-[#12100E] p-1">
@@ -40,7 +47,7 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
               subTab === 'debate' ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
             }`}
           >
-            Phiên Tranh luận ({debates.length})
+            {t(`Phiên Tranh luận (${debates.length})`, `Debate Sessions (${debates.length})`)}
           </button>
           <button
             type="button"
@@ -49,7 +56,7 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
               subTab === 'catalog' ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
             }`}
           >
-            Hồ sơ 15 Agents
+            {t('Hồ sơ 15 Agents', '15 Agents Roster')}
           </button>
         </div>
       </div>
@@ -58,7 +65,7 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
       <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 flex flex-wrap items-end gap-3">
         <div>
           <label htmlFor="debate-symbol" className="block text-xs text-stone-400 mb-1">
-            Cặp giao dịch
+            {t('Cặp giao dịch', 'Trading Pair')}
           </label>
           <select
             id="debate-symbol"
@@ -74,7 +81,7 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
 
         <div>
           <label htmlFor="debate-tf" className="block text-xs text-stone-400 mb-1">
-            Khung thời gian
+            {t('Khung thời gian', 'Timeframe')}
           </label>
           <select
             id="debate-tf"
@@ -90,7 +97,7 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
 
         <div>
           <label htmlFor="debate-mode" className="block text-xs text-stone-400 mb-1">
-            Chế độ điều phối
+            {t('Chế độ điều phối', 'Orchestration Mode')}
           </label>
           <select
             id="debate-mode"
@@ -98,9 +105,9 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
             onChange={(e) => setMode(e.target.value as AnalysisMode)}
             className="rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 text-xs text-stone-100 min-h-[42px]"
           >
-            <option value="full_debate">Full Agent Debate (7 vòng)</option>
-            <option value="deep_analysis">Deep Analysis (Đa chiều)</option>
-            <option value="quick_scan">Quick Scan (Nhanh)</option>
+            <option value="full_debate">{t('Full Agent Debate (7 vòng)', 'Full Agent Debate (7 Rounds)')}</option>
+            <option value="deep_analysis">{t('Deep Analysis (Đa chiều)', 'Deep Analysis (Multi-Factor)')}</option>
+            <option value="quick_scan">{t('Quick Scan (Nhanh)', 'Quick Scan (Fast)')}</option>
           </select>
         </div>
 
@@ -115,7 +122,7 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
           className="inline-flex items-center gap-2 rounded-lg nexus-cta-gold px-4 py-2 text-xs font-semibold disabled:opacity-50 min-h-[42px]"
         >
           <Play className="w-4 h-4" />
-          <span>{isAnalyzing ? 'Đang kích hoạt 15 Agents...' : 'Khởi chạy Phiên Phản biện'}</span>
+          <span>{isAnalyzing ? t('Đang kích hoạt 15 Agents...', 'Activating 15 Agents...') : t('Khởi chạy Phiên Phản biện', 'Launch Agent Debate')}</span>
         </button>
       </div>
 
@@ -125,11 +132,15 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
             <div key={ag.id} className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-mono font-semibold text-amber-400">{ag.code} · {ag.category}</span>
-                {ag.hasVetoPower && <span className="text-rose-400 font-semibold">Quyền Phủ quyết</span>}
+                {ag.hasVetoPower && <span className="text-rose-400 font-semibold">{t('Quyền Phủ quyết', 'Veto Authority')}</span>}
               </div>
-              <h3 className="text-sm font-semibold text-stone-100">{ag.nameVi}</h3>
+              <h3 className="text-sm font-semibold text-stone-100">
+                {locale === 'en' ? ag.nameEn || ag.nameVi : ag.nameVi}
+              </h3>
               <p className="text-xs text-stone-400 leading-relaxed">{ag.descriptionVi}</p>
-              <div className="pt-1 text-[11px] text-stone-500">Đầu vào: {ag.inputsRequired.join(' · ')}</div>
+              <div className="pt-1 text-[11px] text-stone-500">
+                {t('Đầu vào:', 'Inputs:')} {ag.inputsRequired.join(' · ')}
+              </div>
             </div>
           ))}
         </div>
@@ -161,7 +172,7 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
               <div className="flex items-center gap-2">
                 <Cpu className="w-5 h-5 text-amber-400" />
                 <span className="text-sm font-bold text-stone-100">
-                  {activeSession.symbol} · {activeSession.timeframe.toUpperCase()} · Kết luận: {activeSession.finalSignal.direction}
+                  {activeSession.symbol} · {activeSession.timeframe.toUpperCase()} · {t('Kết luận:', 'Verdict:')} {activeSession.finalSignal.direction}
                 </span>
               </div>
               <span className="text-xs font-mono text-stone-400">
@@ -170,17 +181,17 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
                   ? `Gemini Multi-Agent (${activeSession.modelUsed ?? 'gemini-4-hydrogen'}${
                       activeSession.thinkingLevelUsed ? ` · ${activeSession.thinkingLevelUsed}` : ''
                     })`
-                  : 'Định lượng Cục bộ'}
+                  : t('Định lượng Cục bộ', 'Local Quantitative Engine')}
               </span>
             </div>
             <p className="text-xs text-stone-300">{activeSession.aiStatusMessage}</p>
             <div className="text-xs text-amber-300">
-              Rủi ro chưa giải quyết: {activeSession.unresolvedRisks.join(' · ')}
+              {t('Rủi ro chưa giải quyết:', 'Unresolved Risks:')} {activeSession.unresolvedRisks.join(' · ')}
             </div>
             {activeSession.groundingSources && activeSession.groundingSources.length > 0 && (
               <div className="pt-2 border-t border-stone-800/80 space-y-1.5">
                 <div className="text-[11px] font-medium text-amber-300">
-                  Nguồn xác thực Web thời gian thực (Google Search Grounding):
+                  {t('Nguồn xác thực Web thời gian thực (Google Search Grounding):', 'Real-Time Web Grounding Sources:')}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {activeSession.groundingSources.map((src, idx) => (
@@ -205,9 +216,11 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
             {activeSession.rounds.map((r) => (
               <div key={r.roundNumber} className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-2">
-                  <h4 className="text-sm font-semibold text-amber-300">{r.titleVi}</h4>
+                  <h4 className="text-sm font-semibold text-amber-300">
+                    {locale === 'en' ? `Round ${r.roundNumber}: ${r.titleEn || td(r.titleVi)}` : r.titleVi}
+                  </h4>
                   <span className="text-[11px] font-mono text-stone-400">
-                    Tham gia: {r.participants.join(', ')}
+                    {t('Tham gia:', 'Participants:')} {r.participants.join(', ')}
                   </span>
                 </div>
                 <p className="text-xs text-stone-200 leading-relaxed">{r.summary}</p>
@@ -218,10 +231,12 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
                       <div key={idx} className="rounded-lg border border-amber-500/30 bg-amber-950/15 p-3 text-xs space-y-1">
                         <div className="flex items-center gap-1.5 font-semibold text-amber-300">
                           <MessageSquareWarning className="w-4 h-4" />
-                          <span>Mâu thuẫn: {c.topic} (Mức độ: {c.severity})</span>
+                          <span>
+                            {t('Mâu thuẫn:', 'Conflict:')} {c.topic} ({t('Mức độ:', 'Severity:')} {td(c.severity)})
+                          </span>
                         </div>
-                        <div className="text-stone-300">• Luồng A: {c.sideA}</div>
-                        <div className="text-stone-300">• Luồng B: {c.sideB}</div>
+                        <div className="text-stone-300">• {t('Luồng A:', 'Thesis A:')} {c.sideA}</div>
+                        <div className="text-stone-300">• {t('Luồng B:', 'Thesis B:')} {c.sideB}</div>
                       </div>
                     ))}
                   </div>
@@ -245,9 +260,14 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
       ) : (
         <div className="rounded-xl border border-stone-800 bg-[#12100E] p-8 text-center space-y-2">
           <ShieldAlert className="w-8 h-8 text-stone-500 mx-auto" />
-          <div className="text-sm font-semibold text-stone-200">Chưa có phiên tranh luận nào</div>
+          <div className="text-sm font-semibold text-stone-200">
+            {t('Chưa có phiên tranh luận nào', 'No debate sessions yet')}
+          </div>
           <p className="text-xs text-stone-400 max-w-md mx-auto">
-            Hệ thống không tạo tranh luận giả tĩnh. Hãy chọn một cặp giao dịch ở thanh công cụ phía trên và nhấn &ldquo;Khởi chạy Phiên Phản biện&rdquo; để 15 Agents phân tích dữ liệu thật.
+            {t(
+              'Hệ thống không tạo tranh luận giả tĩnh. Hãy chọn một cặp giao dịch ở thanh công cụ phía trên và nhấn "Khởi chạy Phiên Phản biện" để 15 Agents phân tích dữ liệu thật.',
+              'We never fabricate mock debates. Select a pair above and click "Launch Agent Debate" for real-time 15-Agent analysis.'
+            )}
           </p>
         </div>
       )}

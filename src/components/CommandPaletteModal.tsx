@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { ScannerRow } from '../engine/types';
+import { useLocale } from '../i18n/LocaleContext';
 import { formatPct, formatPrice } from '../utils/format';
 
 export type CommandAction =
@@ -53,6 +54,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   scannerRows,
   onExecute,
 }) => {
+  const { locale, t, td } = useLocale();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -72,89 +74,89 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const staticActions: PaletteItem[] = [
       {
         id: 'nav-overview',
-        group: 'Điều hướng nhanh',
-        label: 'Tổng quan & Dự báo Biến động D3.js',
-        sublabel: 'Market Regime, 15 Agents & Volatility Forecast 24h',
+        group: t('Điều hướng nhanh', 'Quick Navigation'),
+        label: t('Tổng quan & Dự báo Biến động D3.js', 'Overview & D3.js Volatility Forecast'),
+        sublabel: 'Market Regime, 15 AI Agents & 24h Volatility Forecast',
         icon: LayoutDashboard,
         action: { type: 'tab', tab: 'overview' },
       },
       {
         id: 'nav-scanner',
-        group: 'Điều hướng nhanh',
-        label: 'Market Scanner Đa sàn',
-        sublabel: 'Quét 60+ cặp thanh khoản theo thời gian thực',
+        group: t('Điều hướng nhanh', 'Quick Navigation'),
+        label: t('Market Scanner Đa sàn', 'Multi-Exchange Market Scanner'),
+        sublabel: t('Quét 60+ cặp thanh khoản theo thời gian thực', 'Scan 60+ liquid pairs in real time'),
         icon: Radar,
         action: { type: 'tab', tab: 'scanner', subTab: 'table' },
       },
       {
         id: 'nav-heatmap',
-        group: 'Điều hướng nhanh',
-        label: 'Bản đồ nhiệt Khối Top 50 (D3.js Heatmap)',
-        sublabel: 'Treemap theo khối lượng 24h & màu sắc biến động 24h',
+        group: t('Điều hướng nhanh', 'Quick Navigation'),
+        label: t('Bản đồ nhiệt Khối Top 50 (D3.js Heatmap)', 'Top 50 Volume Treemap (D3.js Heatmap)'),
+        sublabel: t('Treemap theo khối lượng 24h & màu sắc biến động 24h', 'Treemap sized by 24h volume & colored by 24h return'),
         icon: LayoutGrid,
         action: { type: 'tab', tab: 'scanner', subTab: 'heatmap' },
       },
       {
         id: 'nav-signals',
-        group: 'Điều hướng nhanh',
+        group: t('Điều hướng nhanh', 'Quick Navigation'),
         label: 'Signals & Backtest Engine',
-        sublabel: 'Theo dõi MFE/MAE, hiệu suất thực tế & mô phỏng lịch sử',
+        sublabel: t('Theo dõi MFE/MAE, hiệu suất thực tế & mô phỏng lịch sử', 'Live MFE/MAE ledger & historical simulation'),
         icon: Signal,
         action: { type: 'tab', tab: 'signals' },
       },
       {
         id: 'nav-agents',
-        group: 'Điều hướng nhanh',
-        label: '15 AI Agents — Phản biện 7 vòng',
-        sublabel: 'Xem phiên tranh luận và kiểm định đồng thuận',
+        group: t('Điều hướng nhanh', 'Quick Navigation'),
+        label: t('15 AI Agents — Phản biện 7 vòng', '15 AI Agents — 7-Round Debate'),
+        sublabel: t('Xem phiên tranh luận và kiểm định đồng thuận', 'Inspect consensus debates and risk veto'),
         icon: Cpu,
         action: { type: 'tab', tab: 'agents' },
       },
       {
         id: 'nav-paper',
-        group: 'Công cụ Thực thi',
-        label: 'Giao dịch Mô phỏng (Paper Trading)',
-        sublabel: 'Đặt lệnh Market/Limit theo giá thị trường trực tiếp',
+        group: t('Công cụ Thực thi', 'Execution Tools'),
+        label: t('Giao dịch Mô phỏng (Paper Trading)', 'Paper Trading Terminal'),
+        sublabel: t('Đặt lệnh Market/Limit theo giá thị trường trực tiếp', 'Execute Market/Limit orders against live market prices'),
         icon: CandlestickChart,
         action: { type: 'tab', tab: 'workspace', subTab: 'paper' },
       },
       {
         id: 'nav-alerts',
-        group: 'Công cụ Thực thi',
-        label: 'Ngưỡng Cảnh báo Giá & Push Notifications',
-        sublabel: 'Quản lý quy tắc ngưỡng giá và lịch sử thông báo đẩy',
+        group: t('Công cụ Thực thi', 'Execution Tools'),
+        label: t('Ngưỡng Cảnh báo Giá & Push Notifications', 'Price Alerts & Push Notifications'),
+        sublabel: t('Quản lý quy tắc ngưỡng giá và lịch sử thông báo đẩy', 'Manage threshold rules & alert history'),
         icon: Bell,
         action: { type: 'tab', tab: 'workspace', subTab: 'alerts' },
       },
       {
         id: 'nav-workspace-3d',
-        group: 'Công cụ Thực thi',
-        label: 'Không gian Lõi 3D / Danh mục & Rủi ro',
-        sublabel: 'Biểu đồ phân bổ tài sản và tính khối lượng lệnh',
+        group: t('Công cụ Thực thi', 'Execution Tools'),
+        label: t('Không gian Lõi 3D / Danh mục & Rủi ro', '3D Core Space / Portfolio & Risk'),
+        sublabel: t('Biểu đồ phân bổ tài sản và tính khối lượng lệnh', 'Asset allocation & position sizing calculator'),
         icon: Box,
         action: { type: 'tab', tab: 'workspace', subTab: '3d' },
       },
       {
         id: 'nav-workspace-correlation',
-        group: 'Công cụ Thực thi',
-        label: 'Workspace — Ma trận Tương quan & Rủi ro Hệ thống',
-        sublabel: 'Đo lường đồng pha đa tài sản, N_eff & trùng lặp vị thế',
+        group: t('Công cụ Thực thi', 'Execution Tools'),
+        label: t('Workspace — Ma trận Tương quan & Rủi ro Hệ thống', 'Workspace — Correlation Matrix & Systemic Risk'),
+        sublabel: t('Đo lường đồng pha đa tài sản, N_eff & trùng lặp vị thế', 'Multi-asset co-movement, N_eff & exposure overlap'),
         icon: Network,
         action: { type: 'tab', tab: 'workspace', subTab: 'correlation' },
       },
       {
         id: 'act-refresh',
-        group: 'Tác vụ Hệ thống',
-        label: 'Quét lại toàn bộ thị trường ngay',
-        sublabel: 'Đồng bộ lại Binance · Bybit · OKX & RSS',
+        group: t('Tác vụ Hệ thống', 'System Actions'),
+        label: t('Quét lại toàn bộ thị trường ngay', 'Rescan Full Market Now'),
+        sublabel: t('Đồng bộ lại Binance · Bybit · OKX & RSS', 'Sync Binance · Bybit · OKX & RSS feeds'),
         icon: RefreshCw,
         action: { type: 'refresh' },
       },
       {
         id: 'act-debate-btc',
-        group: 'Tác vụ Hệ thống',
-        label: 'Chạy Tranh luận 7 vòng cho BTCUSDT',
-        sublabel: 'Kích hoạt 15 AI Agents phân tích BTC khung 1H',
+        group: t('Tác vụ Hệ thống', 'System Actions'),
+        label: t('Chạy Tranh luận 7 vòng cho BTCUSDT', 'Run 7-Round AI Debate on BTCUSDT'),
+        sublabel: t('Kích hoạt 15 AI Agents phân tích BTC khung 1H', 'Launch 15-Agent BTC 1H analysis'),
         icon: Activity,
         action: { type: 'debate', symbol: 'BTCUSDT' },
       },
@@ -164,11 +166,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const eligibleRows = scannerRows.filter((row) => allowJunkInSearch || !row.coinQuality?.isJunk);
     const coinItems: PaletteItem[] = eligibleRows.slice(0, 50).map((row) => ({
       id: `coin-${row.ticker.symbol}`,
-      group: 'Phân tích Cặp tiền tệ',
+      group: t('Phân tích Cặp tiền tệ', 'Pair Deep Dive'),
       label: `${row.ticker.baseAsset}/USDT`,
       sublabel: row.coinQuality?.isJunk
-        ? `[Coin rác · ${row.coinQuality.score}/100] ${row.coinQuality.flags[0] || 'Thanh khoản yếu'}`
-        : `${row.preliminaryBias} · RSI ${row.rsi14} · Xu hướng ${row.trend1h}`,
+        ? `[${t('Coin rác', 'Junk Coin')} · ${row.coinQuality.score}/100] ${td(row.coinQuality.flags[0]) || t('Thanh khoản yếu', 'Thin liquidity')}`
+        : `${row.preliminaryBias} · RSI ${row.rsi14} · ${t('Xu hướng', 'Trend')} ${td(row.trend1h)}`,
       rightText: `${formatPrice(row.ticker.price)} (${formatPct(row.ticker.priceChange24hPct)})`,
       rightTone: row.ticker.priceChange24hPct >= 0 ? 'up' : 'down',
       icon: ArrowRight,
@@ -186,7 +188,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         );
       })
       .slice(0, 14);
-  }, [query, scannerRows]);
+  }, [query, scannerRows, locale, t, td]);
 
   useEffect(() => {
     setActiveIndex((prev) => Math.min(prev, Math.max(0, items.length - 1)));
@@ -215,7 +217,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         <motion.div
           role="dialog"
           aria-modal="true"
-          aria-label="Bảng lệnh tìm nhanh"
+          aria-label={t('Bảng lệnh tìm nhanh', 'Command Palette')}
           data-testid="command-palette-modal"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -240,14 +242,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Tìm nhanh mã coin (BTC, ETH, SOL...) hoặc chuyển tính năng..."
-                aria-label="Tìm nhanh mã coin hoặc tính năng"
+                placeholder={t('Tìm nhanh mã coin (BTC, ETH, SOL...) hoặc chuyển tính năng...', 'Search coin (BTC, ETH, SOL...) or jump to view...')}
+                aria-label={t('Tìm nhanh mã coin hoặc tính năng', 'Search coin or feature')}
                 className="flex-1 bg-transparent text-sm text-stone-100 placeholder:text-stone-500 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="Đóng bảng lệnh"
+                aria-label={t('Đóng bảng lệnh', 'Close command palette')}
                 className="rounded-md p-1 text-stone-400 hover:bg-stone-800 hover:text-stone-100"
               >
                 <X className="h-4 w-4" />
@@ -257,7 +259,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             <div className="max-h-[360px] overflow-y-auto divide-y divide-stone-800/60 p-2">
               {items.length === 0 ? (
                 <div className="py-10 text-center text-xs text-stone-400">
-                  Không tìm thấy lệnh hoặc mã tài sản phù hợp với &ldquo;{query}&rdquo;.
+                  {t('Không tìm thấy lệnh hoặc mã tài sản phù hợp với', 'No matching commands or assets found for')} &ldquo;{query}&rdquo;.
                 </div>
               ) : (
                 items.map((item, idx) => {
@@ -305,7 +307,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             </div>
 
             <div className="flex items-center justify-between border-t border-stone-800 bg-[#0A0908] px-4 py-2 text-[11px] text-stone-400">
-              <span>↑↓ chọn · Enter mở · Esc đóng</span>
+              <span>{t('↑↓ chọn · Enter mở · Esc đóng', '↑↓ navigate · Enter open · Esc close')}</span>
               <span className="font-mono text-amber-300/80">⌘K / Ctrl+K</span>
             </div>
           </motion.div>
