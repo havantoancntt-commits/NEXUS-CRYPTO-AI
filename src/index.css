@@ -1,0 +1,223 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --ease-expo-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+    /* Warm Sovereign Obsidian & Satin Amber-Gold Palette */
+    --nexus-canvas: #0A0908;
+    --nexus-surface: #12100E;
+    --nexus-surface-elevated: #171411;
+    --nexus-border: #26211B;
+    --nexus-amber: #F59E0B;
+    --nexus-amber-soft: #FBBF24;
+    --nexus-amber-muted: rgba(245, 158, 11, 0.14);
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--nexus-canvas);
+    color: #F5F5F4;
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+    letter-spacing: -0.015em;
+  }
+
+  .font-mono, .tabular-nums {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button, a, select, input, textarea {
+    transition-timing-function: var(--ease-expo-out);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid rgba(245, 158, 11, 0.72);
+    outline-offset: 2px;
+  }
+}
+
+/* Warm Obsidian Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0A0908;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #29241E;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #443B2F;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Institutional Satin Surface & Specular Hairline */
+.nexus-panel {
+  position: relative;
+  background: linear-gradient(180deg, rgba(24, 21, 18, 0.94) 0%, rgba(16, 14, 12, 0.98) 100%);
+  box-shadow: inset 0 1px 0 rgba(251, 191, 36, 0.06);
+}
+
+/* Compositor-only interactive micro-feedback with subtle warm sheen */
+.nexus-interactive-card {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+.nexus-interactive-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(280px circle at 50% 0%, rgba(245, 158, 11, 0.08), transparent 70%);
+  transition: opacity 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.nexus-interactive-card:hover {
+  transform: translateY(-1.5px);
+  box-shadow: 0 10px 26px -14px rgba(245, 158, 11, 0.22);
+}
+
+.nexus-interactive-card:hover::after {
+  opacity: 1;
+}
+
+.nexus-interactive-card:active {
+  transform: scale(0.99);
+}
+
+.nexus-pressable {
+  transition:
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 160ms ease;
+}
+
+.nexus-pressable:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+/* Satin Gold Primary CTA — calm warmth, crisp obsidian ink */
+.nexus-cta-gold {
+  background: linear-gradient(180deg, #FBBF24 0%, #E59412 100%);
+  color: #0C0A09;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 6px 18px -8px rgba(245, 158, 11, 0.45);
+}
+
+.nexus-cta-gold:hover:not(:disabled) {
+  background: linear-gradient(180deg, #FCD34D 0%, #F59E0B 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 8px 22px -8px rgba(245, 158, 11, 0.55);
+}
+
+/* Shimmer skeleton (compositor transform only, warm amber tint) */
+@keyframes nexus-shimmer-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.nexus-skeleton {
+  position: relative;
+  overflow: hidden;
+}
+
+.nexus-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(245, 158, 11, 0.08) 50%,
+    transparent 100%
+  );
+  animation: nexus-shimmer-slide 1.45s infinite ease-in-out;
+}
+
+/* Live WebSocket price tick flash */
+@keyframes nexus-tick-up {
+  0% {
+    color: #34D399;
+  }
+  100% {
+    color: inherit;
+  }
+}
+
+@keyframes nexus-tick-down {
+  0% {
+    color: #FB7185;
+  }
+  100% {
+    color: inherit;
+  }
+}
+
+.nexus-flash-up {
+  animation: nexus-tick-up 600ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.nexus-flash-down {
+  animation: nexus-tick-down 600ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .nexus-interactive-card:hover,
+  .nexus-interactive-card:active,
+  .nexus-pressable:active:not(:disabled) {
+    transform: none;
+    box-shadow: none;
+  }
+  .nexus-interactive-card:hover::after {
+    opacity: 0;
+  }
+  .nexus-skeleton::after,
+  .nexus-flash-up,
+  .nexus-flash-down {
+    animation: none;
+  }
+}

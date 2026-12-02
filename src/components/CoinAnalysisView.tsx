@@ -1,0 +1,653 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowLeft, Bell, Cpu, Crosshair, Layers, ShieldAlert, Zap } from 'lucide-react';
+import { applyLiveTickToCandles } from '../engine/candlestick';
+import {
+  AnalysisMode,
+  CoinQualityAssessment,
+  CvdAndLiquidationOverview,
+  DataQualityReport,
+  DebateSession,
+  GlobalMarketOverview,
+  LiquidityMetrics,
+  MacroContextSummary,
+  MarketTicker,
+  NewsItem,
+  OHLCV,
+  OrderBookSnapshot,
+  QuantMetrics,
+  TechnicalMetrics,
+  Timeframe,
+  TradingSignal,
+} from '../engine/types';
+import {
+  formatCompactUsd,
+  formatFullDateTimeVi,
+  formatPct,
+  formatPrice,
+  formatRelativeTimeVi,
+  getTradingSessionVi,
+} from '../utils/format';
+import { fetchJsonSafe } from '../utils/api';
+import { CandlestickChart } from './CandlestickChart';
+import { DerivativesCvdLiquidationPanel } from './DerivativesCvdLiquidationPanel';
+import { LongTermRegressionPanel } from './LongTermRegressionPanel';
+import { OrderBookMicrostructurePanel } from './OrderBookMicrostructurePanel';
+import { PaperOrderDraft } from './PaperTradingView';
+import { PriceAlertDraft } from './PriceAlertsManagerView';
+import { QuantIntelligenceMatrix } from './QuantIntelligenceMatrix';
+import { PriceForecastD3Chart } from './PriceForecastD3Chart';
+import { VolatilityForecastD3Chart } from './VolatilityForecastD3Chart';
+
+interface CoinDeepData {
+  ticker: MarketTicker;
+  timeframe: Timeframe;
+  higherTimeframe: Timeframe;
+  candles: OHLCV[];
+  orderBook: OrderBookSnapshot | null;
+  primaryTech: TechnicalMetrics;
+  higherTech?: TechnicalMetrics;
+  quant: QuantMetrics;
+  liquidity: LiquidityMetrics;
+  global: GlobalMarketOverview;
+  macroContext?: MacroContextSummary | null;
+  cvdLiquidation?: CvdAndLiquidationOverview | null;
+  preliminarySignal: TradingSignal;
+  coinQuality?: CoinQualityAssessment | null;
+  relevantNews: NewsItem[];
+  dataQuality: DataQualityReport;
+}
+
+interface CoinAnalysisViewProps {
+  symbol: string;
+  livePrice?: number;
+  onBack: () => void;
+  onRunAgentAnalysis: (symbol: string, timeframe: Timeframe, mode: AnalysisMode) => Promise<DebateSession | null>;
+  isAnalyzing: boolean;
+  latestDebate: DebateSession | null;
+  onOpenDebateTab: () => void;
+  onOpenPaperTrade?: (draft: PaperOrderDraft) => void;
+  onOpenPriceAlert?: (draft: PriceAlertDraft) => void;
+}
+
+const POPULAR_COINS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'LINKUSDT', 'AVAXUSDT', 'DOGEUSDT'];
+const TIMEFRAMES: Timeframe[] = ['15m', '30m', '1h', '4h', '1d'];
+
+export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
+  symbol,
+  livePrice,
+  onBack,
+  onRunAgentAnalysis,
+  isAnalyzing,
+  latestDebate,
+  onOpenDebateTab,
+  onOpenPaperTrade,
+  onOpenPriceAlert,
+}) => {
+  const [activeSymbol, setActiveSymbol] = useState(symbol);
+  const [timeframe, setTimeframe] = useState<Timeframe>('1h');
+  const [data, setData] = useState<CoinDeepData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveSymbol(symbol);
+  }, [symbol]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    fetchJsonSafe<CoinDeepData>(
+      `/api/market/coin/${activeSymbol}?timeframe=${timeframe}`,
+      undefined,
+      'Không thể tải dữ liệu phân tích coin'
+    )
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : 'Lỗi kết nối');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSymbol, timeframe]);
+
+  const effectivePrice = useMemo(() => {
+    if (!data) return 0;
+    return typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0 && activeSymbol === symbol
+      ? livePrice
+      : data.ticker.price;
+  }, [data, livePrice, activeSymbol, symbol]);
+
+  const activeSignal = useMemo(() => {
+    const freshDebate =
+      latestDebate &&
+      latestDebate.symbol === activeSymbol &&
+      latestDebate.timeframe === timeframe &&
+      Date.now() - latestDebate.completedAt < 4 * 3_600_000 &&
+      (effectivePrice <= 0 ||
+        Math.abs(latestDebate.finalSignal.referencePrice - effectivePrice) / effectivePrice <= 0.03);
+    return freshDebate ? latestDebate.finalSignal : data?.preliminarySignal ?? null;
+  }, [latestDebate, activeSymbol, timeframe, effectivePrice, data]);
+
+  const syncedCandles = useMemo(() => {
+    if (!data) return [];
+    if (effectivePrice > 0 && data.candles.length > 0) {
+      return applyLiveTickToCandles(data.candles, effectivePrice, timeframe);
+    }
+    return data.candles;
+  }, [data, effectivePrice, timeframe]);
+
+  return (
+    <div className="space-y-5">
+      {/* Header & Quick Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#12100E] px-3 py-2 text-xs font-medium text-stone-200 hover:bg-stone-800 min-h-[42px]"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Quay lại</span>
+          </button>
+          <div>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+              <h2 className="text-lg font-bold text-stone-100">Phân tích Chuyên sâu {activeSymbol}</h2>
+              {data?.coinQuality && (
+                <span
+                  data-testid="coin-quality-verdict"
+                  className={`text-xs font-mono tabular-nums font-semibold ${
+                    data.coinQuality.verdict === 'COIN RÁC'
+                      ? 'text-rose-400'
+                      : data.coinQuality.verdict === 'CẢNH BÁO RỦI RO'
+                      ? 'text-amber-300'
+                      : 'text-emerald-400'
+                  }`}
+                >
+                  · Chất lượng {data.coinQuality.score}/100 ({data.coinQuality.verdict})
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-stone-400">
+              {data?.dataQuality
+                ? `Nguồn: ${data.dataQuality.source} · Trễ ${data.dataQuality.latencyMs}ms · Độ đầy đủ ${data.dataQuality.completenessPct}% · Cập nhật ${formatFullDateTimeVi(data.dataQuality.fetchedAt)}`
+                : 'Đang nạp dữ liệu đa khung thời gian'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto">
+          {POPULAR_COINS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => setActiveSymbol(c)}
+              className={`px-2.5 py-1.5 rounded-md text-xs font-mono font-medium whitespace-nowrap min-h-[36px] ${
+                activeSymbol === c
+                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45'
+                  : 'bg-[#12100E] border border-stone-800 text-stone-400 hover:text-stone-100'
+              }`}
+            >
+              {c.replace('USDT', '')}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {loading && (
+        <div className="rounded-xl border border-stone-800 bg-[#12100E] p-8 text-center text-sm text-stone-400">
+          Đang tải nến lịch sử, sổ lệnh và tính toán chỉ báo định lượng cho {activeSymbol}...
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-950/20 p-4 text-sm text-rose-200">
+          {error}
+        </div>
+      )}
+
+      {!loading && data && (
+        <>
+          {/* Ticker + Derivatives Top Strip */}
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+            <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
+              <div className="text-xs text-stone-400">Giá hiện tại</div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-50">
+                {formatPrice(effectivePrice)}
+              </div>
+              <div
+                className={`text-xs font-mono tabular-nums ${
+                  data.ticker.priceChange24hPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {formatPct(data.ticker.priceChange24hPct)} (24h)
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
+              <div className="text-xs text-stone-400">Volume 24h</div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
+                {formatCompactUsd(data.ticker.volume24hQuote)}
+              </div>
+              <div className="text-xs text-stone-400 font-mono">
+                Spread {(data.ticker.spreadPct ?? 0).toFixed(3)}%
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
+              <div className="text-xs text-stone-400">Funding Rate</div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-300">
+                {data.ticker.fundingRate !== undefined
+                  ? `${(data.ticker.fundingRate * 100).toFixed(4)}%`
+                  : 'N/A'}
+              </div>
+              <div className="text-xs text-stone-400">
+                {data.ticker.fundingRate !== undefined && data.ticker.fundingRate > 0.0005
+                  ? 'Long đông đúc'
+                  : 'Cân bằng'}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
+              <div className="text-xs text-stone-400">Open Interest</div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
+                {data.ticker.openInterestUsd ? formatCompactUsd(data.ticker.openInterestUsd) : 'N/A'}
+              </div>
+              <div className="text-xs text-stone-400 font-mono">
+                L/S Ratio: {data.ticker.longShortRatio ? data.ticker.longShortRatio.toFixed(2) : '—'}
+              </div>
+            </div>
+
+            <div className="col-span-2 md:col-span-1 rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
+              <div className="text-xs text-stone-400">Sổ lệnh (Bid/Ask)</div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
+                {data.orderBook ? `${data.orderBook.bidImbalancePct}% Mua` : 'N/A'}
+              </div>
+              <div className="text-xs text-stone-400">
+                {data.orderBook
+                  ? `Bid ${formatPrice(data.orderBook.bestBid)}`
+                  : 'Không có Order Book'}
+              </div>
+            </div>
+          </div>
+
+          {data.coinQuality && data.coinQuality.verdict !== 'ĐẠT CHUẨN' && (
+            <div
+              data-testid="coin-quality-warning-banner"
+              className={`rounded-xl border p-3.5 text-xs space-y-1.5 ${
+                data.coinQuality.isJunk
+                  ? 'border-rose-500/45 bg-rose-950/20 text-rose-100'
+                  : 'border-amber-500/40 bg-amber-950/15 text-amber-100'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold">
+                  <ShieldAlert
+                    className={`w-4 h-4 shrink-0 ${
+                      data.coinQuality.isJunk ? 'text-rose-400' : 'text-amber-400'
+                    }`}
+                  />
+                  <span>
+                    {data.coinQuality.isJunk
+                      ? `Cảnh báo Anti-Junk AI: ${activeSymbol} bị phân loại COIN RÁC (${data.coinQuality.score}/100)`
+                      : `Lưu ý thanh khoản & cấu trúc: ${activeSymbol} (${data.coinQuality.score}/100 · ${data.coinQuality.verdict})`}
+                  </span>
+                </div>
+                {data.coinQuality.flags.length > 0 && (
+                  <span className="font-mono text-[11px] opacity-90">
+                    {data.coinQuality.flags.join(' · ')}
+                  </span>
+                )}
+              </div>
+              <ul className="list-disc pl-5 space-y-0.5 text-[11px] opacity-90">
+                {data.coinQuality.reasonsVi.map((reason, idx) => (
+                  <li key={idx}>{reason}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Timeframe & AI Analysis Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-800 bg-[#12100E] p-3">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-stone-400 mr-1">Khung thời gian:</span>
+              {TIMEFRAMES.map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => setTimeframe(tf)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-mono font-semibold min-h-[38px] ${
+                    timeframe === tf ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'bg-[#0A0908] text-stone-300 hover:bg-stone-800'
+                  }`}
+                >
+                  {tf.toUpperCase()}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isAnalyzing}
+                onClick={() => onRunAgentAnalysis(activeSymbol, timeframe, 'quick_scan')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 text-xs font-medium text-stone-200 hover:bg-stone-800 disabled:opacity-50 min-h-[42px]"
+              >
+                <Zap className="w-3.5 h-3.5 text-amber-400" />
+                <span>Quick Scan</span>
+              </button>
+              <button
+                type="button"
+                disabled={isAnalyzing}
+                onClick={() => onRunAgentAnalysis(activeSymbol, timeframe, 'deep_analysis')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-300 hover:bg-amber-400/20 disabled:opacity-50 min-h-[42px]"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Deep Analysis</span>
+              </button>
+              <button
+                type="button"
+                disabled={isAnalyzing}
+                onClick={async () => {
+                  const res = await onRunAgentAnalysis(activeSymbol, timeframe, 'full_debate');
+                  if (res) onOpenDebateTab();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg nexus-cta-gold px-4 py-2 text-xs font-semibold disabled:opacity-50 min-h-[42px]"
+              >
+                <Cpu className="w-4 h-4" />
+                <span>{isAnalyzing ? '15 Agents đang tranh luận...' : 'Tranh luận 7 vòng'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Chart + Signal & Risk Card */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-8">
+              <CandlestickChart
+                candles={syncedCandles}
+                signal={activeSignal}
+                symbol={activeSymbol}
+                livePrice={effectivePrice}
+                supportLevels={data.primaryTech.supportLevels}
+                resistanceLevels={data.primaryTech.resistanceLevels}
+                liquidationClusters={data.cvdLiquidation?.liquidation.clusters}
+                onCreatePriceAlert={
+                  onOpenPriceAlert
+                    ? (target) => {
+                        const isSupport = target.role === 'SUPPORT' || target.price < effectivePrice;
+                        onOpenPriceAlert({
+                          symbol: activeSymbol,
+                          condition: isSupport ? 'BELOW' : 'ABOVE',
+                          targetPrice: target.price,
+                          suggestedSide: isSupport ? 'LONG' : 'SHORT',
+                          note: `${target.label} (${timeframe})`,
+                        });
+                      }
+                    : undefined
+                }
+              />
+            </div>
+
+            <div className="lg:col-span-4 rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-3">
+              <div className="flex items-center justify-between border-b border-stone-800/80 pb-2.5">
+                <span className="text-sm font-semibold text-stone-100">Định giá Tín hiệu & Risk Gate</span>
+                {activeSignal && (
+                  <span
+                    className={`font-mono text-sm font-bold ${
+                      activeSignal.direction === 'LONG'
+                        ? 'text-emerald-400'
+                        : activeSignal.direction === 'SHORT'
+                        ? 'text-rose-400'
+                        : 'text-amber-300'
+                    }`}
+                  >
+                    {activeSignal.direction} · {activeSignal.qualityTier}
+                  </span>
+                )}
+              </div>
+
+              {activeSignal && (
+                <div className="space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono tabular-nums text-stone-400">
+                    <span>Phát hiện: {formatFullDateTimeVi(activeSignal.detectedAt)}</span>
+                    <span>
+                      {formatRelativeTimeVi(activeSignal.detectedAt)} · {getTradingSessionVi(activeSignal.detectedAt)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 font-mono tabular-nums">
+                    <div className="rounded-lg bg-[#0A0908] p-2.5 border border-stone-800">
+                      <div className="text-stone-400 text-[11px]">Confidence Score</div>
+                      <div className="text-base font-bold text-amber-300">{activeSignal.confidenceScore}/100</div>
+                    </div>
+                    <div className="rounded-lg bg-[#0A0908] p-2.5 border border-stone-800">
+                      <div className="text-stone-400 text-[11px]">Risk / Reward</div>
+                      <div className="text-base font-bold text-stone-100">1 : {activeSignal.riskReward}</div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 rounded-lg bg-[#0A0908] p-3 border border-stone-800 font-mono tabular-nums">
+                    <div className="flex justify-between">
+                      <span className="text-stone-400">Entry Zone</span>
+                      <span className="text-stone-100">
+                        {formatPrice(activeSignal.entryZone.min)} – {formatPrice(activeSignal.entryZone.max)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-rose-400">Stop Loss</span>
+                      <span className="text-rose-300">{formatPrice(activeSignal.stopLoss)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-emerald-400">Take Profit 1</span>
+                      <span className="text-emerald-300">{formatPrice(activeSignal.takeProfit1)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-emerald-400">Take Profit 2 / 3</span>
+                      <span className="text-emerald-300">
+                        {formatPrice(activeSignal.takeProfit2)} / {formatPrice(activeSignal.takeProfit3)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
+                    <div className="flex items-center gap-1.5 font-semibold text-stone-200">
+                      <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Risk Gate: {activeSignal.riskGateVerdict}</span>
+                    </div>
+                    <p className="mt-1 text-stone-400 leading-relaxed">{activeSignal.riskGateNotes}</p>
+                  </div>
+
+                  <div className="text-[11px] text-amber-300/90 leading-relaxed">
+                    {activeSignal.calibrationNotice}
+                  </div>
+
+                  <div className="flex flex-col gap-2">
+                    {onOpenPaperTrade && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const isDir = activeSignal.direction === 'LONG' || activeSignal.direction === 'SHORT';
+                          onOpenPaperTrade({
+                            symbol: activeSymbol,
+                            side: activeSignal.direction === 'SHORT' ? 'SHORT' : 'LONG',
+                            ...(isDir
+                              ? {
+                                  stopLoss: activeSignal.stopLoss,
+                                  takeProfit1: activeSignal.takeProfit1,
+                                  takeProfit2: activeSignal.takeProfit2,
+                                }
+                              : {}),
+                            signalId: activeSignal.signalId,
+                          });
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-2 text-xs font-semibold text-white min-h-[40px]"
+                      >
+                        <Crosshair className="w-3.5 h-3.5" />
+                        <span>Vào lệnh Mô phỏng</span>
+                      </button>
+                    )}
+
+                    {onOpenPriceAlert && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const isDir = activeSignal.direction === 'LONG' || activeSignal.direction === 'SHORT';
+                          onOpenPriceAlert({
+                            symbol: activeSymbol,
+                            condition: isDir ? 'CROSS_ENTRY_ZONE' : 'BELOW',
+                            zoneMin: activeSignal.entryZone.min,
+                            zoneMax: activeSignal.entryZone.max,
+                            targetPrice: effectivePrice * 0.985,
+                            suggestedSide: activeSignal.direction === 'SHORT' ? 'SHORT' : 'LONG',
+                            note: `Theo dõi vùng vào lệnh ${activeSymbol} (${timeframe})`,
+                          });
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-400/20 px-3 py-2 text-xs font-semibold text-amber-300 min-h-[38px]"
+                      >
+                        <Bell className="w-3.5 h-3.5" />
+                        <span>Đặt ngưỡng cảnh báo giá</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Spot vs Perpetual CVD Divergence & Liquidation Cluster Map */}
+          <DerivativesCvdLiquidationPanel
+            symbol={activeSymbol}
+            data={data.cvdLiquidation}
+          />
+
+          {/* Short-Term AI Agent Price Forecast (D3.js + Historical Data) */}
+          <PriceForecastD3Chart
+            symbol={activeSymbol}
+            timeframe={timeframe}
+            onOpenPriceAlert={onOpenPriceAlert}
+          />
+
+          {/* Long-Term Monthly / Yearly Linear Regression Trend Forecast */}
+          <LongTermRegressionPanel symbol={activeSymbol} />
+
+          {/* D3.js 24h Volatility Forecast for activeSymbol */}
+          <VolatilityForecastD3Chart symbol={activeSymbol} embedded />
+
+          {/* Technical, Quant, Smart Money Breakdowns */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 text-xs space-y-2">
+              <h3 className="text-sm font-semibold text-stone-100">Phân tích Kỹ thuật & Đa khung</h3>
+              <div className="flex justify-between">
+                <span className="text-stone-400">Cấu trúc ({timeframe})</span>
+                <span className="font-mono text-stone-100">{data.primaryTech.structure}</span>
+              </div>
+              {data.higherTech && (
+                <div className="flex justify-between">
+                  <span className="text-stone-400">Khung lớn ({data.higherTimeframe})</span>
+                  <span className="font-mono text-amber-300">{data.higherTech.structure}</span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-stone-400">RSI (14) / ADX (14)</span>
+                <span className="font-mono text-stone-100">
+                  {data.primaryTech.rsi14.toFixed(1)} / {data.primaryTech.adx14.toFixed(1)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-400">VWAP / ATR%</span>
+                <span className="font-mono text-stone-100">
+                  {formatPrice(data.primaryTech.vwap)} / {data.primaryTech.atrPct.toFixed(2)}%
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-400">BOS / CHoCH</span>
+                <span className="font-mono text-stone-100">
+                  {data.primaryTech.bosDetected} / {data.primaryTech.chochDetected}
+                </span>
+              </div>
+              <div className="pt-1 text-stone-300">Mẫu nến: {data.primaryTech.candlestickPattern}</div>
+            </div>
+
+            <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 text-xs space-y-2">
+              <h3 className="text-sm font-semibold text-stone-100">Phân tích Định lượng (Quant)</h3>
+              <div className="flex justify-between">
+                <span className="text-stone-400">Cỡ mẫu nến</span>
+                <span className="font-mono text-stone-100">{data.quant.sampleSize} nến</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-400">Biến động năm hóa</span>
+                <span className="font-mono text-stone-100">{data.quant.annualizedVolatilityPct}%</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-400">Sharpe / Sortino</span>
+                <span className="font-mono text-stone-100">
+                  {data.quant.sharpeEstimate} / {data.quant.sortinoEstimate}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-400">Momentum / MeanRev Z</span>
+                <span className="font-mono text-stone-100">
+                  {data.quant.momentumZScore} / {data.quant.meanReversionZScore}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-400">Xác suất tiếp diễn (Lịch sử)</span>
+                <span className="font-mono text-amber-300">
+                  Tăng {data.quant.historicalBullContinuationProb}% · Giảm {data.quant.historicalBearContinuationProb}%
+                </span>
+              </div>
+              <div className="pt-1 text-stone-400">Trạng thái: {data.quant.volatilityRegime}</div>
+            </div>
+
+            <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 text-xs space-y-2">
+              <h3 className="text-sm font-semibold text-stone-100">Smart Money & Thanh khoản</h3>
+              <div className="flex justify-between">
+                <span className="text-stone-400">Quét thanh khoản</span>
+                <span className="font-mono text-stone-100">{data.liquidity.liquiditySweep}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-400">Cảnh báo Bẫy giá</span>
+                <span className="font-mono text-amber-300">{data.liquidity.trapRisk}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-400">Buy-side Pools</span>
+                <span className="font-mono text-stone-200">
+                  {data.liquidity.buySidePools.slice(0, 2).map((p) => formatPrice(p)).join(', ') || '—'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-400">Sell-side Pools</span>
+                <span className="font-mono text-stone-200">
+                  {data.liquidity.sellSidePools.slice(0, 2).map((p) => formatPrice(p)).join(', ') || '—'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-400">Order Block gần nhất</span>
+                <span className="font-mono text-stone-200">
+                  {data.liquidity.nearestOrderBlock
+                    ? `${data.liquidity.nearestOrderBlock.type} (${formatPrice(data.liquidity.nearestOrderBlock.low)})`
+                    : 'Chưa rõ'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <OrderBookMicrostructurePanel
+            symbol={activeSymbol}
+            currentPrice={data.ticker.price}
+            orderBook={data.orderBook}
+          />
+
+          <QuantIntelligenceMatrix
+            quant={data.quant}
+            symbol={activeSymbol}
+            currentPrice={data.ticker.price}
+          />
+        </>
+      )}
+    </div>
+  );
+};

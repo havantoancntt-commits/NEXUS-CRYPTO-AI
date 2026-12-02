@@ -1,0 +1,404 @@
+import { calcATR, calcBollingerBands, calcEMA, calcRSI } from './quant';
+import {
+  BacktestConfig,
+  BacktestResult,
+  BacktestTrade,
+  MonteCarloRiskSummary,
+  OHLCV,
+  WalkForwardValidation,
+} from './types';
+
+function computeWalkForwardValidation(trades: BacktestTrade[]): WalkForwardValidation | undefined {
+  if (trades.length < 5) return undefined;
+  const splitIdx = Math.max(2, Math.floor(trades.length * 0.6));
+  const inSample = trades.slice(0, splitIdx);
+  const outSample = trades.slice(splitIdx);
+  if (outSample.length === 0) return undefined;
+
+  const isWins = inSample.filter((t) => t.pnlUsd > 0).length;
+  const oosWins = outSample.filter((t) => t.pnlUsd > 0).length;
+  const inSampleWinRatePct = Number(((isWins / inSample.length) * 100).toFixed(1));
+  const outOfSampleWinRatePct = Number(((oosWins / outSample.length) * 100).toFixed(1));
+
+  const inSampleExpectancyR = Number(
+    (inSample.reduce((a, b) => a + b.rMultiple, 0) / inSample.length).toFixed(2)
+  );
+  const outOfSampleExpectancyR = Number(
+    (outSample.reduce((a, b) => a + b.rMultiple, 0) / outSample.length).toFixed(2)
+  );
+
+  const degradationPct = Number((inSampleWinRatePct - outOfSampleWinRatePct).toFixed(1));
+  const robustnessVerdict: WalkForwardValidation['robustnessVerdict'] =
+    outOfSampleExpectancyR >= 0 && degradationPct <= 12
+      ? 'BỀN VỮNG'
+      : degradationPct <= 25
+      ? 'SUY GIẢM NHẸ'
+      : 'NGUY CƠ OVERFIT';
+
+  return {
+    inSampleTrades: inSample.length,
+    outOfSampleTrades: outSample.length,
+    inSampleWinRatePct,
+    outOfSampleWinRatePct,
+    inSampleExpectancyR,
+    outOfSampleExpectancyR,
+    degradationPct,
+    robustnessVerdict,
+  };
+}
+
+function computeMonteCarloRisk(
+  trades: BacktestTrade[],
+  initialCapital: number,
+  riskPerTradePct: number
+): MonteCarloRiskSummary | undefined {
+  if (trades.length < 4 || initialCapital <= 0) return undefined;
+
+  const simulations = 500;
+  const returnsPct: number[] = [];
+  const maxDrawdowns: number[] = [];
+  let profitableRuns = 0;
+
+  // Deterministic LCG PRNG so backtest stress outputs remain reproducible
+  let seed = 1337 + trades.length * 97;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  const rMults = trades.map((t) => t.rMultiple);
+  const riskFrac = Math.min(0.1, Math.max(0.002, riskPerTradePct / 100));
+
+  for (let s = 0; s < simulations; s++) {
+    let eq = initialCapital;
+    let peak = eq;
+    let maxDD = 0;
+
+    for (let k = 0; k < rMults.length; k++) {
+      const idx = Math.min(rMults.length - 1, Math.floor(nextRand() * rMults.length));
+      const r = rMults[idx];
+      eq = Math.max(1, eq + eq * riskFrac * r);
+      if (eq > peak) peak = eq;
+      const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 0;
+      if (dd > maxDD) maxDD = dd;
+    }
+
+    const totalRet = ((eq - initialCapital) / initialCapital) * 100;
+    returnsPct.push(totalRet);
+    maxDrawdowns.push(maxDD);
+    if (totalRet > 0) profitableRuns++;
+  }
+
+  returnsPct.sort((a, b) => a - b);
+  maxDrawdowns.sort((a, b) => a - b);
+
+  const pickPct = (arr: number[], q: number) =>
+    Number(arr[Math.min(arr.length - 1, Math.max(0, Math.floor(arr.length * q)))].toFixed(2));
+
+  return {
+    simulations,
+    p05ReturnPct: pickPct(returnsPct, 0.05),
+    medianReturnPct: pickPct(returnsPct, 0.5),
+    p95ReturnPct: pickPct(returnsPct, 0.95),
+    p95MaxDrawdownPct: pickPct(maxDrawdowns, 0.95),
+    profitProbabilityPct: Number(((profitableRuns / simulations) * 100).toFixed(1)),
+  };
+}
+
+/**
+ * Zero-look-ahead-bias bar-by-bar backtest engine.
+ * At bar i: signals are computed strictly from candles[0..i], and executed at bar i+1 open (with slippage).
+ * Within each bar: Stop Loss is evaluated conservatively before Take Profit.
+ */
+export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestResult {
+  const auditWarnings: string[] = [];
+  if (candles.length < 60) {
+    auditWarnings.push('Số lượng nến lịch sử dưới 60 — kết quả chưa đủ ý nghĩa thống kê.');
+  }
+  if (config.feePct < 0.02) {
+    auditWarnings.push('Phí giao dịch thiết lập thấp (< 0.02%), có thể lạc quan hơn thực tế.');
+  }
+
+  const closes = candles.map((c) => c.close);
+  const ema9 = calcEMA(closes, 9);
+  const ema21 = calcEMA(closes, 21);
+  const ema50 = calcEMA(closes, 50);
+  const rsi14 = calcRSI(closes, 14);
+  const atr14 = calcATR(candles, 14);
+  const bb = calcBollingerBands(closes, 20, 2);
+
+  let equity = config.initialCapital;
+  let peakEquity = equity;
+  let maxDrawdownPct = 0;
+  let totalFeesPaidUsd = 0;
+  let barsInPosition = 0;
+
+  const trades: BacktestTrade[] = [];
+  const equityCurve: Array<{ time: number; equity: number; drawdownPct: number }> = [];
+
+  interface OpenPos {
+    side: 'LONG' | 'SHORT';
+    entryTime: number;
+    entryPrice: number;
+    qty: number;
+    stopLoss: number;
+    takeProfit: number;
+    riskUsd: number;
+    barsHeld: number;
+  }
+
+  let openPos: OpenPos | null = null;
+  const slipMult = config.slippageBps / 10000;
+  const feeMult = config.feePct / 100;
+
+  const warmup = Math.min(52, Math.max(22, Math.floor(candles.length * 0.15)));
+
+  for (let i = warmup; i < candles.length - 1; i++) {
+    const bar = candles[i];
+    const nextBar = candles[i + 1];
+
+    // 1. Evaluate open position on current bar high/low conservatively (SL first)
+    if (openPos) {
+      barsInPosition++;
+      openPos.barsHeld++;
+      let exitPrice: number | null = null;
+      let exitReason: BacktestTrade['exitReason'] | null = null;
+
+      if (openPos.side === 'LONG') {
+        if (bar.low <= openPos.stopLoss) {
+          exitPrice = openPos.stopLoss * (1 - slipMult);
+          exitReason = 'SL';
+        } else if (bar.high >= openPos.takeProfit) {
+          exitPrice = openPos.takeProfit * (1 - slipMult);
+          exitReason = 'TP';
+        }
+      } else {
+        if (bar.high >= openPos.stopLoss) {
+          exitPrice = openPos.stopLoss * (1 + slipMult);
+          exitReason = 'SL';
+        } else if (bar.low <= openPos.takeProfit) {
+          exitPrice = openPos.takeProfit * (1 + slipMult);
+          exitReason = 'TP';
+        }
+      }
+
+      if (exitPrice !== null && exitReason !== null) {
+        const grossPnl =
+          openPos.side === 'LONG'
+            ? (exitPrice - openPos.entryPrice) * openPos.qty
+            : (openPos.entryPrice - exitPrice) * openPos.qty;
+
+        const exitFee = exitPrice * openPos.qty * feeMult;
+        // Approximate funding charge every 8h (assuming 1h bars ~ 8 bars, else proportional)
+        const fundingPeriods = openPos.barsHeld / 8;
+        const fundingCost =
+          (openPos.entryPrice * openPos.qty) * (config.fundingRatePer8hPct / 100) * fundingPeriods;
+
+        const netPnl = grossPnl - exitFee - Math.max(0, fundingCost);
+        totalFeesPaidUsd += exitFee;
+        equity += netPnl;
+
+        const notional = openPos.entryPrice * openPos.qty;
+        const pnlPct = notional > 0 ? (netPnl / notional) * 100 : 0;
+        const rMultiple = openPos.riskUsd > 0 ? netPnl / openPos.riskUsd : 0;
+
+        trades.push({
+          entryTime: openPos.entryTime,
+          exitTime: bar.time,
+          side: openPos.side,
+          entryPrice: openPos.entryPrice,
+          exitPrice,
+          pnlUsd: Number(netPnl.toFixed(2)),
+          pnlPct: Number(pnlPct.toFixed(2)),
+          rMultiple: Number(rMultiple.toFixed(2)),
+          exitReason,
+        });
+        openPos = null;
+      }
+    }
+
+    // 2. Track equity & drawdown curve
+    if (equity > peakEquity) peakEquity = equity;
+    const ddPct = peakEquity > 0 ? ((peakEquity - equity) / peakEquity) * 100 : 0;
+    if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
+    equityCurve.push({ time: bar.time, equity: Number(equity.toFixed(2)), drawdownPct: Number(ddPct.toFixed(2)) });
+
+    // 3. Check new entry signal using ONLY data up to index i (zero look-ahead!)
+    if (!openPos && equity > 10 && Number.isFinite(atr14[i]) && atr14[i] > 0) {
+      const c = closes[i];
+      const prevC = closes[i - 1];
+      const e9 = ema9[i];
+      const e21 = ema21[i];
+      const e50 = ema50[i];
+      const rsi = rsi14[i];
+      const atr = atr14[i];
+
+      let signalSide: 'LONG' | 'SHORT' | null = null;
+
+      if (config.strategy === 'Trend Following') {
+        if (e9 > e21 && e21 > e50 && c > e21 && rsi > 50 && rsi < 72) signalSide = 'LONG';
+        else if (config.allowShort && e9 < e21 && e21 < e50 && c < e21 && rsi < 50 && rsi > 28) signalSide = 'SHORT';
+      } else if (config.strategy === 'Breakout') {
+        const high20 = Math.max(...candles.slice(i - 20, i).map((k) => k.high));
+        const low20 = Math.min(...candles.slice(i - 20, i).map((k) => k.low));
+        if (c > high20 && prevC <= high20 && rsi > 52) signalSide = 'LONG';
+        else if (config.allowShort && c < low20 && prevC >= low20 && rsi < 48) signalSide = 'SHORT';
+      } else if (config.strategy === 'Mean Reversion') {
+        if (Number.isFinite(bb.lower[i]) && c < bb.lower[i] && rsi < 33) signalSide = 'LONG';
+        else if (config.allowShort && Number.isFinite(bb.upper[i]) && c > bb.upper[i] && rsi > 67) signalSide = 'SHORT';
+      } else if (config.strategy === 'Momentum') {
+        const mom = (c - closes[i - 5]) / closes[i - 5];
+        if (mom > 0.015 && rsi > 56 && rsi < 75 && c > e21) signalSide = 'LONG';
+        else if (config.allowShort && mom < -0.015 && rsi < 44 && rsi > 25 && c < e21) signalSide = 'SHORT';
+      } else {
+        // Multi-Timeframe Confluence proxy (EMA50 macro + EMA9/21 + RSI)
+        if (c > e50 && e9 > e21 && rsi >= 48 && rsi <= 68) signalSide = 'LONG';
+        else if (config.allowShort && c < e50 && e9 < e21 && rsi <= 52 && rsi >= 32) signalSide = 'SHORT';
+      }
+
+      if (signalSide) {
+        // Execute on nextBar open with realistic slippage
+        const rawOpen = nextBar.open;
+        const entryPrice = signalSide === 'LONG' ? rawOpen * (1 + slipMult) : rawOpen * (1 - slipMult);
+        const slDist = atr * config.stopLossAtrMult;
+        const stopLoss = signalSide === 'LONG' ? entryPrice - slDist : entryPrice + slDist;
+        const takeProfit =
+          signalSide === 'LONG'
+            ? entryPrice + slDist * config.takeProfitRR
+            : entryPrice - slDist * config.takeProfitRR;
+
+        const riskUsd = equity * (config.riskPerTradePct / 100);
+        const qty = slDist > 0 ? Math.min((equity * 2) / entryPrice, riskUsd / slDist) : 0;
+        if (qty > 0) {
+          const entryFee = entryPrice * qty * feeMult;
+          equity -= entryFee;
+          totalFeesPaidUsd += entryFee;
+          openPos = {
+            side: signalSide,
+            entryTime: nextBar.time,
+            entryPrice,
+            qty,
+            stopLoss,
+            takeProfit,
+            riskUsd,
+            barsHeld: 0,
+          };
+        }
+      }
+    }
+  }
+
+  // Close remaining position at last candle close
+  if (openPos && candles.length > 0) {
+    const lastBar = candles[candles.length - 1];
+    const exitPrice =
+      openPos.side === 'LONG' ? lastBar.close * (1 - slipMult) : lastBar.close * (1 + slipMult);
+    const grossPnl =
+      openPos.side === 'LONG'
+        ? (exitPrice - openPos.entryPrice) * openPos.qty
+        : (openPos.entryPrice - exitPrice) * openPos.qty;
+    const exitFee = exitPrice * openPos.qty * feeMult;
+    const netPnl = grossPnl - exitFee;
+    totalFeesPaidUsd += exitFee;
+    equity += netPnl;
+    const notional = openPos.entryPrice * openPos.qty;
+    trades.push({
+      entryTime: openPos.entryTime,
+      exitTime: lastBar.time,
+      side: openPos.side,
+      entryPrice: openPos.entryPrice,
+      exitPrice,
+      pnlUsd: Number(netPnl.toFixed(2)),
+      pnlPct: notional > 0 ? Number(((netPnl / notional) * 100).toFixed(2)) : 0,
+      rMultiple: openPos.riskUsd > 0 ? Number((netPnl / openPos.riskUsd).toFixed(2)) : 0,
+      exitReason: 'END_OF_DATA',
+    });
+    equityCurve.push({ time: lastBar.time, equity: Number(equity.toFixed(2)), drawdownPct: 0 });
+  }
+
+  const wins = trades.filter((t) => t.pnlUsd > 0);
+  const losses = trades.filter((t) => t.pnlUsd <= 0);
+  const grossWin = wins.reduce((a, b) => a + b.pnlUsd, 0);
+  const grossLoss = Math.abs(losses.reduce((a, b) => a + b.pnlUsd, 0));
+
+  const longTradesList = trades.filter((t) => t.side === 'LONG');
+  const shortTradesList = trades.filter((t) => t.side === 'SHORT');
+
+  let maxConsecLosses = 0;
+  let curConsec = 0;
+  for (const t of trades) {
+    if (t.pnlUsd <= 0) {
+      curConsec++;
+      if (curConsec > maxConsecLosses) maxConsecLosses = curConsec;
+    } else {
+      curConsec = 0;
+    }
+  }
+
+  const tradeReturns = trades.map((t) => t.pnlPct / 100);
+  const avgTradeRet = tradeReturns.length > 0 ? tradeReturns.reduce((a, b) => a + b, 0) / tradeReturns.length : 0;
+  const stdTradeRet =
+    tradeReturns.length > 1
+      ? Math.sqrt(tradeReturns.reduce((a, b) => a + Math.pow(b - avgTradeRet, 2), 0) / (tradeReturns.length - 1))
+      : 0;
+  const downTradeRets = tradeReturns.filter((r) => r < 0);
+  const downStd =
+    downTradeRets.length > 1
+      ? Math.sqrt(downTradeRets.reduce((a, b) => a + b * b, 0) / downTradeRets.length)
+      : stdTradeRet;
+
+  const sharpeRatio = stdTradeRet > 0 ? Number(((avgTradeRet / stdTradeRet) * Math.sqrt(trades.length)).toFixed(2)) : 0;
+  const sortinoRatio = downStd > 0 ? Number(((avgTradeRet / downStd) * Math.sqrt(trades.length)).toFixed(2)) : 0;
+
+  if (trades.length < 30) {
+    auditWarnings.push(`Cỡ mẫu chỉ có ${trades.length} lệnh (< 30 lệnh) — chưa đủ độ tin cậy để kết luận hiệu quả dài hạn.`);
+  }
+
+  const netReturnUsd = equity - config.initialCapital;
+  const totalReturnPct = config.initialCapital > 0 ? (netReturnUsd / config.initialCapital) * 100 : 0;
+
+  const walkForward = computeWalkForwardValidation(trades);
+  const monteCarlo = computeMonteCarloRisk(trades, config.initialCapital, config.riskPerTradePct);
+  if (walkForward?.robustnessVerdict === 'NGUY CƠ OVERFIT') {
+    auditWarnings.push(
+      `Walk-Forward Out-of-Sample suy giảm ${walkForward.degradationPct}% win rate — chiến lược có dấu hiệu nhạy cảm với giai đoạn mẫu.`
+    );
+  }
+
+  return {
+    config,
+    candleCount: candles.length,
+    startTime: candles[0]?.time ?? 0,
+    endTime: candles[candles.length - 1]?.time ?? 0,
+    totalReturnPct: Number(totalReturnPct.toFixed(2)),
+    netReturnUsd: Number(netReturnUsd.toFixed(2)),
+    finalCapital: Number(equity.toFixed(2)),
+    winRatePct: trades.length > 0 ? Number(((wins.length / trades.length) * 100).toFixed(1)) : 0,
+    profitFactor: grossLoss > 0 ? Number((grossWin / grossLoss).toFixed(2)) : grossWin > 0 ? 99 : 0,
+    sharpeRatio,
+    sortinoRatio,
+    maxDrawdownPct: Number(maxDrawdownPct.toFixed(2)),
+    avgWinPct: wins.length > 0 ? Number((wins.reduce((a, b) => a + b.pnlPct, 0) / wins.length).toFixed(2)) : 0,
+    avgLossPct: losses.length > 0 ? Number((losses.reduce((a, b) => a + b.pnlPct, 0) / losses.length).toFixed(2)) : 0,
+    expectancyR: trades.length > 0 ? Number((trades.reduce((a, b) => a + b.rMultiple, 0) / trades.length).toFixed(2)) : 0,
+    totalTrades: trades.length,
+    longTrades: longTradesList.length,
+    longWinRatePct:
+      longTradesList.length > 0
+        ? Number(((longTradesList.filter((t) => t.pnlUsd > 0).length / longTradesList.length) * 100).toFixed(1))
+        : 0,
+    shortTrades: shortTradesList.length,
+    shortWinRatePct:
+      shortTradesList.length > 0
+        ? Number(((shortTradesList.filter((t) => t.pnlUsd > 0).length / shortTradesList.length) * 100).toFixed(1))
+        : 0,
+    maxConsecutiveLosses: maxConsecLosses,
+    exposurePct: candles.length > 0 ? Number(((barsInPosition / candles.length) * 100).toFixed(1)) : 0,
+    totalFeesPaidUsd: Number(totalFeesPaidUsd.toFixed(2)),
+    equityCurve,
+    trades,
+    auditWarnings,
+    walkForward,
+    monteCarlo,
+  };
+}

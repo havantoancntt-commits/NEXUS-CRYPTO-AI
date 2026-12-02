@@ -1,0 +1,3771 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { analyzeLiquidityAndSMC, analyzeQuantMetrics, analyzeTechnicals, calcEMA, calcRSI } from './quant';
+import { buildDeterministicSignal } from './signals';
+import { applyLiveTickToCandles, computeCandlestickDomain } from './candlestick';
+import { computeMacroContextSummary } from './macroIntelligence';
+import { computeCvdAndLiquidationMap } from './cvdLiquidation';
+import {
+  computeD3TreemapLayout,
+  filterAndSummarizeHeatmapCoins,
+  getHeatmapTileColor,
+  normalizeTop50HeatmapCoins,
+  RawMarketCapCoin,
+} from './heatmap';
+import {
+  buildFocusAgentEntries,
+  summarizeAgentReportsForFocus,
+} from './workspaceFocus';
+import { classifyLatencyTier, computeHealthMonitorSummary } from './healthMonitor';
+import {
+  calcBtcBetaCorrelationAlpha,
+  calcGarmanKlassAndTailRisk,
+  calcHalfKellyAllocationPct,
+  calcHurstExponent,
+  calcKalmanFairValue,
+  calcShannonEntropyAndEfficiency,
+} from './advancedQuant';
+import { runBacktest } from './backtest';
+import {
+  computePerformanceChartsData,
+  computeSignalLedgerSummary,
+  computeSignalPriceLadder,
+  computeSignalTelemetrySummary,
+  filterAndSortSignals,
+  formatSignalsToCsv,
+} from './signalAnalytics';
+import {
+  buildLiveRadarSummary,
+  recomputeLiveRadarCandidateTick,
+  scoreAndRankRadarCandidate,
+  selectNewSignalsToPublish,
+} from './signalRadar';
+import {
+  analyzePortfolioRisk,
+  calculatePositionSizing,
+  computePortfolioAllocation,
+  computePortfolioRiskRadarAxes,
+} from './portfolio';
+import {
+  closeOrCancelPaperOrderPure,
+  computePaperAccountSummary,
+  createPaperOrder,
+  evaluatePaperAccountWithPrices,
+} from './paperTrading';
+import { deduplicateNews, fuseExchangePrices, isStablecoinPair, parseRssItems } from './dataFusion';
+import {
+  computeDistanceToThresholdPct,
+  countAlertsByPriority,
+  createPriceAlertRule,
+  evaluatePriceAlertRules,
+  filterAlerts,
+  normalizeAlertPriorityTier,
+} from './priceAlerts';
+import {
+  buildQuantVolatilityForecast,
+  computeHourlyRealizedVolatilitySeries,
+  mergeAiVolatilityAdjustments,
+} from './volatilityForecast';
+import {
+  buildQuantPriceForecastBaseline,
+  classifyPriceForecastBias,
+  mergeAiAgentPriceForecast,
+  roundPricePrecision,
+} from './priceForecast';
+import {
+  analyzeOrderBookMicrostructure,
+  estimateClipSlippageBps,
+} from './orderbookDepth';
+import { computeNexusAlphaCommand } from './alphaConfluence';
+import {
+  buildLongTermRegressionForecast,
+  computeHistoricalVolatilityStats,
+  computeOrdinaryLeastSquares,
+  evaluatePriceInConfidenceInterval,
+  getConfidenceIntervalBandForPoint,
+  getConfidenceIntervalForMilestone,
+} from './longTermRegression';
+import {
+  buildQuantMarketSentimentBaseline,
+  classifySentimentTier,
+  computeNewsPolarityStats,
+  mergeAiMarketSentiment,
+} from './marketSentiment';
+import {
+  buildFallbackVolatilityFromScanner,
+  classifyVolatility24hRegime,
+  computeCoinPriceStdDev24h,
+  sortCoinVolatilityStats,
+  summarizeMarketVolatility24h,
+} from './volatilityAnalysis24h';
+import {
+  buildAnchorCorrelationRanking,
+  buildCorrelationMatrix,
+  classifyCorrelationRegime,
+  computePearsonCorrelationFromCandles,
+} from './correlationMatrix';
+import {
+  buildOnChainFlowSummary,
+  classifyOnChainFlowRegime,
+  classifyWhaleTxPattern,
+} from './onChainFlow';
+import { humanizeApiErrorMessage, parseJsonResponsePayload } from '../utils/api';
+import { formatGeminiErrorVi, isTransientGeminiError } from '../../server/geminiHelper';
+import {
+  filterByDateRange,
+  formatDurationVi,
+  formatFullDateTimeVi,
+  getDateGroupLabelVi,
+  getTradingSessionVi,
+  groupByDateVi,
+} from '../utils/dateTime';
+import {
+  analyzeScannerLiquidityScatter,
+  computeLogAxisTicks,
+  computeScatterAxesDomains,
+  filterLiquidityScatterPoints,
+  projectScatterPointsForScale,
+} from './liquidityScatter';
+import {
+  classifyScannerVolatilityTier,
+  compareScannerVolatilityDesc,
+  resolveScannerRowVolatility,
+} from './scannerVolatility';
+import { assessSystemicRisk } from './systemicRisk';
+import {
+  analyzeNewsHeadlinesSentiment,
+  classifyHeadlineSentiment,
+  scoreHeadlineText,
+} from './newsSentiment';
+import {
+  buildDeterministicNewsDigest,
+  formatDigestAsClipboardText,
+  mergeAiNewsDigest,
+  selectTopImportantNews,
+} from './newsDigest';
+import {
+  buildTargetsFromTechnicalLevels,
+  computePriceTargetDistancePct,
+  createPriceTarget,
+  cyclePriceTargetRole,
+  mergeTargetsIntoPriceDomain,
+  resolvePriceTargetRole,
+  svgYToPrice,
+  updatePriceTargetPrice,
+} from './priceTargets';
+import {
+  normalizeAgentVoteCounts,
+  reconcileAgentReportsWithSignal,
+} from './agentReconciliation';
+import {
+  evaluateSignalsWithPrices,
+  UNFILLED_SIGNAL_EXPIRY_MS,
+  validatePaperOrderModificationPure,
+} from './signalLifecycle';
+import {
+  analyzeCandleHygiene,
+  evaluateCoinQuality,
+  filterScannerRowsByQualityMode,
+  isLeveragedOrDecayToken,
+  isTickerEligibleForInstitutionalScan,
+  partitionScannerRowsByQuality,
+} from './junkFilter';
+import {
+  AgentReport,
+  CorrelationMatrixSummary,
+  DataQualityReport,
+  MarketTicker,
+  NewsItem,
+  OHLCV,
+  PaperOrder,
+  PortfolioPosition,
+  ScannerRow,
+  TradingSignal,
+} from './types';
+
+function makeTrendingCandles(count: number, startPrice = 50000, step = 120): OHLCV[] {
+  const out: OHLCV[] = [];
+  let price = startPrice;
+  const baseTime = 1700000000000;
+  for (let i = 0; i < count; i++) {
+    const wave = Math.sin(i * 0.45) * 180;
+    const open = price;
+    const close = price + step + wave;
+    const high = Math.max(open, close) + 140;
+    const low = Math.min(open, close) - 110;
+    out.push({
+      time: baseTime + i * 3600_000,
+      open,
+      high,
+      low,
+      close,
+      volume: 1200 + (i % 7) * 180,
+    });
+    price = close;
+  }
+  return out;
+}
+
+const healthyQuality: DataQualityReport = {
+  source: 'Binance Spot',
+  fetchedAt: Date.now(),
+  latencyMs: 85,
+  freshnessSec: 2,
+  isStale: false,
+  hasMissingValues: false,
+  hasOutliers: false,
+  completenessPct: 100,
+  status: 'LIVE',
+  warnings: [],
+};
+
+test('EMA and RSI calculate finite values on valid series', () => {
+  const candles = makeTrendingCandles(80);
+  const closes = candles.map((c) => c.close);
+  const ema21 = calcEMA(closes, 21);
+  const rsi14 = calcRSI(closes, 14);
+  assert.ok(Number.isFinite(ema21[79]));
+  assert.ok(rsi14[79] > 50 && rsi14[79] <= 100);
+});
+
+test('Technical, Liquidity, and Quant engines execute cleanly', () => {
+  const candles = makeTrendingCandles(100);
+  const tech = analyzeTechnicals(candles, '1h');
+  const liq = analyzeLiquidityAndSMC(candles);
+  const quant = analyzeQuantMetrics(candles, '1h');
+  assert.ok(tech.trendScore > 0);
+  assert.equal(quant.sampleSize, 99);
+  assert.ok(Array.isArray(liq.buySidePools));
+});
+
+test('Signal Engine enforces Fail-Safe when data is stale', () => {
+  const candles = makeTrendingCandles(80);
+  const tech = analyzeTechnicals(candles, '1h');
+  const liq = analyzeLiquidityAndSMC(candles);
+  const quant = analyzeQuantMetrics(candles, '1h');
+  const ticker: MarketTicker = {
+    symbol: 'BTCUSDT',
+    baseAsset: 'BTC',
+    quoteAsset: 'USDT',
+    exchange: 'Binance',
+    price: tech.currentPrice,
+    priceChange24hPct: 2.5,
+    high24h: tech.currentPrice * 1.03,
+    low24h: tech.currentPrice * 0.98,
+    volume24hQuote: 1_500_000_000,
+    volume24hBase: 25000,
+  };
+  const staleSignal = buildDeterministicSignal({
+    ticker,
+    timeframe: '1h',
+    primaryTech: tech,
+    quant,
+    liquidity: liq,
+    dataQuality: { ...healthyQuality, isStale: true, status: 'STALE' },
+    fearGreedValue: 55,
+  });
+  assert.equal(staleSignal.direction, 'DATA INSUFFICIENT');
+  assert.equal(staleSignal.qualityTier, 'S0');
+  assert.equal(staleSignal.riskGateVerdict, 'TẠM DỪNG PHÂN TÍCH');
+});
+
+test('Signal Engine never auto-assigns S4 without verified sample size >= 30', () => {
+  const candles = makeTrendingCandles(100);
+  const tech = analyzeTechnicals(candles, '1h');
+  const liq = analyzeLiquidityAndSMC(candles);
+  const quant = analyzeQuantMetrics(candles, '1h');
+  const ticker: MarketTicker = {
+    symbol: 'BTCUSDT',
+    baseAsset: 'BTC',
+    quoteAsset: 'USDT',
+    exchange: 'Binance',
+    price: tech.currentPrice,
+    priceChange24hPct: 3.1,
+    high24h: tech.currentPrice * 1.04,
+    low24h: tech.currentPrice * 0.98,
+    volume24hQuote: 2_000_000_000,
+    volume24hBase: 32000,
+  };
+  const uncalibrated = buildDeterministicSignal({
+    ticker,
+    timeframe: '1h',
+    primaryTech: tech,
+    quant,
+    liquidity: liq,
+    dataQuality: healthyQuality,
+    fearGreedValue: 58,
+    verifiedBacktestSample: 0,
+  });
+  assert.notEqual(uncalibrated.qualityTier, 'S4');
+  assert.ok(uncalibrated.calibrationNotice.includes('CHƯA ĐƯỢC KIỂM ĐỊNH'));
+});
+
+test('Backtest Engine runs zero-look-ahead simulation and accounts for fees', () => {
+  const candles = makeTrendingCandles(160, 40000, 95);
+  const result = runBacktest(candles, {
+    symbol: 'BTCUSDT',
+    strategy: 'Trend Following',
+    timeframe: '1h',
+    initialCapital: 10000,
+    feePct: 0.05,
+    slippageBps: 5,
+    fundingRatePer8hPct: 0.01,
+    riskPerTradePct: 1,
+    stopLossAtrMult: 1.5,
+    takeProfitRR: 2.0,
+    allowShort: true,
+  });
+  assert.equal(result.candleCount, 160);
+  assert.ok(result.finalCapital > 0);
+  assert.ok(result.equityCurve.length > 50);
+  assert.ok(result.totalFeesPaidUsd >= 0);
+});
+
+test('Portfolio position sizing detects liquidation before SL danger', () => {
+  const res = calculatePositionSizing({
+    accountEquityUsd: 10000,
+    riskPerTradePct: 2,
+    entryPrice: 60000,
+    stopLossPrice: 54000, // 10% SL
+    takeProfitPrice: 72000,
+    leverage: 20, // 4.5% liq distance < 10% SL!
+    side: 'LONG',
+  });
+  assert.equal(res.riskAmountUsd, 200);
+  assert.ok(res.warnings.some((w) => w.includes('Giá thanh lý')));
+});
+
+test('Multi-source price fusion rejects single-exchange outlier spike', () => {
+  const fused = fuseExchangePrices([
+    { venue: 'Binance', price: 60200 },
+    { venue: 'Bybit', price: 60215 },
+    { venue: 'OKX', price: 65900 }, // flash outlier (>9% away)
+  ]);
+  assert.equal(fused.hasOutlier, true);
+  assert.deepEqual(fused.rejectedVenues, ['OKX']);
+  assert.deepEqual(fused.acceptedVenues, ['Binance', 'Bybit']);
+  assert.ok(Math.abs(fused.consensusPrice - 60207.5) < 1e-6);
+  assert.ok(fused.spreadBps < 5);
+});
+
+test('Stablecoin detector filters known and pegged USD assets', () => {
+  assert.equal(isStablecoinPair('RLUSDUSDT', 1.0005, 1.001, 0.999), true);
+  assert.equal(isStablecoinPair('NEWUSDUSDT', 1.0002, 1.002, 0.999), true);
+  assert.equal(isStablecoinPair('BTCUSDT', 60200, 61000, 59500), false);
+});
+
+test('RSS parser strips CDATA cleanly and deduplicates overlapping headlines', () => {
+  const xml = `
+    <rss><channel>
+      <item>
+        <title><![CDATA[Bitcoin ETF inflows hit $500M as BTC rallies]]></title>
+        <link><![CDATA[https://cointelegraph.com/news/btc-etf-inflows]]></link>
+        <pubDate>Fri, 27 Nov 2026 10:00:00 GMT</pubDate>
+      </item>
+    </channel></rss>
+  `;
+  const items = parseRssItems(xml, 'CoinTelegraph RSS');
+  assert.equal(items.length, 1);
+  assert.equal(items[0].url, 'https://cointelegraph.com/news/btc-etf-inflows');
+  assert.equal(items[0].impact, 'TÍCH CỰC');
+
+  const deduped = deduplicateNews([
+    items[0],
+    {
+      ...items[0],
+      id: 'NEWS-DUP',
+      source: 'CoinDesk RSS',
+      url: 'https://coindesk.com/btc-etf-inflows',
+      title: 'Bitcoin ETF inflows hit $500M as BTC rallies today',
+    },
+  ]);
+  assert.equal(deduped.length, 1);
+});
+
+test('Portfolio allocation groups positions by symbol and prices via live priceMap', () => {
+  const slices = computePortfolioAllocation(
+    [
+      {
+        id: '1',
+        symbol: 'BTCUSDT',
+        side: 'LONG',
+        entryPrice: 55000,
+        quantity: 0.1,
+        leverage: 2,
+        stopLoss: 52000,
+        takeProfit: 65000,
+        openedAt: 1,
+      },
+      {
+        id: '2',
+        symbol: 'BTCUSDT',
+        side: 'LONG',
+        entryPrice: 58000,
+        quantity: 0.05,
+        leverage: 2,
+        stopLoss: 55000,
+        takeProfit: 65000,
+        openedAt: 2,
+      },
+      {
+        id: '3',
+        symbol: 'ETHUSDT',
+        side: 'SHORT',
+        entryPrice: 2000,
+        quantity: 1,
+        leverage: 3,
+        stopLoss: 2200,
+        takeProfit: 1600,
+        openedAt: 3,
+      },
+    ],
+    { BTCUSDT: 60000, ETHUSDT: 1000 }
+  );
+
+  assert.equal(slices.length, 2);
+  assert.equal(slices[0].symbol, 'BTCUSDT');
+  assert.equal(slices[0].notionalUsd, 9000);
+  assert.equal(slices[0].sharePct, 90);
+  assert.equal(slices[1].symbol, 'ETHUSDT');
+  assert.equal(slices[1].notionalUsd, 1000);
+  assert.equal(slices[1].sharePct, 10);
+});
+
+test('Paper Trading executes Market order, Auto-BE, Partial TP1, and Final TP2', () => {
+  const created = createPaperOrder(
+    {
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      orderType: 'MARKET',
+      leverage: 5,
+      quantity: 0.1,
+      liveMarketPrice: 60000,
+      stopLoss: 59000,
+      takeProfit1: 61500,
+      takeProfit2: 63000,
+      autoBreakeven: true,
+      trailingStopPct: 1,
+    },
+    10000,
+    1000
+  );
+  assert.ok(created.order);
+  assert.equal(created.order.status, 'OPEN');
+
+  let account = {
+    balanceUsd: Number((10000 - created.marginReservedUsd - created.feePaidUsd).toFixed(2)),
+    initialBalanceUsd: 10000,
+    orders: [created.order],
+  };
+
+  // Price reaches +1R (61050) -> Auto-BE moves SL up above entry
+  const step1 = evaluatePaperAccountWithPrices(account, { BTCUSDT: 61050 }, 2000);
+  account = step1.account;
+  assert.equal(account.orders[0].breakevenMoved, true);
+  assert.ok(account.orders[0].stopLoss > account.orders[0].entryPrice);
+  assert.ok(account.orders[0].unrealizedPnlUsd > 90);
+
+  // Price hits TP1 (61600) -> closes 50% quantity & status becomes PARTIAL_TP1
+  const step2 = evaluatePaperAccountWithPrices(account, { BTCUSDT: 61600 }, 3000);
+  account = step2.account;
+  assert.equal(account.orders[0].status, 'PARTIAL_TP1');
+  assert.equal(account.orders[0].tp1Filled, true);
+  assert.equal(account.orders[0].remainingQuantity, 0.05);
+
+  // Price hits TP2 (63100) -> closes remaining 50% & releases all margin with profit
+  const step3 = evaluatePaperAccountWithPrices(account, { BTCUSDT: 63100 }, 4000);
+  account = step3.account;
+  assert.equal(account.orders[0].status, 'CLOSED_TP');
+  assert.equal(account.orders[0].remainingQuantity, 0);
+  const summary = computePaperAccountSummary(account);
+  assert.ok(summary.totalEquityUsd > 10200);
+  assert.equal(summary.winRatePct, 100);
+});
+
+test('Paper Trading Limit order reserves margin and refunds cleanly on cancel', () => {
+  const created = createPaperOrder(
+    {
+      symbol: 'ETHUSDT',
+      side: 'LONG',
+      orderType: 'LIMIT',
+      leverage: 2,
+      quantity: 2,
+      liveMarketPrice: 1700,
+      limitPrice: 1600,
+      stopLoss: 1500,
+      takeProfit2: 1900,
+    },
+    10000,
+    1000
+  );
+  assert.ok(created.order);
+  assert.equal(created.order.status, 'PENDING');
+  assert.equal(created.marginReservedUsd, 1600);
+
+  const account = {
+    balanceUsd: 10000 - created.marginReservedUsd,
+    initialBalanceUsd: 10000,
+    orders: [created.order],
+  };
+  const summaryBefore = computePaperAccountSummary(account);
+  assert.equal(summaryBefore.totalEquityUsd, 10000);
+
+  const cancelled = closeOrCancelPaperOrderPure(account, created.order.orderId, 1700, 2000);
+  assert.equal(cancelled.order?.status, 'CANCELLED');
+  assert.equal(cancelled.account.balanceUsd, 10000);
+});
+
+test('Price Alerts evaluate ABOVE and BELOW thresholds with ONCE and RECURRING cooldowns', () => {
+  const rAbove = createPriceAlertRule(
+    {
+      symbol: 'BTCUSDT',
+      condition: 'ABOVE',
+      targetPrice: 65000,
+      suggestedSide: 'LONG',
+      repeatMode: 'ONCE',
+      note: 'Breakout kháng cự H4',
+    },
+    62000,
+    [],
+    1000
+  );
+  const rBelow = createPriceAlertRule(
+    {
+      symbol: 'ETHUSDT',
+      condition: 'BELOW',
+      targetPrice: 1800,
+      repeatMode: 'RECURRING',
+    },
+    1900,
+    [],
+    1000
+  );
+  assert.ok(rAbove.rule && rBelow.rule);
+
+  const step1 = evaluatePriceAlertRules([rAbove.rule, rBelow.rule], { BTCUSDT: 63500, ETHUSDT: 1850 }, 2000);
+  assert.equal(step1.changed, false);
+  assert.equal(step1.triggeredAlerts.length, 0);
+
+  const step2 = evaluatePriceAlertRules(step1.rules, { BTCUSDT: 65200, ETHUSDT: 1790 }, 3000);
+  assert.equal(step2.changed, true);
+  assert.equal(step2.triggeredAlerts.length, 2);
+  assert.equal(step2.rules[0].status, 'TRIGGERED');
+  assert.equal(step2.rules[1].status, 'ACTIVE');
+  assert.equal(step2.rules[1].triggerCount, 1);
+
+  const step3 = evaluatePriceAlertRules(step2.rules, { BTCUSDT: 65500, ETHUSDT: 1780 }, 60_000);
+  assert.equal(step3.triggeredAlerts.length, 0);
+
+  const step4 = evaluatePriceAlertRules(step3.rules, { BTCUSDT: 65500, ETHUSDT: 1775 }, 310_000);
+  assert.equal(step4.triggeredAlerts.length, 1);
+  assert.equal(step4.rules[1].triggerCount, 2);
+});
+
+test('Price Alerts detect CROSS_ENTRY_ZONE and compute distance percentage accurately', () => {
+  const created = createPriceAlertRule(
+    {
+      symbol: 'SOLUSDT',
+      condition: 'CROSS_ENTRY_ZONE',
+      zoneMin: 140,
+      zoneMax: 145,
+      suggestedSide: 'LONG',
+    },
+    150,
+    [],
+    1000
+  );
+  assert.ok(created.rule);
+  assert.equal(computeDistanceToThresholdPct(created.rule, 150), -3.33);
+  assert.equal(computeDistanceToThresholdPct(created.rule, 142), 0);
+
+  const evalHit = evaluatePriceAlertRules([created.rule], { SOLUSDT: 143.5 }, 5000);
+  assert.equal(evalHit.changed, true);
+  assert.equal(evalHit.triggeredAlerts.length, 1);
+  assert.equal(evalHit.triggeredAlerts[0].type, 'ENTRY_ZONE_HIT');
+  assert.equal(evalHit.triggeredAlerts[0].priority, 'KHẨN CẤP');
+});
+
+test('Volatility Forecast computes 24h realized series and continuous EWMA 24h prediction', () => {
+  const candles = makeTrendingCandles(96, 60000, 85);
+  const realized = computeHourlyRealizedVolatilitySeries(candles, 6);
+  assert.ok(realized.length > 50);
+  assert.ok(realized.every((r) => Number.isFinite(r.volatilityPct) && r.volatilityPct >= 5));
+
+  const forecast = buildQuantVolatilityForecast('BTCUSDT', candles, 'Binance Spot');
+  assert.equal(forecast.historicalSeries.length, 25);
+  assert.equal(forecast.forecastSeries.length, 25);
+  assert.equal(forecast.historicalSeries[0].hourOffset, -24);
+  assert.equal(forecast.historicalSeries[24].hourOffset, 0);
+  assert.equal(forecast.forecastSeries[0].hourOffset, 0);
+  assert.equal(forecast.forecastSeries[24].hourOffset, 24);
+  // Seamless anchor continuity at 0h
+  assert.equal(forecast.forecastSeries[0].volatilityPct, forecast.currentVolPct);
+  assert.equal(forecast.historicalSeries[24].volatilityPct, forecast.currentVolPct);
+
+  for (const pt of forecast.forecastSeries) {
+    assert.ok((pt.lowerBandPct ?? 0) <= pt.volatilityPct);
+    assert.ok(pt.volatilityPct <= (pt.upperBandPct ?? 999));
+  }
+});
+
+test('Volatility Forecast blends Gemini AI hourly curve smoothly from 0h anchor', () => {
+  const candles = makeTrendingCandles(80, 3000, 12);
+  const baseline = buildQuantVolatilityForecast('ETHUSDT', candles, 'Binance Spot');
+  const aiCurve = Array.from({ length: 24 }, (_, idx) => 58 + Math.sin(idx / 3) * 8);
+  const merged = mergeAiVolatilityAdjustments(baseline, {
+    hourlyForecastVolPct: aiCurve,
+    regimeLabel: 'BIẾN ĐỘNG CAO',
+    rationaleVi: 'Biến động dự kiến mở rộng trong phiên Mỹ do tập trung thanh khoản.',
+    drivers: ['Funding rate dương cao', 'Khối lượng mở tăng 6%', 'Sắp ra tin vĩ mô'],
+  });
+
+  assert.equal(merged.sourceMode, 'GEMINI_AI_HYBRID');
+  assert.equal(merged.modelName, 'gemini-4-hydrogen');
+  assert.equal(merged.regimeLabel, 'BIẾN ĐỘNG CAO');
+  assert.equal(merged.forecastSeries[0].volatilityPct, baseline.currentVolPct);
+  assert.equal(merged.forecastSeries.length, 25);
+  assert.ok(merged.peak24hVolPct >= merged.min24hVolPct);
+});
+
+test('Safe API parser catches HTML <!doctype responses without raw SyntaxError', () => {
+  const htmlRes = parseJsonResponsePayload(
+    '<!doctype html><html><body>Loading...</body></html>',
+    200,
+    'text/html; charset=utf-8',
+    'Lỗi kết nối'
+  );
+  assert.equal(htmlRes.ok, false);
+  if (!htmlRes.ok) {
+    assert.equal(htmlRes.isHtml, true);
+    assert.ok(!htmlRes.error.includes('Unexpected token'));
+  }
+
+  const errJsonRes = parseJsonResponsePayload(
+    JSON.stringify({ error: 'Thiếu dữ liệu nến' }),
+    400,
+    'application/json',
+    'Lỗi'
+  );
+  assert.equal(errJsonRes.ok, false);
+  if (!errJsonRes.ok) {
+    assert.equal(errJsonRes.error, 'Thiếu dữ liệu nến');
+  }
+
+  const okJsonRes = parseJsonResponsePayload<{ ok: boolean; count: number }>(
+    JSON.stringify({ ok: true, count: 3 }),
+    200,
+    'application/json'
+  );
+  assert.equal(okJsonRes.ok, true);
+  if (okJsonRes.ok) {
+    assert.equal(okJsonRes.data.count, 3);
+  }
+});
+
+test('DateTime utilities format full dates, durations, sessions, and filter/group chronologically', () => {
+  const sampleTs = new Date(2026, 10, 28, 9, 15, 5).getTime(); // 28/11/2026 09:15:05 local
+  assert.equal(formatFullDateTimeVi(sampleTs), '28/11/2026 · 09:15:05');
+  assert.equal(formatDurationVi(45_000), '45 giây');
+  assert.equal(formatDurationVi(150_000), '2p 30s');
+  assert.equal(formatDurationVi(2 * 3600_000 + 25 * 60_000), '2g 25p');
+  assert.equal(formatDurationVi(26 * 3600_000), '1 ngày 2g');
+
+  const utcAsia = Date.UTC(2026, 10, 28, 3, 0, 0);
+  const utcOverlap = Date.UTC(2026, 10, 28, 14, 30, 0);
+  assert.ok(getTradingSessionVi(utcAsia).includes('Phiên Á'));
+  assert.ok(getTradingSessionVi(utcOverlap).includes('Âu – Mỹ'));
+
+  const now = new Date(2026, 10, 28, 15, 0, 0).getTime();
+  const todayItem = { id: 'today', ts: new Date(2026, 10, 28, 10, 0, 0).getTime() };
+  const yesterdayItem = { id: 'yesterday', ts: new Date(2026, 10, 27, 18, 0, 0).getTime() };
+  const olderItem = { id: 'old', ts: new Date(2026, 10, 10, 12, 0, 0).getTime() };
+  const all = [olderItem, todayItem, yesterdayItem];
+
+  assert.equal(getDateGroupLabelVi(todayItem.ts, now), 'Hôm nay · 28/11/2026');
+  assert.equal(getDateGroupLabelVi(yesterdayItem.ts, now), 'Hôm qua · 27/11/2026');
+
+  const onlyToday = filterByDateRange(all, (x) => x.ts, 'TODAY', '', '', now);
+  assert.deepEqual(onlyToday.map((x) => x.id), ['today']);
+
+  const last7Days = filterByDateRange(all, (x) => x.ts, '7D', '', '', now);
+  assert.equal(last7Days.length, 2);
+
+  const customRange = filterByDateRange(all, (x) => x.ts, 'CUSTOM', '2026-11-27', '2026-11-27', now);
+  assert.deepEqual(customRange.map((x) => x.id), ['yesterday']);
+
+  const groups = groupByDateVi(all, (x) => x.ts, now);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].items[0].id, 'today');
+  assert.equal(groups[1].items[0].id, 'yesterday');
+  assert.equal(groups[2].items[0].id, 'old');
+});
+
+test('Humanizes raw Gemini 503/429 JSON errors into clean Vietnamese without exposing raw JSON', () => {
+  const raw503 =
+    '{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}';
+  const clean503 = humanizeApiErrorMessage(raw503, 500, 'Lỗi dự báo');
+  assert.ok(!clean503.includes('{'));
+  assert.ok(!clean503.includes('UNAVAILABLE'));
+  assert.ok(clean503.includes('503'));
+
+  const parsedServer503 = parseJsonResponsePayload(
+    JSON.stringify({ error: raw503 }),
+    500,
+    'application/json',
+    'Lỗi dự báo'
+  );
+  assert.equal(parsedServer503.ok, false);
+  if (!parsedServer503.ok) {
+    assert.ok(!parsedServer503.error.includes('{'));
+    assert.ok(parsedServer503.error.includes('503'));
+  }
+
+  const raw429 =
+    '{"error":{"code":429,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}';
+  const clean429 = humanizeApiErrorMessage(raw429, 429, 'Lỗi dự báo');
+  assert.ok(clean429.includes('429'));
+  assert.ok(!clean429.includes('{'));
+
+  assert.equal(isTransientGeminiError(new Error(raw503)), true);
+  assert.equal(isTransientGeminiError(new Error(raw429)), true);
+  assert.equal(isTransientGeminiError(new Error('Invalid schema syntax')), false);
+
+  const serverReason = formatGeminiErrorVi(new Error(raw503));
+  assert.ok(serverReason.includes('503'));
+  assert.ok(!serverReason.includes('{'));
+});
+
+test('Alert priority filtering separates CAO (including KHẨN CẤP), TRUNG BÌNH, and THẤP (including THÔNG TIN)', () => {
+  assert.equal(normalizeAlertPriorityTier('KHẨN CẤP'), 'CAO');
+  assert.equal(normalizeAlertPriorityTier('CAO'), 'CAO');
+  assert.equal(normalizeAlertPriorityTier('TRUNG BÌNH'), 'TRUNG BÌNH');
+  assert.equal(normalizeAlertPriorityTier('THẤP'), 'THẤP');
+  assert.equal(normalizeAlertPriorityTier('THÔNG TIN'), 'THẤP');
+
+  const sampleAlerts = [
+    {
+      id: '1',
+      type: 'ENTRY_ZONE_HIT' as const,
+      priority: 'KHẨN CẤP' as const,
+      symbol: 'BTCUSDT',
+      title: 'Entry Zone Hit',
+      message: 'BTC hit zone',
+      timestamp: 1000,
+      acknowledged: false,
+    },
+    {
+      id: '2',
+      type: 'SL_HIT' as const,
+      priority: 'CAO' as const,
+      symbol: 'ETHUSDT',
+      title: 'SL Hit',
+      message: 'ETH SL hit',
+      timestamp: 2000,
+      acknowledged: true,
+    },
+    {
+      id: '3',
+      type: 'TP_HIT' as const,
+      priority: 'TRUNG BÌNH' as const,
+      symbol: 'SOLUSDT',
+      title: 'TP1 Hit',
+      message: 'SOL TP1 hit',
+      timestamp: 3000,
+      acknowledged: false,
+    },
+    {
+      id: '4',
+      type: 'SIGNAL_CONFIRMATION' as const,
+      priority: 'THẤP' as const,
+      symbol: 'BNBUSDT',
+      title: 'Low confidence signal',
+      message: 'BNB watch',
+      timestamp: 4000,
+      acknowledged: false,
+    },
+    {
+      id: '5',
+      type: 'HIGH_VOLATILITY' as const,
+      priority: 'THÔNG TIN' as const,
+      symbol: 'XRPUSDT',
+      title: 'Volatility info',
+      message: 'XRP info',
+      timestamp: 5000,
+      acknowledged: true,
+    },
+  ];
+
+  const countsAll = countAlertsByPriority(sampleAlerts, 'ALL');
+  assert.deepEqual(countsAll, { ALL: 5, CAO: 2, 'TRUNG BÌNH': 1, THẤP: 2 });
+
+  const countsUnread = countAlertsByPriority(sampleAlerts, 'UNREAD');
+  assert.deepEqual(countsUnread, { ALL: 3, CAO: 1, 'TRUNG BÌNH': 1, THẤP: 1 });
+
+  assert.deepEqual(
+    filterAlerts(sampleAlerts, 'ALL', 'CAO').map((a) => a.id),
+    ['1', '2']
+  );
+  assert.deepEqual(
+    filterAlerts(sampleAlerts, 'ALL', 'TRUNG BÌNH').map((a) => a.id),
+    ['3']
+  );
+  assert.deepEqual(
+    filterAlerts(sampleAlerts, 'ALL', 'THẤP').map((a) => a.id),
+    ['4', '5']
+  );
+  assert.deepEqual(
+    filterAlerts(sampleAlerts, 'UNREAD', 'CAO').map((a) => a.id),
+    ['1']
+  );
+});
+
+test('Portfolio Risk Radar maps PortfolioRiskSummary into 6 normalized axes with accurate severity & safety clamping', () => {
+  const highRiskSummary = analyzePortfolioRisk(
+    [
+      {
+        id: 'p1',
+        symbol: 'SOLUSDT',
+        side: 'LONG',
+        entryPrice: 100,
+        quantity: 350, // $35,000 notional on $10,000 equity -> 3.5x leverage
+        leverage: 5,
+        stopLoss: 96, // $1,400 SL risk = 14% equity
+        takeProfit: 120,
+        openedAt: 1000,
+      },
+      {
+        id: 'p2',
+        symbol: 'BTCUSDT',
+        side: 'LONG',
+        entryPrice: 60000,
+        quantity: 0.1, // $6,000 notional
+        leverage: 2,
+        stopLoss: 58000,
+        takeProfit: 65000,
+        openedAt: 2000,
+      },
+    ],
+    { SOLUSDT: 100, BTCUSDT: 60000 },
+    10000
+  );
+
+  const radar = computePortfolioRiskRadarAxes(highRiskSummary, 10000);
+  assert.equal(radar.axes.length, 6);
+  assert.equal(radar.severityLabel, 'CAO');
+  assert.equal(radar.severityTone, 'rose');
+
+  const byKey = Object.fromEntries(radar.axes.map((a) => [a.key, a]));
+  assert.equal(byKey.leverage.score, 82); // 4.1x / 5x * 100 = 82
+  assert.ok(byKey.slRisk.score >= 95); // 16% / 15% capped <= 100
+  assert.ok(byKey.concentration.score >= 80);
+  assert.ok(byKey.altExposure.score >= 80);
+
+  // Zero-equity guard should never emit NaN or Infinity
+  const zeroEqRadar = computePortfolioRiskRadarAxes(highRiskSummary, 0);
+  assert.equal(zeroEqRadar.slRiskPct, 0);
+  assert.equal(zeroEqRadar.marginUsagePct, 0);
+  assert.ok(zeroEqRadar.axes.every((ax) => Number.isFinite(ax.score)));
+});
+
+test('Candlestick live-tick helper updates active candle and rolls over cleanly into next bucket', () => {
+  const baseBucket = 1_700_000_100_000;
+  const alignedBucket = Math.floor(baseBucket / (15 * 60_000)) * (15 * 60_000);
+  const initial: OHLCV[] = [
+    {
+      time: alignedBucket - 15 * 60_000,
+      open: 59800,
+      high: 60100,
+      low: 59700,
+      close: 60000,
+      volume: 100,
+    },
+    {
+      time: alignedBucket,
+      open: 60000,
+      high: 60200,
+      low: 59900,
+      close: 60100,
+      volume: 55,
+    },
+  ];
+
+  // Same 15m bucket, new high tick
+  const sameBucket = applyLiveTickToCandles(initial, 60450, '15m', alignedBucket + 120_000);
+  assert.equal(sameBucket.length, 2);
+  assert.equal(sameBucket[1].close, 60450);
+  assert.equal(sameBucket[1].high, 60450);
+  assert.equal(sameBucket[1].low, 59900);
+
+  // Next 15m bucket rollover
+  const nextBucket = applyLiveTickToCandles(sameBucket, 60520, '15m', alignedBucket + 15 * 60_000 + 5_000);
+  assert.equal(nextBucket.length, 3);
+  assert.equal(nextBucket[2].time, alignedBucket + 15 * 60_000);
+  assert.equal(nextBucket[2].open, 60450);
+  assert.equal(nextBucket[2].close, 60520);
+
+  const domain = computeCandlestickDomain(nextBucket, 60);
+  assert.equal(domain.minPrice, 59700);
+  assert.equal(domain.maxPrice, 60520);
+  assert.ok(domain.periodChangePct > 1);
+});
+
+test('Top-50 Heatmap normalizes stablecoins out, computes D3 treemap volume areas, and encodes 24h colors', () => {
+  const raw: RawMarketCapCoin[] = [
+    {
+      id: 'tether',
+      symbol: 'USDT',
+      name: 'Tether',
+      marketCapRank: 3,
+      marketCapUsd: 120_000_000_000,
+      price: 1,
+      priceChange24hPct: 0.01,
+      volume24hUsd: 80_000_000_000,
+    },
+    {
+      id: 'usd-coin',
+      symbol: 'USDC',
+      name: 'USD Coin',
+      marketCapRank: 7,
+      marketCapUsd: 40_000_000_000,
+      price: 1,
+      priceChange24hPct: 0.0,
+      volume24hUsd: 9_000_000_000,
+    },
+  ];
+
+  for (let i = 1; i <= 55; i++) {
+    const sym = i === 1 ? 'BTC' : i === 2 ? 'ETH' : `COIN${i}`;
+    raw.push({
+      id: `coin-${i}`,
+      symbol: sym,
+      name: `Asset ${sym}`,
+      marketCapRank: i + (i >= 3 ? 2 : 0),
+      marketCapUsd: (60 - i) * 2_000_000_000,
+      price: 100 + i,
+      priceChange24hPct: i % 2 === 0 ? 4.5 : -3.2,
+      volume24hUsd: (60 - i) * 500_000_000,
+    });
+  }
+
+  const exchangeTickers: MarketTicker[] = [
+    {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance + Bybit',
+      price: 61500,
+      priceChange24hPct: 6.4,
+      high24h: 62000,
+      low24h: 58000,
+      volume24hQuote: 32_000_000_000,
+      volume24hBase: 520_000,
+    },
+  ];
+
+  const normalized = normalizeTop50HeatmapCoins(raw, exchangeTickers);
+  assert.equal(normalized.length, 50);
+  assert.equal(normalized.some((c) => c.symbol === 'USDT' || c.symbol === 'USDC'), false);
+  assert.equal(normalized[0].symbol, 'BTC');
+  assert.equal(normalized[0].price, 61500);
+  assert.equal(normalized[0].priceChange24hPct, 6.4);
+  assert.equal(normalized[0].isTradeablePair, true);
+
+  const layout = computeD3TreemapLayout(normalized, 1000, 500, 'volume24hUsd');
+  assert.equal(layout.length, 50);
+  assert.ok(layout.every((n) => n.x0 >= 0 && n.x1 <= 1000 && n.y0 >= 0 && n.y1 <= 500));
+  assert.ok(layout.every((n) => n.width >= 0 && n.height >= 0));
+  const shareSum = layout.reduce((acc, n) => acc + n.volumeSharePct, 0);
+  assert.ok(shareSum > 99 && shareSum < 101);
+  // Highest-volume asset occupies largest treemap area
+  const btcNode = layout.find((n) => n.coin.symbol === 'BTC');
+  const tailNode = layout.find((n) => n.coin.symbol === 'COIN50');
+  assert.ok(btcNode && tailNode);
+  assert.ok(btcNode.width * btcNode.height > tailNode.width * tailNode.height);
+
+  // Diverging color encoding differs sharply for gains vs losses
+  assert.notEqual(getHeatmapTileColor(6.4), getHeatmapTileColor(-6.4));
+
+  const { filtered: allFiltered, summary: allSummary } = filterAndSummarizeHeatmapCoins(normalized, 'ALL', '');
+  assert.equal(allFiltered.length, 50);
+  assert.equal(allSummary.topGainer?.symbol, 'BTC');
+  assert.equal(allSummary.topLoser?.priceChange24hPct, -3.2);
+
+  const { filtered: gainers } = filterAndSummarizeHeatmapCoins(normalized, 'GAINERS', '');
+  assert.ok(gainers.length > 0 && gainers.every((c) => c.priceChange24hPct > 0));
+});
+
+test('Workspace Focus Mode summarizes AI reports and filters agents by ring and risk/veto', () => {
+  const sampleReports = [
+    {
+      agentId: 'AGENT_02_TECHNICAL' as const,
+      agentCode: 'AG-02',
+      agentName: 'Technical Agent',
+      stance: 'LONG' as const,
+      confidence: 78,
+      thesis: 'EMA9 crosses above EMA21 with higher lows.',
+      evidence: ['BOS Bullish 1H'],
+      counterEvidence: ['Approaching daily resistance'],
+      invalidationCondition: 'Close below 59,000',
+      dataAvailable: true,
+    },
+    {
+      agentId: 'AGENT_11_RISK_GATE' as const,
+      agentCode: 'AG-11',
+      agentName: 'Risk Gate',
+      stance: 'VETO' as const,
+      confidence: 88,
+      thesis: 'Funding rate elevated near resistance.',
+      evidence: ['Funding +0.08%'],
+      counterEvidence: [],
+      invalidationCondition: 'Funding normalizes < 0.02%',
+      dataAvailable: true,
+    },
+  ];
+
+  const summary = summarizeAgentReportsForFocus(sampleReports);
+  assert.equal(summary.totalReports, 2);
+  assert.equal(summary.longCount, 1);
+  assert.equal(summary.vetoCount, 1);
+  assert.equal(summary.avgConfidence, 83);
+  assert.equal(summary.dominantStance, 'VETO');
+
+  const allEntries = buildFocusAgentEntries(sampleReports, 'ALL');
+  assert.equal(allEntries.length, 15);
+  assert.equal(
+    allEntries.find((e) => e.definition.id === 'AGENT_02_TECHNICAL')?.report?.stance,
+    'LONG'
+  );
+
+  const riskEntries = buildFocusAgentEntries(sampleReports, 'RISK_VETO');
+  assert.ok(riskEntries.length >= 2);
+  assert.ok(riskEntries.some((e) => e.definition.id === 'AGENT_11_RISK_GATE'));
+});
+
+test('Health Monitor computes WebSocket latency tier, 3P averages, and overall health status', () => {
+  assert.equal(classifyLatencyTier('ONLINE', 120), 'EXCELLENT');
+  assert.equal(classifyLatencyTier('ONLINE', 450), 'GOOD');
+  assert.equal(classifyLatencyTier('ONLINE', 1100), 'ELEVATED');
+  assert.equal(classifyLatencyTier('OFFLINE', 120), 'OFFLINE');
+
+  const healthySummary = computeHealthMonitorSummary(
+    [
+      {
+        id: 'binance_ws',
+        name: 'Binance WebSocket Stream',
+        role: 'WS',
+        status: 'ONLINE',
+        latencyMs: 95,
+        lastUpdatedAt: Date.now(),
+        recordsCount: 150,
+      },
+      {
+        id: 'binance_spot',
+        name: 'Binance Spot',
+        role: 'Spot',
+        status: 'ONLINE',
+        latencyMs: 180,
+        lastUpdatedAt: Date.now(),
+      },
+      {
+        id: 'coingecko_global',
+        name: 'CoinGecko Global',
+        role: 'Global',
+        status: 'DEGRADED',
+        latencyMs: 620,
+        lastUpdatedAt: Date.now(),
+      },
+    ],
+    true
+  );
+
+  assert.equal(healthySummary.wsStatus, 'ONLINE');
+  assert.equal(healthySummary.wsLatencyMs, 95);
+  assert.equal(healthySummary.wsLatencyTier, 'EXCELLENT');
+  assert.equal(healthySummary.onlineCount, 1);
+  assert.equal(healthySummary.degradedCount, 1);
+  assert.equal(healthySummary.avgThirdPartyLatencyMs, 400);
+  assert.equal(healthySummary.overallStatus, 'HEALTHY');
+
+  const degradedSummary = computeHealthMonitorSummary(
+    [
+      {
+        id: 'binance_ws',
+        name: 'Binance WebSocket Stream',
+        role: 'WS',
+        status: 'OFFLINE',
+        latencyMs: 0,
+        lastUpdatedAt: Date.now(),
+      },
+      {
+        id: 'binance_spot',
+        name: 'Binance Spot',
+        role: 'Spot',
+        status: 'OFFLINE',
+        latencyMs: 0,
+        lastUpdatedAt: Date.now(),
+      },
+    ],
+    false
+  );
+  assert.equal(degradedSummary.overallStatus, 'CRITICAL');
+  assert.equal(degradedSummary.healthScorePct, 0);
+});
+
+test('AdvancedQuant computes Hurst Exponent, Kalman Fair Value, Shannon Clarity, CVaR, BTC Beta/Alpha, and Half-Kelly accurately', () => {
+  // Trending persistent series (drift + small sine perturbation)
+  const trendSeries: number[] = [];
+  let p = 100;
+  for (let i = 0; i < 160; i++) {
+    p = p * (1 + 0.0045 + Math.sin(i * 0.25) * 0.0012);
+    trendSeries.push(p);
+  }
+
+  const hurst = calcHurstExponent(trendSeries);
+  assert.ok(hurst.hurstExponent >= 0.15 && hurst.hurstExponent <= 0.9);
+  assert.ok(hurst.hurstExponent > 0.55, `Expected trending Hurst > 0.55, got ${hurst.hurstExponent}`);
+  assert.equal(hurst.hurstRegime, 'TRENDING_PERSISTENT');
+
+  const kalman = calcKalmanFairValue([...trendSeries, trendSeries[trendSeries.length - 1] * 1.04]);
+  assert.ok(kalman.kalmanFairValue > 0);
+  assert.ok(kalman.kalmanZScore > 1.2, `Expected positive Kalman Z-score after spike, got ${kalman.kalmanZScore}`);
+
+  const clarity = calcShannonEntropyAndEfficiency(trendSeries);
+  assert.ok(clarity.shannonEntropy >= 0 && clarity.shannonEntropy <= 1);
+  assert.ok(clarity.kaufmanEfficiency > 0.4);
+  assert.ok(clarity.signalClarityScore >= 50);
+
+  const syntheticCandles: OHLCV[] = trendSeries.map((c, idx) => ({
+    time: 1_700_000_000_000 + idx * 3_600_000,
+    open: c * 0.996,
+    high: c * 1.008,
+    low: c * 0.992,
+    close: c,
+    volume: 1500 + idx * 10,
+  }));
+  const tail = calcGarmanKlassAndTailRisk(syntheticCandles, '1h');
+  assert.ok(tail.garmanKlassVolPct > 0);
+  assert.ok(tail.cvar95Pct >= tail.var95Pct);
+
+  const btcCandles: OHLCV[] = trendSeries.map((c, idx) => ({
+    time: 1_700_000_000_000 + idx * 3_600_000,
+    open: c * 500 * 0.998,
+    high: c * 500 * 1.005,
+    low: c * 500 * 0.995,
+    close: c * 500 * (1 + (idx % 2 === 0 ? 0.0005 : -0.0005)),
+    volume: 5000,
+  }));
+  const capm = calcBtcBetaCorrelationAlpha(syntheticCandles, btcCandles);
+  assert.ok(capm.btcCorrelation !== null && capm.btcCorrelation > 0.5);
+  assert.ok(capm.btcBeta !== null && Number.isFinite(capm.btcBeta));
+  assert.ok(capm.idiosyncraticAlphaPct !== null && Number.isFinite(capm.idiosyncraticAlphaPct));
+
+  const kelly = calcHalfKellyAllocationPct({
+    winProbPct: 62,
+    rewardToRisk: 2.2,
+    signalClarityScore: 78,
+    cvar95Pct: 1.8,
+    hurstRegime: 'TRENDING_PERSISTENT',
+  });
+  assert.ok(kelly > 0.5 && kelly <= 6.0);
+
+  const fullQuant = analyzeQuantMetrics(syntheticCandles, '1h', btcCandles);
+  assert.ok(fullQuant.advanced);
+  assert.equal(fullQuant.advanced?.hurstRegime, 'TRENDING_PERSISTENT');
+});
+
+test('Backtest Walk-Forward validation and 500-run deterministic Monte Carlo simulation compute cleanly', () => {
+  const candles: OHLCV[] = [];
+  let price = 50000;
+  for (let i = 0; i < 240; i++) {
+    const wave = Math.sin(i / 8) * 0.015 + (i % 14 === 0 ? 0.012 : -0.003);
+    const open = price;
+    const close = Math.max(1000, open * (1 + wave));
+    const high = Math.max(open, close) * 1.008;
+    const low = Math.min(open, close) * 0.992;
+    candles.push({
+      time: 1_700_000_000_000 + i * 3_600_000,
+      open,
+      high,
+      low,
+      close,
+      volume: 1000,
+    });
+    price = close;
+  }
+
+  const bt = runBacktest(candles, {
+    symbol: 'BTCUSDT',
+    strategy: 'Multi-Timeframe Confluence',
+    timeframe: '1h',
+    initialCapital: 10000,
+    feePct: 0.05,
+    slippageBps: 5,
+    fundingRatePer8hPct: 0.01,
+    riskPerTradePct: 1.5,
+    stopLossAtrMult: 1.5,
+    takeProfitRR: 2.0,
+    allowShort: true,
+  });
+
+  if (bt.totalTrades >= 5) {
+    assert.ok(bt.walkForward);
+    assert.equal(
+      bt.walkForward!.inSampleTrades + bt.walkForward!.outOfSampleTrades,
+      bt.totalTrades
+    );
+  }
+  if (bt.totalTrades >= 4) {
+    assert.ok(bt.monteCarlo);
+    assert.equal(bt.monteCarlo!.simulations, 500);
+    assert.ok(bt.monteCarlo!.p05ReturnPct <= bt.monteCarlo!.medianReturnPct);
+    assert.ok(bt.monteCarlo!.medianReturnPct <= bt.monteCarlo!.p95ReturnPct);
+  }
+});
+
+test('SignalAnalytics summarizes ledger KPIs, filters/sorts multi-criteria, normalizes price ladders, and exports CSV', () => {
+  const baseBreakdown = {
+    dataQuality: 90,
+    multiTimeframe: 78,
+    technicalStructure: 82,
+    quantitativeEvidence: 76,
+    liquidityEvidence: 70,
+    derivativesConfirmation: 68,
+    sentimentMacro: 65,
+    contrarianPenalty: -8,
+    riskGateAdjustment: 4,
+  };
+
+  const sigLong = {
+    signalId: 'SIG-1',
+    strategyId: 'STRAT-1',
+    strategyName: 'Momentum Confluence',
+    asset: 'BTC',
+    symbol: 'BTCUSDT',
+    exchange: 'Binance',
+    detectedAt: 1_700_000_000_000,
+    referencePrice: 60000,
+    direction: 'LONG' as const,
+    timeframe: '1h' as const,
+    entryZone: { min: 59500, max: 60500 },
+    stopLoss: 58000,
+    takeProfit1: 62500,
+    takeProfit2: 64500,
+    takeProfit3: 67000,
+    riskReward: 2.4,
+    riskLevel: 'TRUNG BÌNH' as const,
+    estimatedProbabilityPct: 64,
+    confidenceScore: 81,
+    confidenceBreakdown: baseBreakdown,
+    qualityTier: 'S3' as const,
+    isModelCalibrated: true,
+    calibrationNotice: 'Calibrated',
+    sampleSize: 120,
+    agreeingAgents: 11,
+    opposingAgents: 2,
+    mainThesis: 'Bullish BOS with positive CVD',
+    contrarianThesis: 'Approaching daily supply',
+    confirmationConditions: ['Close > 60200'],
+    invalidationConditions: ['Close < 58000'],
+    riskGateVerdict: 'CHẤP NHẬN TÍN HIỆU' as const,
+    riskGateNotes: 'Clean volatility regime',
+    status: 'Đang hoạt động' as const,
+    dataFreshnessSec: 4,
+    dataCompletenessPct: 99,
+    mfePct: 3.8,
+    maePct: -0.9,
+    lastCheckedPrice: 61200,
+    lastCheckedAt: 1_700_003_600_000,
+  };
+
+  const sigShort = {
+    ...sigLong,
+    signalId: 'SIG-2',
+    strategyName: 'Supply Sweep Short',
+    asset: 'SOL',
+    symbol: 'SOLUSDT',
+    detectedAt: 1_700_007_200_000,
+    referencePrice: 150,
+    direction: 'SHORT' as const,
+    timeframe: '4h' as const,
+    entryZone: { min: 149, max: 151 },
+    stopLoss: 156,
+    takeProfit1: 142,
+    takeProfit2: 136,
+    takeProfit3: 130,
+    riskReward: 3.1,
+    confidenceScore: 88,
+    qualityTier: 'S4' as const,
+    status: 'TP1 đạt' as const,
+    mfePct: 5.4,
+    maePct: -0.6,
+    lastCheckedPrice: 141,
+  };
+
+  const sigWait = {
+    ...sigLong,
+    signalId: 'SIG-3',
+    strategyName: 'Range Compression Wait',
+    asset: 'ETH',
+    symbol: 'ETHUSDT',
+    detectedAt: 1_700_001_000_000,
+    direction: 'WAIT' as const,
+    qualityTier: 'S2' as const,
+    isModelCalibrated: false,
+    riskReward: 1.5,
+    confidenceScore: 54,
+    status: 'Chờ xác nhận' as const,
+    mfePct: 0.8,
+    maePct: -1.4,
+    lastCheckedPrice: 60000,
+  };
+
+  const all = [sigLong, sigShort, sigWait];
+  const summary = computeSignalLedgerSummary(all);
+  assert.equal(summary.totalSignals, 3);
+  assert.equal(summary.longCount, 1);
+  assert.equal(summary.shortCount, 1);
+  assert.equal(summary.waitCount, 1);
+  assert.equal(summary.calibratedCount, 2);
+  assert.equal(summary.activeCount, 1);
+  assert.equal(summary.pendingCount, 1);
+  assert.equal(summary.tpHitCount, 1);
+  assert.equal(summary.bestMfeSignal?.symbol, 'SOLUSDT');
+
+  const filteredShort = filterAndSortSignals(all, {
+    direction: 'ALL',
+    tier: 'S4',
+    status: 'HIT_TP',
+    timeframe: '4h',
+    search: 'supply',
+    sortBy: 'HIGHEST_RR',
+  });
+  assert.deepEqual(
+    filteredShort.map((s) => s.signalId),
+    ['SIG-2']
+  );
+
+  const sortedByConf = filterAndSortSignals(all, {
+    direction: 'ALL',
+    tier: 'ALL',
+    status: 'ALL',
+    timeframe: 'ALL',
+    search: '',
+    sortBy: 'HIGHEST_CONFIDENCE',
+  });
+  assert.deepEqual(
+    sortedByConf.map((s) => s.signalId),
+    ['SIG-2', 'SIG-1', 'SIG-3']
+  );
+
+  // Price ladder: for LONG inside entry zone, inEntryZone = true and slPct < entryMidPct < tp3Pct
+  const longLadder = computeSignalPriceLadder(sigLong, 60000);
+  assert.equal(longLadder.inEntryZone, true);
+  assert.ok(longLadder.slPct < longLadder.entryMidPct);
+  assert.ok(longLadder.entryMidPct < longLadder.tp1Pct);
+  assert.ok(longLadder.tp1Pct < longLadder.tp3Pct);
+
+  // Price ladder: for SHORT at 142 (near TP1), currentPct > entryMidPct along SL->TP3 progress axis
+  const shortLadder = computeSignalPriceLadder(sigShort, 142);
+  assert.equal(shortLadder.isBullish, false);
+  assert.ok(shortLadder.currentPct > shortLadder.entryMaxPct);
+
+  const charts = computePerformanceChartsData(all);
+  assert.equal(charts.directionBreakdown.length, 3);
+  assert.equal(charts.tierBreakdown.length, 5);
+  assert.equal(charts.signalSeries.length, 3);
+
+  const csv = formatSignalsToCsv([sigLong]);
+  assert.ok(csv.includes('BTCUSDT'));
+  assert.ok(csv.includes('Momentum Confluence'));
+});
+
+test('PriceForecast builds Kalman-ATR baseline from historical candles and blends AI Agent deltas smoothly', () => {
+  const candles: OHLCV[] = [];
+  let p = 60000;
+  for (let i = 0; i < 90; i++) {
+    const open = p;
+    const close = open * (1 + 0.002 + Math.sin(i * 0.3) * 0.004);
+    candles.push({
+      time: 1_700_000_000_000 + i * 3_600_000,
+      open,
+      high: Math.max(open, close) * 1.006,
+      low: Math.min(open, close) * 0.994,
+      close,
+      volume: 1200 + i * 15,
+    });
+    p = close;
+  }
+
+  const tech = analyzeTechnicals(candles, '1h');
+  const quant = analyzeQuantMetrics(candles, '1h');
+  const liquidity = analyzeLiquidityAndSMC(candles);
+
+  const baseline = buildQuantPriceForecastBaseline({
+    symbol: 'BTCUSDT',
+    timeframe: '1h',
+    candles,
+    tech,
+    quant,
+    liquidity,
+    horizonSteps: 12,
+    source: 'Binance',
+    isStale: false,
+  });
+
+  assert.equal(baseline.symbol, 'BTCUSDT');
+  assert.equal(baseline.timeframe, '1h');
+  assert.equal(baseline.horizonSteps, 12);
+  assert.equal(baseline.historicalSeries.length, 36);
+  assert.equal(baseline.forecastSeries.length, 13); // 0 + 12 steps
+  assert.equal(baseline.forecastSeries[0].price, baseline.currentPrice);
+  assert.ok(baseline.keySupport > 0 && baseline.keySupport < baseline.currentPrice * 1.05);
+  assert.ok(baseline.keyResistance > baseline.currentPrice * 0.95);
+  assert.ok(
+    baseline.forecastSeries.slice(1).every((pt) => (pt.lowerBand ?? 0) <= pt.price && pt.price <= (pt.upperBand ?? Infinity))
+  );
+
+  // Merge AI Agent projection including an extreme outlier to verify safety clamping
+  const merged = mergeAiAgentPriceForecast(
+    baseline,
+    {
+      stepDeltasPct: [0.4, 0.9, 1.4, 1.9, 2.3, 2.8, 3.1, 3.4, 3.6, 3.9, 4.1, 4.4],
+      biasLabel: 'TĂNG GIÁ (BULLISH)',
+      confidenceScore: 79,
+      rationaleVi: 'Cấu trúc tăng bền vững trên EMA21 với dòng tiền CVD dương.',
+      catalysts: ['EMA9 > EMA21', 'Hurst > 0.55', 'Volume tăng'],
+      risks: ['Kháng cự ngắn hạn'],
+    },
+    'gemini-4-hydrogen'
+  );
+
+  assert.equal(merged.sourceMode, 'GEMINI_AI_AGENT');
+  assert.equal(merged.forecastSeries[0].price, baseline.currentPrice);
+  assert.equal(merged.confidenceScore, 79);
+  assert.equal(merged.biasLabel, 'TĂNG GIÁ (BULLISH)');
+  assert.ok(merged.expectedTargetPrice > merged.currentPrice);
+
+  assert.equal(classifyPriceForecastBias(1.2), 'TĂNG GIÁ (BULLISH)');
+  assert.equal(classifyPriceForecastBias(-1.2), 'GIẢM GIÁ (BEARISH)');
+  assert.equal(classifyPriceForecastBias(0.1), 'TRUNG TÍNH (SIDEWAYS)');
+  assert.equal(roundPricePrecision(0.000123456, 0.00012), 0.0001235);
+});
+
+test('MarketSentiment synthesizes Fear & Greed Index, breadth, derivatives, and RSS news polarity accurately', () => {
+  assert.equal(classifySentimentTier(12), 'SỢ HÃI CỰC ĐỘ');
+  assert.equal(classifySentimentTier(38), 'SỢ HÃI');
+  assert.equal(classifySentimentTier(50), 'TRUNG TÍNH');
+  assert.equal(classifySentimentTier(68), 'THAM LAM');
+  assert.equal(classifySentimentTier(84), 'THAM LAM CỰC ĐỘ');
+
+  const sampleNews = [
+    {
+      id: 'n1',
+      title: 'Spot Bitcoin ETF sees strong inflows',
+      source: 'CoinDesk',
+      url: 'https://example.com/1',
+      publishedAt: new Date().toISOString(),
+      ageMinutes: 25,
+      impact: 'TÍCH CỰC' as const,
+      horizon: 'NGẮN HẠN' as const,
+      relevance: 'CAO' as const,
+      category: 'ETF',
+    },
+    {
+      id: 'n2',
+      title: 'Minor exchange maintenance scheduled',
+      source: 'Cointelegraph',
+      url: 'https://example.com/2',
+      publishedAt: new Date().toISOString(),
+      ageMinutes: 180,
+      impact: 'CHƯA RÕ' as const,
+      horizon: 'NGẮN HẠN' as const,
+      relevance: 'THẤP' as const,
+      category: 'Market',
+    },
+    {
+      id: 'n3',
+      title: 'Macro CPI hotter than expected',
+      source: 'Decrypt',
+      url: 'https://example.com/3',
+      publishedAt: new Date().toISOString(),
+      ageMinutes: 50,
+      impact: 'TIÊU CỰC' as const,
+      horizon: 'NGẮN HẠN' as const,
+      relevance: 'TRUNG BÌNH' as const,
+      category: 'Macro',
+    },
+  ];
+
+  const polarity = computeNewsPolarityStats(sampleNews);
+  assert.equal(polarity.positiveNewsCount, 1);
+  assert.equal(polarity.negativeNewsCount, 1);
+  assert.equal(polarity.neutralNewsCount, 1);
+  assert.ok(polarity.newsSentimentScore > 50); // CAO + recent positive outweighs TRUNG BÌNH negative
+
+  const baseline = buildQuantMarketSentimentBaseline({
+    global: {
+      totalMarketCapUsd: 2_300_000_000_000,
+      totalVolume24hUsd: 80_000_000_000,
+      btcDominance: 56,
+      ethDominance: 14,
+      total3MarketCapUsd: 700_000_000_000,
+      marketCapChange24hPct: -1.8,
+      fearGreedValue: 22,
+      fearGreedLabel: 'Extreme Fear',
+      altcoinSeasonScore: 34,
+      onChainConnected: true,
+      onChainNote: 'Live',
+      dataQuality: {
+        source: 'CoinGecko',
+        fetchedAt: Date.now(),
+        latencyMs: 120,
+        freshnessSec: 1,
+        isStale: false,
+        hasMissingValues: false,
+        hasOutliers: false,
+        completenessPct: 100,
+        status: 'LIVE',
+        warnings: [],
+      },
+    },
+    btcTicker: {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price: 60000,
+      priceChange24hPct: -2.1,
+      high24h: 61500,
+      low24h: 59200,
+      volume24hQuote: 1_200_000_000,
+      volume24hBase: 20000,
+      fundingRate: 0.0001,
+      longShortRatio: 1.05,
+    },
+    ethTicker: null,
+    advancingPct: 32,
+    scannerRows: [],
+    news: sampleNews,
+  });
+
+  assert.equal(baseline.officialFearGreedValue, 22);
+  assert.equal(baseline.pillars.length, 5);
+  assert.ok(baseline.compositeScore >= 20 && baseline.compositeScore <= 50);
+  assert.ok(baseline.newsDrivers.length >= 1);
+
+  const merged = mergeAiMarketSentiment(
+    baseline,
+    {
+      aiCompositeScore: 30,
+      summaryVi: 'Tâm lý thị trường ở vùng Sợ hãi dù dòng tiền ETF vẫn duy trì ổn định.',
+      newsDrivers: ['Dòng vốn ETF Spot duy trì dương', 'Áp lực vĩ mô CPI ngắn hạn'],
+      tacticalGuidanceVi: 'Chờ xác nhận cấu trúc 1H trước khi mở vị thế mới.',
+    },
+    'gemini-4-hydrogen'
+  );
+  assert.equal(merged.sourceMode, 'GEMINI_AI_SENTIMENT');
+  assert.equal(merged.tierLabel, classifySentimentTier(merged.compositeScore));
+  assert.equal(merged.newsDrivers.length, 2);
+});
+
+test('VolatilityAnalysis24h computes sample price std dev (USD & %), classifies regimes, sorts, and summarizes', () => {
+  const flatTicker: MarketTicker = {
+    symbol: 'BTCUSDT',
+    baseAsset: 'BTC',
+    quoteAsset: 'USDT',
+    exchange: 'Binance',
+    price: 60000,
+    priceChange24hPct: 0.1,
+    high24h: 60100,
+    low24h: 59900,
+    volume24hQuote: 2_500_000_000,
+    volume24hBase: 41666,
+  };
+
+  const flatCandles: OHLCV[] = Array.from({ length: 24 }, (_, idx) => ({
+    time: 1_700_000_000_000 + idx * 3_600_000,
+    open: 60000,
+    high: 60050,
+    low: 59950,
+    close: 60000,
+    volume: 1000,
+  }));
+
+  const flatStat = computeCoinPriceStdDev24h(flatCandles, flatTicker);
+  assert.equal(flatStat.priceStdDevUsd, 0);
+  assert.equal(flatStat.priceStdDevPct, 0);
+  assert.equal(flatStat.regime, 'NÉN BIẾN ĐỘNG');
+
+  // Oscillating ±4% hourly closes around 100 -> high normalized std dev (~3.9%+)
+  const volTicker: MarketTicker = {
+    symbol: 'SOLUSDT',
+    baseAsset: 'SOL',
+    quoteAsset: 'USDT',
+    exchange: 'Binance',
+    price: 104,
+    priceChange24hPct: 4.0,
+    high24h: 106,
+    low24h: 95,
+    volume24hQuote: 900_000_000,
+    volume24hBase: 9_000_000,
+  };
+  const volCandles: OHLCV[] = Array.from({ length: 24 }, (_, idx) => {
+    const close = idx % 2 === 0 ? 104 : 96;
+    return {
+      time: 1_700_000_000_000 + idx * 3_600_000,
+      open: 100,
+      high: 105,
+      low: 95,
+      close,
+      volume: 5000,
+    };
+  });
+
+  const volStat = computeCoinPriceStdDev24h(volCandles, volTicker);
+  assert.ok(volStat.priceStdDevUsd > 3.8 && volStat.priceStdDevUsd < 4.3);
+  assert.ok(volStat.priceStdDevPct > 3.8 && volStat.priceStdDevPct < 4.3);
+  assert.equal(volStat.regime, 'BÙNG NỔ');
+  assert.ok(volStat.zScoreFromMean > 0.8);
+  assert.equal(classifyVolatility24hRegime(1.2), 'ỔN ĐỊNH');
+
+  const summary = summarizeMarketVolatility24h([flatStat, volStat]);
+  assert.equal(summary.mostVolatile?.symbol, 'SOLUSDT');
+  assert.equal(summary.mostStable?.symbol, 'BTCUSDT');
+  assert.equal(summary.highVolCount, 1);
+
+  const sortedByVol = sortCoinVolatilityStats([volStat, flatStat], 'VOLUME_DESC');
+  assert.equal(sortedByVol[0].symbol, 'BTCUSDT');
+
+  const fallback = buildFallbackVolatilityFromScanner([], 10);
+  assert.equal(fallback.coins.length, 0);
+});
+
+test('CorrelationMatrix computes aligned Pearson log-return correlations, clusters, and anchor rankings accurately', () => {
+  const baseTs = 1_700_000_000_000;
+  const makeCandlesFromReturns = (start: number, returns: number[]): OHLCV[] => {
+    const out: OHLCV[] = [
+      {
+        time: baseTs,
+        open: start,
+        high: start * 1.01,
+        low: start * 0.99,
+        close: start,
+        volume: 1000,
+      },
+    ];
+    let p = start;
+    for (let i = 0; i < returns.length; i++) {
+      const next = p * Math.exp(returns[i]);
+      out.push({
+        time: baseTs + (i + 1) * 3_600_000,
+        open: p,
+        high: Math.max(p, next) * 1.005,
+        low: Math.min(p, next) * 0.995,
+        close: next,
+        volume: 1000,
+      });
+      p = next;
+    }
+    return out;
+  };
+
+  const rBase = [0.02, -0.015, 0.03, -0.01, 0.025, -0.02, 0.018, -0.012, 0.022, -0.014];
+  const rSame = rBase.map((r, i) => r * 1.15 + (i % 2 === 0 ? 0.001 : -0.001));
+  const rInverse = rBase.map((r) => -r);
+
+  const btcCandles = makeCandlesFromReturns(60000, rBase);
+  const ethCandles = makeCandlesFromReturns(3000, rSame);
+  const inverseCandles = makeCandlesFromReturns(100, rInverse);
+
+  const posCorr = computePearsonCorrelationFromCandles(btcCandles, ethCandles);
+  assert.equal(posCorr.samplePairs, 10);
+  assert.ok(posCorr.correlation > 0.95, `Expected r > 0.95, got ${posCorr.correlation}`);
+
+  const negCorr = computePearsonCorrelationFromCandles(btcCandles, inverseCandles);
+  assert.equal(negCorr.correlation, -1);
+  assert.equal(classifyCorrelationRegime(negCorr.correlation), 'NGHỊCH PHA');
+
+  const tickerBase = (symbol: string, baseAsset: string, price: number): MarketTicker => ({
+    symbol,
+    baseAsset,
+    quoteAsset: 'USDT',
+    exchange: 'Binance',
+    price,
+    priceChange24hPct: 1.5,
+    high24h: price * 1.02,
+    low24h: price * 0.98,
+    volume24hQuote: 1_000_000_000,
+    volume24hBase: 10000,
+  });
+
+  const matrix = buildCorrelationMatrix(
+    [
+      { ticker: tickerBase('BTCUSDT', 'BTC', 60000), candles: btcCandles },
+      { ticker: tickerBase('ETHUSDT', 'ETH', 3000), candles: ethCandles },
+      { ticker: tickerBase('ALTUSDT', 'ALT', 100), candles: inverseCandles },
+    ],
+    '7d',
+    'Test Suite'
+  );
+
+  assert.equal(matrix.assets.length, 3);
+  assert.equal(matrix.cells.length, 9);
+  assert.equal(matrix.strongestPair?.pairLabel, 'BTC – ETH');
+  assert.ok((matrix.strongestPair?.correlation ?? 0) > 0.95);
+  assert.equal(matrix.weakestPair?.correlation, -1);
+  assert.ok(matrix.clusters.some((c) => c.assets.includes('BTC') && c.assets.includes('ETH')));
+
+  const peers = buildAnchorCorrelationRanking(matrix, 'BTCUSDT');
+  assert.equal(peers.length, 2);
+  assert.equal(peers[0].baseAsset, 'ETH');
+  assert.equal(peers[1].baseAsset, 'ALT');
+});
+
+test('OnChainFlow classifies whale tx structures, computes exchange buy/sell ratio, and synthesizes regime', () => {
+  assert.equal(classifyWhaleTxPattern(6, 1), 'GOM VÍ LẠNH (CONSOLIDATION)');
+  assert.equal(classifyWhaleTxPattern(1, 14), 'PHÂN PHỐI / RÚT HÀNG LOẠT');
+  assert.equal(classifyWhaleTxPattern(2, 2), 'CHUYỂN KHOẢN CÁ VOI');
+
+  assert.equal(classifyOnChainFlowRegime(1.18, 120_000_000), 'TÍCH LŨY RÒNG');
+  assert.equal(classifyOnChainFlowRegime(0.84, -150_000_000), 'ÁP LỰC BÁN / NẠP SÀN');
+  assert.equal(classifyOnChainFlowRegime(1.01, 0), 'CÂN BẰNG DÒNG TIỀN');
+
+  const summary = buildOnChainFlowSummary({
+    btcPriceUsd: 60000,
+    hourlyFlowSeries: [
+      { timestamp: 1000, timeLabel: '10:00', buyUsd: 120_000_000, sellUsd: 90_000_000, netFlowUsd: 30_000_000, buySellRatio: 1.33 },
+      { timestamp: 2000, timeLabel: '11:00', buyUsd: 110_000_000, sellUsd: 95_000_000, netFlowUsd: 15_000_000, buySellRatio: 1.16 },
+    ],
+    stablecoins: [
+      { symbol: 'USDT', circulatingUsd: 170_000_000_000, change24hUsd: 80_000_000, change7dUsd: 350_000_000 },
+    ],
+    stablecoinTotalUsd: 240_000_000_000,
+    stablecoinNet24hUsd: 80_000_000,
+    stablecoinNet7dUsd: 350_000_000,
+    whaleTransfers: [
+      {
+        txid: 'abc123',
+        shortHash: 'abc123',
+        btcAmount: 108.5,
+        usdValue: 6_510_000,
+        vinCount: 1,
+        voutCount: 20,
+        feeSats: 3500,
+        blockHeight: 978000,
+        timestamp: 2000,
+        pattern: 'PHÂN PHỐI / RÚT HÀNG LOẠT',
+        explorerUrl: 'https://mempool.space/tx/abc123',
+      },
+    ],
+    networkPulse: {
+      latestBlockHeight: 978000,
+      latestBlockTxCount: 3200,
+      latestBlockPool: 'Foundry USA',
+      mempoolTxCount: 45000,
+      mempoolVsizeMb: 22.4,
+      fastestFeeSat: 4,
+      hashrateEh: 720,
+      onChainTx24h: 410000,
+      estimatedBtcSent24h: 95000,
+    },
+  });
+
+  assert.equal(summary.flowRegime, 'TÍCH LŨY RÒNG');
+  assert.equal(summary.netExchangeFlow24hUsd, 45_000_000);
+  assert.equal(summary.exchangeFlowRatio, 1.24);
+  assert.equal(summary.whaleTotalBtc, 108.5);
+  assert.ok(summary.tradingDecisionVi.includes('108.50 BTC'));
+});
+
+test('OrderBookMicrostructure computes Microprice skew, liquidity walls, cumulative curve, and clip slippage bps accurately', () => {
+  const empty = analyzeOrderBookMicrostructure(null, 50000);
+  assert.equal(empty.available, false);
+  assert.equal(empty.slippage100k.buySlippageBps, 0);
+
+  // Heavy bid size at bestBid pushes Microprice above midPrice (positive skew)
+  const book = {
+    bids: [
+      { price: 99990, qty: 4.0, totalQuote: 399960 }, // ~$400K wall at top
+      { price: 99950, qty: 2.0, totalQuote: 199900 },
+      { price: 99800, qty: 1.5, totalQuote: 149700 },
+    ],
+    asks: [
+      { price: 100010, qty: 0.5, totalQuote: 50005 }, // only $50K on bestAsk
+      { price: 100060, qty: 1.0, totalQuote: 100060 },
+      { price: 100150, qty: 4.5, totalQuote: 450675 }, // large ask wall further up
+    ],
+    bestBid: 99990,
+    bestAsk: 100010,
+    spreadPct: 0.02,
+    bidImbalancePct: 55.5,
+    source: 'Test Spot L2',
+  };
+
+  const analysis = analyzeOrderBookMicrostructure(book, 100000);
+  assert.equal(analysis.available, true);
+  assert.equal(analysis.midPrice, 100000);
+  assert.ok(analysis.microprice > analysis.midPrice, 'Microprice should exceed mid when bid queue dominates');
+  assert.ok(analysis.micropriceSkewBps > 0);
+  assert.equal(analysis.topBidWalls[0].price, 99990);
+  assert.equal(analysis.topAskWalls[0].price, 100150);
+  assert.equal(analysis.depthCurve.length, 6);
+
+  // $100K buy consumes all $50,005 at 100010 and $49,995 at 100060 -> buy slippage > sell slippage
+  assert.ok(analysis.slippage100k.buySlippageBps > analysis.slippage100k.sellSlippageBps);
+  assert.equal(analysis.slippage100k.fullyFilledBuy, true);
+  assert.equal(analysis.slippage100k.buyLevelsConsumed, 2);
+
+  const zeroClip = estimateClipSlippageBps(book.asks, 100000, 0, 'BUY');
+  assert.equal(zeroClip.slippageBps, 0);
+});
+
+test('NexusAlphaCommand synthesizes 6 bounded pillars, assigns posture/playbook, and ranks Top 3 Asymmetric Setups', () => {
+  const mkRow = (
+    symbol: string,
+    baseAsset: string,
+    bias: 'LONG' | 'SHORT' | 'WAIT',
+    conf: number,
+    clarity: number,
+    hurst: number
+  ) => ({
+    ticker: {
+      symbol,
+      baseAsset,
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price: 100,
+      priceChange24hPct: bias === 'LONG' ? 4.2 : -1.5,
+      high24h: 105,
+      low24h: 97,
+      volume24hQuote: 500_000_000,
+      volume24hBase: 5_000_000,
+      crossExchangeSpreadBps: 1.8,
+    },
+    trend1h: 'TĂNG' as const,
+    rsi14: 58,
+    volatilityPct: 3.1,
+    breakoutScore: 74,
+    momentumScore: 72,
+    liquidityScore: 86,
+    preliminaryBias: bias,
+    confidenceEstimate: conf,
+    riskFlag: 'THẤP' as const,
+    hurstExponent: hurst,
+    hurstRegime: 'TRENDING_PERSISTENT' as const,
+    signalClarityScore: clarity,
+    kalmanZScore: 0.9,
+    halfKellyPct: 3.2,
+  });
+
+  const rows = [
+    mkRow('BTCUSDT', 'BTC', 'LONG', 82, 84, 0.62),
+    mkRow('SOLUSDT', 'SOL', 'LONG', 79, 80, 0.59),
+    mkRow('ETHUSDT', 'ETH', 'LONG', 74, 72, 0.56),
+    mkRow('DOGEUSDT', 'DOGE', 'WAIT', 55, 50, 0.48),
+  ];
+
+  const summary = computeNexusAlphaCommand({
+    global: null,
+    regime: {
+      primaryRegime: 'Xu hướng tăng (Bull)',
+      volatilityState: 'Biến động trung bình',
+      riskAppetite: 'Risk-On',
+      recommendedStrategy: 'Trend Following',
+      positionSizeMultiplier: 1.2,
+      summaryVi: 'Bull regime',
+      factors: [],
+    },
+    dataQuality: {
+      source: 'Consensus',
+      fetchedAt: Date.now(),
+      latencyMs: 120,
+      freshnessSec: 5,
+      isStale: false,
+      hasMissingValues: false,
+      hasOutliers: false,
+      completenessPct: 98,
+      status: 'LIVE',
+      warnings: [],
+      crossExchangeSpreadBps: 1.5,
+    },
+    advancingPct: 72,
+    scannerRows: rows,
+    onChain: buildOnChainFlowSummary({
+      btcPriceUsd: 65000,
+      hourlyFlowSeries: [
+        { timestamp: 1000, timeLabel: '10:00', buyUsd: 150_000_000, sellUsd: 100_000_000, netFlowUsd: 50_000_000, buySellRatio: 1.5 },
+      ],
+      stablecoins: [],
+      stablecoinTotalUsd: 240_000_000_000,
+      stablecoinNet24hUsd: 90_000_000,
+      stablecoinNet7dUsd: 300_000_000,
+      whaleTransfers: [],
+      networkPulse: {
+        latestBlockHeight: 978000,
+        latestBlockTxCount: 3000,
+        latestBlockPool: 'Foundry',
+        mempoolTxCount: 25000,
+        mempoolVsizeMb: 12,
+        fastestFeeSat: 3,
+        hashrateEh: 700,
+        onChainTx24h: 400000,
+        estimatedBtcSent24h: 90000,
+      },
+    }),
+  });
+
+  assert.equal(summary.pillars.length, 6);
+  assert.ok(summary.pillars.every((p) => p.score >= 0 && p.score <= 100));
+  assert.ok(summary.convictionIndex >= 70, `Expected high conviction, got ${summary.convictionIndex}`);
+  assert.equal(summary.posture, 'TẤN CÔNG CÓ KỶ LUẬT (RISK-ON)');
+  assert.equal(summary.topAsymmetricSetups.length, 3);
+  assert.equal(summary.topAsymmetricSetups[0].symbol, 'BTCUSDT');
+  assert.ok(summary.topAsymmetricSetups[0].asymmetryScore >= summary.topAsymmetricSetups[1].asymmetryScore);
+});
+
+test('LongTermRegression computes exact OLS & Log-OLS parameters and projects Monthly/Yearly milestones cleanly', () => {
+  // Exact linear relationship y = 100 + 2*x -> R^2 = 1.0
+  const exactOls = computeOrdinaryLeastSquares([0, 1, 2, 3, 4], [100, 102, 104, 106, 108]);
+  assert.equal(Math.round(exactOls.slope * 1000) / 1000, 2);
+  assert.equal(Math.round(exactOls.intercept * 1000) / 1000, 100);
+  assert.equal(Math.round(exactOls.rSquared * 1000) / 1000, 1);
+  assert.equal(exactOls.residualStdDev, 0);
+
+  // Synthetic 180-day upward channel with gentle noise
+  const MS_DAY = 86_400_000;
+  const startTs = Date.UTC(2026, 0, 1);
+  const dailyCandles: OHLCV[] = [];
+  for (let d = 0; d < 180; d++) {
+    const close = 40000 * Math.exp(0.002 * d) + (d % 2 === 0 ? 400 : -400);
+    dailyCandles.push({
+      time: startTs + d * MS_DAY,
+      open: close * 0.995,
+      high: close * 1.01,
+      low: close * 0.99,
+      close,
+      volume: 15000,
+    });
+  }
+
+  const monthlyRes = buildLongTermRegressionForecast({
+    symbol: 'BTCUSDT',
+    mode: 'MONTHLY',
+    candles: dailyCandles,
+    intervalUsed: '1d',
+    source: 'Test Daily Klines',
+  });
+
+  assert.equal(monthlyRes.milestones.length, 3);
+  assert.equal(monthlyRes.milestones[0].horizonDays, 30);
+  assert.equal(monthlyRes.milestones[2].horizonDays, 180);
+  assert.ok(monthlyRes.logStats.rSquared > 0.98);
+  assert.ok(monthlyRes.logStats.cagrPct > 50);
+  assert.ok(monthlyRes.milestones[2].logTarget > monthlyRes.currentPrice);
+  assert.ok(monthlyRes.series.some((pt) => pt.kind === 'FORECAST'));
+
+  const yearlyRes = buildLongTermRegressionForecast({
+    symbol: 'BTCUSDT',
+    mode: 'YEARLY',
+    candles: dailyCandles,
+    intervalUsed: '1w',
+    source: 'Test Weekly Klines',
+  });
+  assert.equal(yearlyRes.milestones.length, 3);
+  assert.equal(yearlyRes.milestones[1].horizonDays, 365);
+  assert.equal(yearlyRes.milestones[2].horizonDays, 730);
+  assert.ok(yearlyRes.milestones[2].linearTarget > yearlyRes.milestones[0].linearTarget);
+
+  // Short-candle guard
+  const emptyRes = buildLongTermRegressionForecast({
+    symbol: 'TESTUSDT',
+    mode: 'MONTHLY',
+    candles: dailyCandles.slice(0, 4),
+    intervalUsed: '1d',
+    source: 'Test',
+  });
+  assert.equal(emptyRes.series.length, 0);
+  assert.equal(emptyRes.milestones.length, 0);
+});
+
+test('LongTermRegression Confidence Interval models historical volatility (68%/95%) and fixed ±5%/±10% bands accurately', () => {
+  const MS_DAY = 86_400_000;
+  const startTs = Date.UTC(2026, 0, 1);
+
+  const lowVolCandles: OHLCV[] = [];
+  const highVolCandles: OHLCV[] = [];
+  for (let d = 0; d < 120; d++) {
+    const base = 50000 * Math.exp(0.0015 * d);
+    const lowClose = base * (1 + (d % 2 === 0 ? 0.004 : -0.004));
+    const highClose = base * (1 + (d % 2 === 0 ? 0.045 : -0.045));
+    lowVolCandles.push({
+      time: startTs + d * MS_DAY,
+      open: lowClose,
+      high: lowClose * 1.005,
+      low: lowClose * 0.995,
+      close: lowClose,
+      volume: 10000,
+    });
+    highVolCandles.push({
+      time: startTs + d * MS_DAY,
+      open: highClose,
+      high: highClose * 1.04,
+      low: highClose * 0.96,
+      close: highClose,
+      volume: 10000,
+    });
+  }
+
+  const lowHv = computeHistoricalVolatilityStats(lowVolCandles, 'MONTHLY');
+  const highHv = computeHistoricalVolatilityStats(highVolCandles, 'MONTHLY');
+  assert.ok(highHv.dailyVolPct > lowHv.dailyVolPct * 4);
+  assert.ok(highHv.annualizedVolPct > lowHv.annualizedVolPct * 4);
+  assert.equal(lowHv.hvRegimeVi, 'BIẾN ĐỘNG THẤP');
+  assert.equal(highHv.hvRegimeVi, 'BIẾN ĐỘNG RẤT CAO');
+
+  const lowForecast = buildLongTermRegressionForecast({
+    symbol: 'BTCUSDT',
+    mode: 'MONTHLY',
+    candles: lowVolCandles,
+    intervalUsed: '1d',
+    source: 'Test Low Vol',
+  });
+  const highForecast = buildLongTermRegressionForecast({
+    symbol: 'SOLUSDT',
+    mode: 'MONTHLY',
+    candles: highVolCandles,
+    intervalUsed: '1d',
+    source: 'Test High Vol',
+  });
+
+  const lastLowHist = lowForecast.series.filter((p) => p.kind === 'HISTORICAL').slice(-1)[0];
+  const lastHighHist = highForecast.series.filter((p) => p.kind === 'HISTORICAL').slice(-1)[0];
+  const firstForecast = highForecast.series.find((p) => p.kind === 'FORECAST')!;
+  const lastForecast = highForecast.series[highForecast.series.length - 1];
+
+  const lowCi68 = getConfidenceIntervalBandForPoint(lastLowHist, 'LINEAR_OLS', 'HV_68');
+  const highCi68 = getConfidenceIntervalBandForPoint(lastHighHist, 'LINEAR_OLS', 'HV_68');
+  const highCi95 = getConfidenceIntervalBandForPoint(lastHighHist, 'LINEAR_OLS', 'HV_95');
+  assert.ok(highCi68.halfWidthPct > lowCi68.halfWidthPct);
+  assert.ok(highCi95.halfWidthPct > highCi68.halfWidthPct);
+
+  // Forecast cone widens with horizon under HV modes
+  const firstFcCi = getConfidenceIntervalBandForPoint(firstForecast, 'LOG_LINEAR', 'HV_68');
+  const lastFcCi = getConfidenceIntervalBandForPoint(lastForecast, 'LOG_LINEAR', 'HV_68');
+  assert.ok(lastFcCi.halfWidthPct >= firstFcCi.halfWidthPct);
+
+  // Fixed ±5% and ±10% corridors match exact relative bounds
+  const fixed5 = getConfidenceIntervalBandForPoint(lastForecast, 'LINEAR_OLS', 'FIXED_5');
+  const fixed10 = getConfidenceIntervalBandForPoint(lastForecast, 'LOG_LINEAR', 'FIXED_10');
+  assert.ok(Math.abs(fixed5.halfWidthPct - 5) <= 0.2);
+  assert.ok(Math.abs(fixed10.halfWidthPct - 10) <= 0.2);
+
+  // Milestone CI helper returns ordered bounds across modes
+  const m0 = highForecast.milestones[0];
+  const mFixed5 = getConfidenceIntervalForMilestone(m0, 'LINEAR_OLS', 'FIXED_5');
+  const mHv95 = getConfidenceIntervalForMilestone(m0, 'LINEAR_OLS', 'HV_95');
+  assert.ok(mFixed5.low < m0.linearTarget && m0.linearTarget < mFixed5.high);
+  assert.ok(mHv95.low < mHv95.high);
+
+  // Position classification inside / above / below active CI
+  const inside = evaluatePriceInConfidenceInterval(lastLowHist.linearFairValue, lastLowHist, 'LINEAR_OLS', 'FIXED_5');
+  const above = evaluatePriceInConfidenceInterval(lastLowHist.linearFairValue * 1.12, lastLowHist, 'LINEAR_OLS', 'FIXED_5');
+  const below = evaluatePriceInConfidenceInterval(lastLowHist.linearFairValue * 0.85, lastLowHist, 'LINEAR_OLS', 'FIXED_5');
+  assert.equal(inside.position, 'INSIDE');
+  assert.equal(above.position, 'ABOVE_UPPER');
+  assert.equal(below.position, 'BELOW_LOWER');
+});
+
+test('ScannerLiquidityScatter computes log-log OLS expected volume, turnover ratio, and detects early liquidity surges', () => {
+  const makeRow = (
+    base: string,
+    marketCapUsd: number | undefined,
+    volume24hQuote: number,
+    changePct = 3.2
+  ): ScannerRow => ({
+    ticker: {
+      symbol: `${base}USDT`,
+      baseAsset: base,
+      quoteAsset: 'USDT',
+      exchange: 'Binance + Bybit',
+      price: 100,
+      priceChange24hPct: changePct,
+      high24h: 105,
+      low24h: 95,
+      volume24hQuote,
+      volume24hBase: volume24hQuote / 100,
+    },
+    trend1h: changePct >= 0 ? 'TĂNG' : 'GIẢM',
+    rsi14: 58,
+    volatilityPct: 5.5,
+    breakoutScore: 72,
+    momentumScore: 68,
+    liquidityScore: 82,
+    preliminaryBias: changePct >= 0 ? 'LONG' : 'SHORT',
+    confidenceEstimate: 74,
+    riskFlag: 'TRUNG BÌNH',
+    marketCapUsd,
+    marketCapRank: marketCapUsd ? 10 : undefined,
+  });
+
+  // Baseline proportional ~5% turnover across diverse market caps, plus one clear liquidity surge anomaly (SURGE) and one unranked pair missing cap
+  const rows: ScannerRow[] = [
+    makeRow('BTC', 1_200_000_000_000, 60_000_000_000, 1.8),
+    makeRow('ETH', 380_000_000_000, 19_000_000_000, 2.4),
+    makeRow('SOL', 80_000_000_000, 4_000_000_000, 3.1),
+    makeRow('AVAX', 14_000_000_000, 700_000_000, 1.2),
+    makeRow('LINK', 9_000_000_000, 450_000_000, -1.1),
+    makeRow('NEAR', 5_000_000_000, 250_000_000, 0.9),
+    makeRow('ARB', 2_500_000_000, 125_000_000, -0.5),
+    makeRow('TIA', 1_200_000_000, 60_000_000, 2.0),
+    makeRow('ANOMALY', 1_500_000_000, 1_100_000_000, 9.4), // ~73.3% Vol/MCap! Huge positive residual above OLS curve
+    makeRow('NOCAP', undefined, 50_000_000, 0.5),
+  ];
+
+  const analysis = analyzeScannerLiquidityScatter(rows);
+  assert.equal(analysis.totalScannerCoins, 10);
+  assert.equal(analysis.plottedCount, 9);
+  assert.equal(analysis.missingCapCount, 1);
+  assert.ok(analysis.regressionRSquared > 0.45);
+  assert.ok(analysis.logBaselineSegment && analysis.logSurgeThresholdSegment);
+  assert.ok(analysis.surgeCount >= 1);
+
+  const anomaly = analysis.points.find((p) => p.symbol === 'ANOMALYUSDT');
+  assert.ok(anomaly);
+  assert.equal(anomaly.isSurge, true);
+  assert.equal(anomaly.anomalyTier, 'ĐỘT BIẾN THANH KHOẢN');
+  assert.ok(anomaly.turnoverRatioPct > 70);
+  assert.ok(anomaly.liquiditySurgeRatio > 4);
+  assert.ok(anomaly.liquidityZScore >= 1.5);
+  assert.equal(analysis.topSurges[0].symbol, 'ANOMALYUSDT');
+
+  // Cohort filtering & scale projection
+  const surgeOnly = filterLiquidityScatterPoints(analysis.points, 'SURGE_ONLY');
+  assert.ok(surgeOnly.some((p) => p.symbol === 'ANOMALYUSDT'));
+  assert.equal(surgeOnly.some((p) => p.symbol === 'BTCUSDT'), false);
+
+  const midSmallCap = filterLiquidityScatterPoints(analysis.points, 'MID_SMALL_CAP');
+  assert.ok(midSmallCap.every((p) => p.marketCapUsd < 10_000_000_000));
+  assert.equal(midSmallCap.some((p) => p.symbol === 'BTCUSDT'), false);
+
+  const logProjected = projectScatterPointsForScale(analysis.points, 'LOG');
+  const linProjected = projectScatterPointsForScale(analysis.points, 'LINEAR');
+  assert.ok(Math.abs(logProjected[0].xPlot - Math.log10(1_200_000_000_000)) < 0.01);
+  assert.equal(linProjected[0].xPlot, 1_200_000_000_000);
+
+  const logDomains = computeScatterAxesDomains(analysis.points, 'LOG');
+  const linDomains = computeScatterAxesDomains(analysis.points, 'LINEAR');
+  assert.ok(logDomains.xDomain[0] < logDomains.xDomain[1]);
+  assert.equal(linDomains.xDomain[0], 0);
+  assert.ok(linDomains.xDomain[1] > 1_200_000_000_000);
+
+  const ticks = computeLogAxisTicks([7.4, 12.1]);
+  assert.deepEqual(ticks, [8, 9, 10, 11, 12]);
+});
+
+test('ScannerVolatility resolves exact kline ATR/StdDev, falls back cleanly to range estimates, and sorts descending', () => {
+  const baseTicker = (symbol: string, high24h: number, low24h: number): MarketTicker => ({
+    symbol,
+    baseAsset: symbol.replace('USDT', ''),
+    quoteAsset: 'USDT',
+    exchange: 'Binance + Bybit',
+    price: (high24h + low24h) / 2,
+    priceChange24hPct: 2.1,
+    high24h,
+    low24h,
+    volume24hQuote: 500_000_000,
+    volume24hBase: 5_000_000,
+  });
+
+  const exactRow: ScannerRow = {
+    ticker: baseTicker('BTCUSDT', 96000, 92000),
+    trend1h: 'TĂNG',
+    rsi14: 58,
+    volatilityPct: 4.35,
+    breakoutScore: 70,
+    momentumScore: 66,
+    liquidityScore: 95,
+    preliminaryBias: 'LONG',
+    confidenceEstimate: 76,
+    riskFlag: 'THẤP',
+    atr1hPct: 0.78,
+    priceStdDev24hPct: 1.42,
+    volatilitySource: 'KLINE_EXACT',
+  };
+
+  const exactProfile = resolveScannerRowVolatility(exactRow);
+  assert.equal(exactProfile.isExactKline, true);
+  assert.equal(exactProfile.stdDev24hPct, 1.42);
+  assert.equal(exactProfile.atr1hPct, 0.78);
+  assert.equal(exactProfile.tier, 'TRUNG BÌNH');
+
+  const highVolFallbackRow: ScannerRow = {
+    ticker: baseTicker('MEMEUSDT', 1.2, 0.9),
+    trend1h: 'TĂNG',
+    rsi14: 68,
+    volatilityPct: 33.33,
+    breakoutScore: 81,
+    momentumScore: 79,
+    liquidityScore: 72,
+    preliminaryBias: 'LONG',
+    confidenceEstimate: 64,
+    riskFlag: 'CAO',
+  };
+
+  const fallbackProfile = resolveScannerRowVolatility(highVolFallbackRow);
+  assert.equal(fallbackProfile.isExactKline, false);
+  assert.ok(fallbackProfile.stdDev24hPct > 8);
+  assert.ok(fallbackProfile.atr1hPct > 5);
+  assert.equal(fallbackProfile.tier, 'CỰC ĐOAN');
+
+  assert.equal(classifyScannerVolatilityTier(0.6).tier, 'THẤP');
+  assert.equal(classifyScannerVolatilityTier(1.5).tier, 'TRUNG BÌNH');
+  assert.equal(classifyScannerVolatilityTier(2.6).tier, 'CAO');
+  assert.equal(classifyScannerVolatilityTier(4.2).tier, 'CỰC ĐOAN');
+
+  const sorted = [exactRow, highVolFallbackRow].sort(compareScannerVolatilityDesc);
+  assert.equal(sorted[0].ticker.symbol, 'MEMEUSDT');
+  assert.equal(sorted[1].ticker.symbol, 'BTCUSDT');
+});
+
+test('40. assessSystemicRisk quantifies N_eff, contagion hub, hedge pairs, and portfolio overlap', () => {
+  const highCorrSummary: CorrelationMatrixSummary = {
+    window: '7d',
+    assets: [
+      { symbol: 'BTCUSDT', baseAsset: 'BTC', price: 95000, priceChange24hPct: 2.1, volume24hQuote: 2e9, avgCorrelation: 0.88 },
+      { symbol: 'ETHUSDT', baseAsset: 'ETH', price: 3200, priceChange24hPct: 2.5, volume24hQuote: 1e9, avgCorrelation: 0.84 },
+      { symbol: 'SOLUSDT', baseAsset: 'SOL', price: 185, priceChange24hPct: 3.1, volume24hQuote: 6e8, avgCorrelation: 0.78 },
+      { symbol: 'PAXGUSDT', baseAsset: 'PAXG', price: 2700, priceChange24hPct: -0.2, volume24hQuote: 8e7, avgCorrelation: -0.18 },
+    ],
+    cells: [
+      { xIndex: 0, yIndex: 0, rowSymbol: 'BTCUSDT', rowAsset: 'BTC', colSymbol: 'BTCUSDT', colAsset: 'BTC', correlation: 1, samplePairs: 168, regime: 'ĐỒNG PHA RẤT MẠNH', isDiagonal: true },
+      { xIndex: 1, yIndex: 0, rowSymbol: 'BTCUSDT', rowAsset: 'BTC', colSymbol: 'ETHUSDT', colAsset: 'ETH', correlation: 0.91, samplePairs: 168, regime: 'ĐỒNG PHA RẤT MẠNH', isDiagonal: false },
+      { xIndex: 2, yIndex: 0, rowSymbol: 'BTCUSDT', rowAsset: 'BTC', colSymbol: 'SOLUSDT', colAsset: 'SOL', correlation: 0.84, samplePairs: 168, regime: 'ĐỒNG PHA RẤT MẠNH', isDiagonal: false },
+      { xIndex: 3, yIndex: 0, rowSymbol: 'BTCUSDT', rowAsset: 'BTC', colSymbol: 'PAXGUSDT', colAsset: 'PAXG', correlation: -0.32, samplePairs: 168, regime: 'NGHỊCH PHA', isDiagonal: false },
+      { xIndex: 0, yIndex: 1, rowSymbol: 'ETHUSDT', rowAsset: 'ETH', colSymbol: 'BTCUSDT', colAsset: 'BTC', correlation: 0.91, samplePairs: 168, regime: 'ĐỒNG PHA RẤT MẠNH', isDiagonal: false },
+      { xIndex: 1, yIndex: 1, rowSymbol: 'ETHUSDT', rowAsset: 'ETH', colSymbol: 'ETHUSDT', colAsset: 'ETH', correlation: 1, samplePairs: 168, regime: 'ĐỒNG PHA RẤT MẠNH', isDiagonal: true },
+      { xIndex: 2, yIndex: 1, rowSymbol: 'ETHUSDT', rowAsset: 'ETH', colSymbol: 'SOLUSDT', colAsset: 'SOL', correlation: 0.86, samplePairs: 168, regime: 'ĐỒNG PHA RẤT MẠNH', isDiagonal: false },
+      { xIndex: 3, yIndex: 1, rowSymbol: 'ETHUSDT', rowAsset: 'ETH', colSymbol: 'PAXGUSDT', colAsset: 'PAXG', correlation: -0.21, samplePairs: 168, regime: 'NGHỊCH PHA', isDiagonal: false },
+      { xIndex: 0, yIndex: 2, rowSymbol: 'SOLUSDT', rowAsset: 'SOL', colSymbol: 'BTCUSDT', colAsset: 'BTC', correlation: 0.84, samplePairs: 168, regime: 'ĐỒNG PHA RẤT MẠNH', isDiagonal: false },
+      { xIndex: 1, yIndex: 2, rowSymbol: 'SOLUSDT', rowAsset: 'SOL', colSymbol: 'ETHUSDT', colAsset: 'ETH', correlation: 0.86, samplePairs: 168, regime: 'ĐỒNG PHA RẤT MẠNH', isDiagonal: false },
+      { xIndex: 2, yIndex: 2, rowSymbol: 'SOLUSDT', rowAsset: 'SOL', colSymbol: 'SOLUSDT', colAsset: 'SOL', correlation: 1, samplePairs: 168, regime: 'ĐỒNG PHA RẤT MẠNH', isDiagonal: true },
+      { xIndex: 3, yIndex: 2, rowSymbol: 'SOLUSDT', rowAsset: 'SOL', colSymbol: 'PAXGUSDT', colAsset: 'PAXG', correlation: 0.05, samplePairs: 168, regime: 'TRUNG TÍNH', isDiagonal: false },
+      { xIndex: 0, yIndex: 3, rowSymbol: 'PAXGUSDT', rowAsset: 'PAXG', colSymbol: 'BTCUSDT', colAsset: 'BTC', correlation: -0.32, samplePairs: 168, regime: 'NGHỊCH PHA', isDiagonal: false },
+      { xIndex: 1, yIndex: 3, rowSymbol: 'PAXGUSDT', rowAsset: 'PAXG', colSymbol: 'ETHUSDT', colAsset: 'ETH', correlation: -0.21, samplePairs: 168, regime: 'NGHỊCH PHA', isDiagonal: false },
+      { xIndex: 2, yIndex: 3, rowSymbol: 'PAXGUSDT', rowAsset: 'PAXG', colSymbol: 'SOLUSDT', colAsset: 'SOL', correlation: 0.05, samplePairs: 168, regime: 'TRUNG TÍNH', isDiagonal: false },
+      { xIndex: 3, yIndex: 3, rowSymbol: 'PAXGUSDT', rowAsset: 'PAXG', colSymbol: 'PAXGUSDT', colAsset: 'PAXG', correlation: 1, samplePairs: 168, regime: 'ĐỒNG PHA RẤT MẠNH', isDiagonal: true },
+    ],
+    strongestPair: { pairLabel: 'BTC / ETH', a: 'BTCUSDT', b: 'ETHUSDT', correlation: 0.91 },
+    weakestPair: { pairLabel: 'BTC / PAXG', a: 'BTCUSDT', b: 'PAXGUSDT', correlation: -0.32 },
+    avgMarketCorrelation: 0.72,
+    strongPairsCount: 4,
+    totalOffDiagonalPairs: 6,
+    clusters: [],
+    generatedAt: Date.now(),
+    source: 'Binance + Bybit',
+  };
+
+  const positions: PortfolioPosition[] = [
+    {
+      id: 'pos-1',
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      entryPrice: 94000,
+      quantity: 0.2,
+      leverage: 3,
+      stopLoss: 91000,
+      takeProfit: 99000,
+      openedAt: Date.now() - 3600_000,
+    },
+  ];
+  const paperOrders: PaperOrder[] = [
+    {
+      orderId: 'ord-1',
+      symbol: 'ETHUSDT',
+      side: 'LONG',
+      orderType: 'MARKET',
+      status: 'OPEN',
+      leverage: 2,
+      initialQuantity: 2,
+      remainingQuantity: 2,
+      entryPrice: 3150,
+      markPrice: 3200,
+      stopLoss: 3000,
+      originalStopLoss: 3000,
+      takeProfit2: 3450,
+      autoBreakeven: true,
+      breakevenMoved: false,
+      tp1Filled: false,
+      peakFavorablePrice: 3210,
+      marginUsedUsd: 3150,
+      feesPaidUsd: 3,
+      realizedPnlUsd: 0,
+      unrealizedPnlUsd: 100,
+      unrealizedRoePct: 3.17,
+      liquidationPrice: 1600,
+      mfePct: 1.9,
+      maePct: 0.2,
+      rMultiple: 0.33,
+      createdAt: Date.now() - 1800_000,
+      events: [],
+    },
+  ];
+
+  const highRisk = assessSystemicRisk(highCorrSummary, [], positions, paperOrders);
+  assert.equal(highRisk.regime, 'RỦI RO ĐỒNG LOẠT CAO');
+  assert.ok(highRisk.systemicRiskScore >= 68);
+  assert.ok(highRisk.effectiveIndependentBets < highRisk.totalAssetsCount);
+  assert.equal(highRisk.contagionHubAsset?.baseAsset, 'BTC');
+  assert.equal(highRisk.hedgeCandidates[0]?.pairLabel, 'BTC – PAXG');
+  assert.ok(highRisk.portfolioOverlapAlerts.some((msg) => msg.includes('BTC') && msg.includes('ETH')));
+
+  const decoupledSummary: CorrelationMatrixSummary = {
+    ...highCorrSummary,
+    avgMarketCorrelation: 0.14,
+    strongPairsCount: 0,
+    totalOffDiagonalPairs: 6,
+  };
+  const healthy = assessSystemicRisk(decoupledSummary);
+  assert.equal(healthy.regime, 'PHÂN HÓA LÀNH MẠNH');
+  assert.ok(healthy.systemicRiskScore < 42);
+  assert.ok(healthy.diversificationEfficiencyPct > 80);
+});
+
+test('41. NewsSentiment scores crypto headlines accurately on -1 to +1 scale with negation handling', () => {
+  assert.equal(classifyHeadlineSentiment(-0.92), 'Cực kỳ bi quan');
+  assert.equal(classifyHeadlineSentiment(-0.45), 'Bi quan');
+  assert.equal(classifyHeadlineSentiment(0.05), 'Trung tính');
+  assert.equal(classifyHeadlineSentiment(0.38), 'Lạc quan');
+  assert.equal(classifyHeadlineSentiment(0.84), 'Cực kỳ lạc quan');
+
+  const bullHeadline = scoreHeadlineText(
+    'Bitcoin surges to all-time high after SEC spot ETF approval and massive institutional inflows'
+  );
+  assert.ok(bullHeadline.score >= 0.6 && bullHeadline.score <= 1);
+  assert.equal(bullHeadline.label, 'Cực kỳ lạc quan');
+  assert.ok(bullHeadline.matchedTokens.length >= 3);
+
+  const bearHeadline = scoreHeadlineText(
+    'Major crypto exchange hack triggers flash crash, bankruptcy fears and massive liquidations'
+  );
+  assert.ok(bearHeadline.score <= -0.6 && bearHeadline.score >= -1);
+  assert.equal(bearHeadline.label, 'Cực kỳ bi quan');
+
+  const neutralHeadline = scoreHeadlineText('Ethereum core developers schedule weekly protocol meeting');
+  assert.equal(neutralHeadline.score, 0);
+  assert.equal(neutralHeadline.label, 'Trung tính');
+
+  // Negation flips polarity (e.g. "avoids market crash" should not be deeply negative)
+  const rawCrash = scoreHeadlineText('Bitcoin suffers market crash');
+  const avoidedCrash = scoreHeadlineText('Bitcoin avoids market crash');
+  assert.ok(rawCrash.score < -0.4);
+  assert.ok(avoidedCrash.score > rawCrash.score);
+
+  // Vietnamese headline scoring
+  const viBull = scoreHeadlineText('Bitcoin tăng mạnh và lập đỉnh mới nhờ dòng vốn vào kỷ lục');
+  assert.ok(viBull.score >= 0.5 && viBull.score <= 1);
+});
+
+test('42. NewsSentiment aggregates RSS feed distribution, weighted index, categories, and empty state cleanly', () => {
+  const emptySummary = analyzeNewsHeadlinesSentiment([]);
+  assert.equal(emptySummary.totalCount, 0);
+  assert.equal(emptySummary.weightedScore, 0);
+  assert.equal(emptySummary.overallLabel, 'Trung tính');
+  assert.equal(emptySummary.distribution.length, 5);
+
+  const sampleNews: NewsItem[] = [
+    {
+      id: 'N1',
+      title: 'Bitcoin surges +12% to record high on massive spot ETF inflow',
+      source: 'CoinTelegraph',
+      url: 'https://example.com/1',
+      publishedAt: new Date(Date.now() - 20 * 60_000).toISOString(),
+      ageMinutes: 20,
+      impact: 'TÍCH CỰC',
+      horizon: 'NGẮN HẠN',
+      relevance: 'CAO',
+      category: 'Thị trường',
+    },
+    {
+      id: 'N2',
+      title: 'Ethereum upgrade boosts institutional adoption and growth',
+      source: 'CoinDesk',
+      url: 'https://example.com/2',
+      publishedAt: new Date(Date.now() - 55 * 60_000).toISOString(),
+      ageMinutes: 55,
+      impact: 'TÍCH CỰC',
+      horizon: 'DÀI HẠN',
+      relevance: 'CAO',
+      category: 'Thị trường',
+    },
+    {
+      id: 'N3',
+      title: 'Minor DeFi bridge suffers exploit warning amid volatile session',
+      source: 'Decrypt',
+      url: 'https://example.com/3',
+      publishedAt: new Date(Date.now() - 300 * 60_000).toISOString(),
+      ageMinutes: 300,
+      impact: 'TIÊU CỰC',
+      horizon: 'NGẮN HẠN',
+      relevance: 'TRUNG BÌNH',
+      category: 'Bảo mật',
+    },
+    {
+      id: 'N4',
+      title: 'Central bank publishes quarterly digital currency research paper',
+      source: 'CoinDesk',
+      url: 'https://example.com/4',
+      publishedAt: new Date(Date.now() - 180 * 60_000).toISOString(),
+      ageMinutes: 180,
+      impact: 'CHƯA RÕ',
+      horizon: 'DÀI HẠN',
+      relevance: 'TRUNG BÌNH',
+      category: 'Vĩ mô',
+    },
+  ];
+
+  const summary = analyzeNewsHeadlinesSentiment(sampleNews);
+  assert.equal(summary.totalCount, 4);
+  assert.ok(summary.weightedScore >= -1 && summary.weightedScore <= 1);
+  assert.ok(summary.weightedScore > summary.meanScore || summary.weightedScore > 0.15);
+  assert.equal(summary.bullishCount, 2);
+  assert.equal(summary.bearishCount, 1);
+  assert.equal(summary.neutralCount, 1);
+  assert.equal(summary.bullBearRatio, 2);
+  assert.equal(summary.strongestPositive?.id, 'N1');
+  assert.equal(summary.strongestNegative?.id, 'N3');
+
+  const distSum = summary.distribution.reduce((acc, b) => acc + b.count, 0);
+  assert.equal(distSum, 4);
+  assert.ok(summary.categoryBreakdown.some((c) => c.category === 'Bảo mật' && c.avgScore < 0));
+  assert.equal(summary.chartSeries.length, 4);
+  // Chronological oldest -> newest in chartSeries
+  assert.ok(summary.chartSeries[0].ageMinutes >= summary.chartSeries[summary.chartSeries.length - 1].ageMinutes);
+});
+
+test('43. NewsDigest selects top 5 important news of the day and builds deterministic bullet digest', () => {
+  const empty = buildDeterministicNewsDigest([]);
+  assert.equal(empty.bullets.length, 0);
+  assert.equal(empty.totalScannedCount, 0);
+
+  const feed: NewsItem[] = [
+    {
+      id: 'D1',
+      title: 'Bitcoin surges to record high after spot ETF approval and institutional inflow',
+      source: 'CoinDesk',
+      url: 'https://example.com/d1',
+      publishedAt: new Date(Date.now() - 15 * 60_000).toISOString(),
+      ageMinutes: 15,
+      impact: 'TÍCH CỰC',
+      horizon: 'DÀI HẠN',
+      relevance: 'CAO',
+      category: 'Thị trường',
+    },
+    {
+      id: 'D2',
+      title: 'SEC files lawsuit against offshore exchange amid regulatory crackdown',
+      source: 'CoinTelegraph',
+      url: 'https://example.com/d2',
+      publishedAt: new Date(Date.now() - 35 * 60_000).toISOString(),
+      ageMinutes: 35,
+      impact: 'TIÊU CỰC',
+      horizon: 'DÀI HẠN',
+      relevance: 'CAO',
+      category: 'Pháp lý',
+    },
+    {
+      id: 'D3',
+      title: 'Federal Reserve signals upcoming rate cut as inflation cools',
+      source: 'Decrypt',
+      url: 'https://example.com/d3',
+      publishedAt: new Date(Date.now() - 50 * 60_000).toISOString(),
+      ageMinutes: 50,
+      impact: 'TÍCH CỰC',
+      horizon: 'DÀI HẠN',
+      relevance: 'CAO',
+      category: 'Vĩ mô',
+    },
+    {
+      id: 'D4',
+      title: 'Major DeFi protocol suffers $40M security breach and liquidity exploit',
+      source: 'CoinTelegraph',
+      url: 'https://example.com/d4',
+      publishedAt: new Date(Date.now() - 90 * 60_000).toISOString(),
+      ageMinutes: 90,
+      impact: 'TIÊU CỰC',
+      horizon: 'NGẮN HẠN',
+      relevance: 'CAO',
+      category: 'Bảo mật',
+    },
+    {
+      id: 'D5',
+      title: 'Ethereum core upgrade boosts network throughput and institutional adoption',
+      source: 'CoinDesk',
+      url: 'https://example.com/d5',
+      publishedAt: new Date(Date.now() - 110 * 60_000).toISOString(),
+      ageMinutes: 110,
+      impact: 'TÍCH CỰC',
+      horizon: 'NGẮN HẠN',
+      relevance: 'CAO',
+      category: 'Thị trường',
+    },
+    {
+      id: 'D6_OLD',
+      title: 'Minor regional wallet updates UI layout',
+      source: 'Decrypt',
+      url: 'https://example.com/d6',
+      publishedAt: new Date(Date.now() - 2000 * 60_000).toISOString(),
+      ageMinutes: 2000,
+      impact: 'CHƯA RÕ',
+      horizon: 'NGẮN HẠN',
+      relevance: 'THẤP',
+      category: 'Thị trường',
+    },
+  ];
+
+  const top5 = selectTopImportantNews(feed, 5);
+  assert.equal(top5.length, 5);
+  assert.ok(!top5.some((t) => t.item.id === 'D6_OLD'));
+
+  const digest = buildDeterministicNewsDigest(feed);
+  assert.equal(digest.bullets.length, 5);
+  assert.deepEqual(
+    digest.bullets.map((b) => b.rank),
+    [1, 2, 3, 4, 5]
+  );
+  assert.equal(digest.totalScannedCount, 6);
+  assert.ok(digest.overallSentimentScore >= -1 && digest.overallSentimentScore <= 1);
+});
+
+test('44. NewsDigest mergeAiNewsDigest grounds AI bullets to real newsIds, pads missing items, and formats clipboard text', () => {
+  const feed: NewsItem[] = Array.from({ length: 6 }, (_, idx) => ({
+    id: `M${idx + 1}`,
+    title:
+      idx % 2 === 0
+        ? `Bitcoin institutional inflow boosts rally #${idx + 1}`
+        : `Exchange regulatory warning weighs on market #${idx + 1}`,
+    source: 'CoinDesk',
+    url: `https://example.com/m${idx + 1}`,
+    publishedAt: new Date(Date.now() - (idx + 1) * 20 * 60_000).toISOString(),
+    ageMinutes: (idx + 1) * 20,
+    impact: idx % 2 === 0 ? 'TÍCH CỰC' : 'TIÊU CỰC',
+    horizon: 'NGẮN HẠN',
+    relevance: 'CAO',
+    category: idx % 2 === 0 ? 'Thị trường' : 'Pháp lý',
+  }));
+
+  const baseline = buildDeterministicNewsDigest(feed);
+  const merged = mergeAiNewsDigest(
+    baseline,
+    feed,
+    {
+      headlineSummaryVi: 'Dòng vốn ETF dẫn dắt xu hướng trong khi áp lực pháp lý vẫn hiện hữu.',
+      dominantTheme: 'ETF & Pháp lý',
+      bullets: [
+        {
+          newsId: 'M1',
+          bulletTitleVi: 'Dòng vốn tổ chức đổ mạnh vào ETF Bitcoin trong phiên hôm nay',
+          takeawayVi: 'Lực cầu spot củng cố cấu trúc tăng ngắn hạn trên vùng hỗ trợ quan trọng.',
+          impactTag: 'TÍCH CỰC',
+        },
+        {
+          newsId: 'HALLUCINATED_ID',
+          bulletTitleVi: 'Should be ignored safely',
+          takeawayVi: 'Ignored because ID does not exist',
+          impactTag: 'TÍCH CỰC',
+        },
+      ],
+    },
+    'gemini-4-hydrogen'
+  );
+
+  assert.equal(merged.sourceMode, 'GEMINI_AI_DIGEST');
+  assert.equal(merged.modelName, 'gemini-4-hydrogen');
+  assert.equal(merged.bullets.length, 5);
+  assert.equal(merged.bullets[0].newsId, 'M1');
+  assert.equal(merged.bullets[0].url, 'https://example.com/m1');
+  assert.ok(!merged.bullets.some((b) => b.newsId === 'HALLUCINATED_ID'));
+
+  const clip = formatDigestAsClipboardText(merged);
+  assert.ok(clip.includes('NEXUS AI NEWS DIGEST'));
+  assert.ok(clip.includes('1. [TÍCH CỰC'));
+});
+
+test('45. PriceTargets resolves Support/Resistance/Target roles, SVG coordinate inversion, and distance % accurately', () => {
+  assert.equal(resolvePriceTargetRole(58500, 60000, 'AUTO'), 'SUPPORT');
+  assert.equal(resolvePriceTargetRole(62500, 60000, 'AUTO'), 'RESISTANCE');
+  assert.equal(resolvePriceTargetRole(62500, 60000, 'TARGET'), 'TARGET');
+  assert.equal(resolvePriceTargetRole(58000, 60000, 'RESISTANCE'), 'RESISTANCE');
+
+  assert.equal(computePriceTargetDistancePct(63000, 60000), 5);
+  assert.equal(computePriceTargetDistancePct(57000, 60000), -5);
+  assert.equal(computePriceTargetDistancePct(100, 0), 0);
+
+  // SVG coordinate inversion: top of plot -> maxPrice, bottom of plot -> minPrice, midpoint -> avg
+  const padTop = 14;
+  const plotH = 268;
+  assert.equal(svgYToPrice(padTop, padTop, plotH, 50000, 70000, 60000), 70000);
+  assert.equal(svgYToPrice(padTop + plotH, padTop, plotH, 50000, 70000, 60000), 50000);
+  assert.equal(svgYToPrice(padTop + plotH / 2, padTop, plotH, 50000, 70000, 60000), 60000);
+  // Clamping out-of-bounds Y
+  assert.equal(svgYToPrice(-20, padTop, plotH, 50000, 70000, 60000), 70000);
+  assert.equal(svgYToPrice(999, padTop, plotH, 50000, 70000, 60000), 50000);
+
+  assert.equal(cyclePriceTargetRole('SUPPORT'), 'RESISTANCE');
+  assert.equal(cyclePriceTargetRole('RESISTANCE'), 'TARGET');
+  assert.equal(cyclePriceTargetRole('TARGET'), 'SUPPORT');
+});
+
+test('46. PriceTargets creates, drags, seeds technical S/R without duplicates, and merges into chart domain', () => {
+  const s1 = createPriceTarget({
+    symbol: 'btcusdt',
+    price: 58200,
+    currentPrice: 60000,
+    mode: 'AUTO',
+    nowMs: 1000,
+  });
+  assert.ok(s1);
+  assert.equal(s1!.symbol, 'BTCUSDT');
+  assert.equal(s1!.role, 'SUPPORT');
+  assert.equal(s1!.label, 'Hỗ trợ S1');
+
+  const invalid = createPriceTarget({
+    symbol: 'BTCUSDT',
+    price: -10,
+    currentPrice: 60000,
+  });
+  assert.equal(invalid, null);
+
+  // Dragging target above live price with autoReclassify updates price and flips role
+  const dragged = updatePriceTargetPrice(s1!, 62400, 60000, true, 2000);
+  assert.equal(dragged.price, 62400);
+  assert.equal(dragged.role, 'RESISTANCE');
+  assert.equal(dragged.updatedAt, 2000);
+
+  // Seeding from technical S/R skips near-duplicate 62400 resistance (within 0.25%)
+  const seeded = buildTargetsFromTechnicalLevels({
+    symbol: 'BTCUSDT',
+    currentPrice: 60000,
+    supportLevels: [58800, 56500, 54000],
+    resistanceLevels: [62410, 64800, 68000],
+    existingTargets: [dragged],
+    nowMs: 3000,
+  });
+  // Existing (62400) + 2 supports (58800, 56500) + 1 non-duplicate resistance (64800) = 4 sorted desc
+  assert.equal(seeded.length, 4);
+  assert.deepEqual(
+    seeded.map((t) => t.price),
+    [64800, 62400, 58800, 56500]
+  );
+
+  const mergedDomain = mergeTargetsIntoPriceDomain(59000, 61000, seeded);
+  assert.equal(mergedDomain.min, 56500);
+  assert.equal(mergedDomain.max, 64800);
+});
+
+test('47. Signal Engine Risk Gate reconciles HIGH RISK / WAIT thesis, caps quality tier, and normalizes 15 agent votes', () => {
+  const candles = makeTrendingCandles(100, 1000, 18);
+  // Amplify candle wicks/ranges so atrPct exceeds 6.5% -> triggers Risk Gate HIGH RISK override
+  const volatileCandles: OHLCV[] = candles.map((c) => ({
+    ...c,
+    high: c.close * 1.07,
+    low: c.close * 0.93,
+  }));
+  const tech = analyzeTechnicals(volatileCandles, '1h');
+  const quant = analyzeQuantMetrics(volatileCandles, '1h');
+  const liq = analyzeLiquidityAndSMC(volatileCandles);
+
+  const sig = buildDeterministicSignal({
+    ticker: {
+      symbol: 'HIGHVOLUSDT',
+      baseAsset: 'HIGHVOL',
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price: tech.currentPrice,
+      priceChange24hPct: 5.2,
+      high24h: tech.currentPrice * 1.08,
+      low24h: tech.currentPrice * 0.92,
+      volume24hQuote: 500_000_000,
+      volume24hBase: 100_000,
+    },
+    timeframe: '1h',
+    primaryTech: tech,
+    quant,
+    liquidity: liq,
+    dataQuality: healthyQuality,
+    fearGreedValue: 55,
+    verifiedBacktestSample: 40,
+    verifiedBacktestWinRate: 62.5,
+    aiDirectionOverride: 'LONG',
+    aiAgreeingAgents: 18, // out-of-range AI vote count must normalize cleanly to <= 15
+    aiOpposingAgents: 6,
+  });
+
+  assert.equal(sig.direction, 'HIGH RISK');
+  assert.ok(sig.qualityTier === 'S1' || sig.qualityTier === 'S2', `HIGH RISK must cap <= S2, got ${sig.qualityTier}`);
+  assert.ok(sig.mainThesis.includes('CẢNH BÁO BIẾN ĐỘNG CAO'));
+  assert.equal(sig.agreeingAgents + sig.opposingAgents, 15);
+
+  const votesNoTrade = normalizeAgentVoteCounts({
+    finalDirection: 'NO TRADE',
+    riskGateVerdict: 'KHÔNG GIAO DỊCH',
+    aiAgreeingAgents: 12,
+    aiOpposingAgents: 3,
+  });
+  assert.equal(votesNoTrade.agreeingAgents + votesNoTrade.opposingAgents, 15);
+  assert.ok(votesNoTrade.opposingAgents > votesNoTrade.agreeingAgents);
+});
+
+test('48. AgentReconciliation syncs Risk Gate, Contrarian, Execution, and Final Synthesis with post-AI signal', () => {
+  const baseSignal: TradingSignal = {
+    signalId: 'SIG-TEST-SYNC',
+    strategyId: 'STR-1',
+    strategyName: 'Multi-Timeframe Confluence',
+    asset: 'BTC',
+    symbol: 'BTCUSDT',
+    exchange: 'Binance',
+    detectedAt: 1_700_000_000_000,
+    referencePrice: 95000,
+    direction: 'NO TRADE',
+    timeframe: '1h',
+    entryZone: { min: 94500, max: 95500 },
+    stopLoss: 93000,
+    takeProfit1: 96000,
+    takeProfit2: 96800,
+    takeProfit3: 98000,
+    riskReward: 1.2,
+    riskLevel: 'RẤT CAO',
+    estimatedProbabilityPct: 50,
+    confidenceScore: 38,
+    confidenceBreakdown: {
+      dataQuality: 15,
+      multiTimeframe: 8,
+      technicalStructure: 10,
+      quantitativeEvidence: 10,
+      liquidityEvidence: 6,
+      derivativesConfirmation: 7,
+      sentimentMacro: 7,
+      contrarianPenalty: 0,
+      riskGateAdjustment: -25,
+    },
+    qualityTier: 'S1',
+    isModelCalibrated: false,
+    calibrationNotice: 'CHƯA ĐƯỢC KIỂM ĐỊNH',
+    sampleSize: 100,
+    agreeingAgents: 4,
+    opposingAgents: 11,
+    mainThesis: '⛔ RISK GATE PHỦ QUYẾT (KHÔNG GIAO DỊCH): R:R < 1.50.',
+    contrarianThesis: 'Đứng ngoài tránh kỳ vọng âm.',
+    confirmationConditions: ['R:R >= 1.5'],
+    invalidationConditions: ['Tiếp tục nén'],
+    riskGateVerdict: 'KHÔNG GIAO DỊCH',
+    riskGateNotes: 'Tỷ lệ R:R (1.2) thấp hơn ngưỡng tối thiểu 1.50.',
+    status: 'Chờ xác nhận',
+    dataFreshnessSec: 2,
+    dataCompletenessPct: 100,
+    mfePct: 0,
+    maePct: 0,
+    lastCheckedPrice: 95000,
+    lastCheckedAt: 1_700_000_000_000,
+  };
+
+  const staleReports: AgentReport[] = [
+    {
+      agentId: 'AGENT_11_RISK_GATE',
+      agentCode: 'AG-11',
+      agentName: 'Risk Gate',
+      stance: 'WAIT',
+      confidence: 70,
+      thesis: 'Old WAIT thesis',
+      evidence: [],
+      counterEvidence: [],
+      invalidationCondition: '',
+      dataAvailable: true,
+    },
+    {
+      agentId: 'AGENT_12_CONTRARIAN',
+      agentCode: 'AG-12',
+      agentName: 'Contrarian',
+      stance: 'SHORT',
+      confidence: 65,
+      thesis: 'Old contrarian',
+      evidence: [],
+      counterEvidence: [],
+      invalidationCondition: '',
+      dataAvailable: true,
+    },
+    {
+      agentId: 'AGENT_14_EXECUTION',
+      agentCode: 'AG-14',
+      agentName: 'Execution',
+      stance: 'LONG',
+      confidence: 75,
+      thesis: 'Ready to execute LONG',
+      evidence: [],
+      counterEvidence: [],
+      invalidationCondition: '',
+      dataAvailable: true,
+    },
+    {
+      agentId: 'AGENT_15_SYNTHESIS',
+      agentCode: 'AG-15',
+      agentName: 'Synthesis',
+      stance: 'LONG',
+      confidence: 78,
+      thesis: 'Old LONG thesis',
+      evidence: [],
+      counterEvidence: [],
+      invalidationCondition: '',
+      dataAvailable: true,
+    },
+  ];
+
+  const synced = reconcileAgentReportsWithSignal(staleReports, baseSignal);
+  const byId = Object.fromEntries(synced.map((r) => [r.agentId, r]));
+  assert.equal(byId.AGENT_11_RISK_GATE.stance, 'VETO');
+  assert.equal(byId.AGENT_12_CONTRARIAN.stance, 'WAIT');
+  assert.equal(byId.AGENT_14_EXECUTION.stance, 'WAIT');
+  assert.equal(byId.AGENT_15_SYNTHESIS.stance, 'VETO');
+  assert.equal(byId.AGENT_15_SYNTHESIS.confidence, 38);
+  assert.ok(byId.AGENT_15_SYNTHESIS.thesis.includes('NO TRADE'));
+});
+
+test('49. SignalLifecycle blocks phantom TP wins before Entry Zone fill, expires stale setups, and suppresses no-op churn', () => {
+  const mkSig = (overrides: Partial<TradingSignal> = {}): TradingSignal => ({
+    signalId: 'SIG-LIFE-1',
+    strategyId: 'STR-1',
+    strategyName: 'Pullback Limit',
+    asset: 'ETH',
+    symbol: 'ETHUSDT',
+    exchange: 'Binance',
+    detectedAt: 1_700_000_000_000,
+    referencePrice: 3100, // Above entry zone 2980-3020 -> not yet entered!
+    direction: 'LONG',
+    timeframe: '1h',
+    entryZone: { min: 2980, max: 3020 },
+    stopLoss: 2900,
+    takeProfit1: 3180,
+    takeProfit2: 3280,
+    takeProfit3: 3400,
+    riskReward: 2.8,
+    riskLevel: 'TRUNG BÌNH',
+    estimatedProbabilityPct: 60,
+    confidenceScore: 72,
+    confidenceBreakdown: {
+      dataQuality: 15,
+      multiTimeframe: 15,
+      technicalStructure: 16,
+      quantitativeEvidence: 10,
+      liquidityEvidence: 10,
+      derivativesConfirmation: 10,
+      sentimentMacro: 8,
+      contrarianPenalty: 0,
+      riskGateAdjustment: 0,
+    },
+    qualityTier: 'S3',
+    isModelCalibrated: false,
+    calibrationNotice: 'CHƯA KIỂM ĐỊNH',
+    sampleSize: 100,
+    agreeingAgents: 10,
+    opposingAgents: 5,
+    mainThesis: 'Pullback buy',
+    contrarianThesis: 'Break below 2900',
+    confirmationConditions: [],
+    invalidationConditions: [],
+    riskGateVerdict: 'CHẤP NHẬN TÍN HIỆU',
+    riskGateNotes: 'OK',
+    status: 'Mới phát hiện',
+    dataFreshnessSec: 1,
+    dataCompletenessPct: 100,
+    mfePct: 0,
+    maePct: 0,
+    lastCheckedPrice: 3100,
+    lastCheckedAt: 1_700_000_000_000,
+    ...overrides,
+  });
+
+  // 1) Price shoots past TP1 without EVER touching Entry Zone (2980-3020) -> Hết hiệu lực (not TP1 đạt!)
+  const missed = evaluateSignalsWithPrices([mkSig()], { ETHUSDT: 3200 }, new Set(), 1_700_000_600_000);
+  assert.equal(missed.signals[0].status, 'Hết hiệu lực');
+  assert.equal(missed.newlyTriggeredAlerts.length, 0);
+
+  // 2) Price dips into Entry Zone first -> Đang hoạt động, then hits TP1 -> TP1 đạt + Alert
+  const filled = evaluateSignalsWithPrices([mkSig()], { ETHUSDT: 3000 }, new Set(), 1_700_000_600_000);
+  assert.equal(filled.signals[0].status, 'Đang hoạt động');
+  const hitTp = evaluateSignalsWithPrices(filled.signals, { ETHUSDT: 3200 }, new Set(), 1_700_001_200_000);
+  assert.equal(hitTp.signals[0].status, 'TP1 đạt');
+  assert.equal(hitTp.newlyTriggeredAlerts.length, 1);
+
+  // 3) No-op tiny tick (<0.02% move) does not trigger redundant SSE changed churn
+  const tinyTick = evaluateSignalsWithPrices(hitTp.signals, { ETHUSDT: 3200.1 }, new Set(), 1_700_001_202_000);
+  assert.equal(tinyTick.changed, false);
+
+  // 4) Unfilled signal older than 72h expires to Hết hiệu lực
+  const stale = evaluateSignalsWithPrices(
+    [mkSig()],
+    { ETHUSDT: 3110 },
+    new Set(),
+    1_700_000_000_000 + UNFILLED_SIGNAL_EXPIRY_MS + 1000
+  );
+  assert.equal(stale.signals[0].status, 'Hết hiệu lực');
+});
+
+test('50. PaperOrderModification validator enforces TP1/TP2 ordering and blocks SL past liquidation price', () => {
+  const sampleOrder: PaperOrder = {
+    orderId: 'ORD-VAL-1',
+    symbol: 'BTCUSDT',
+    side: 'LONG',
+    orderType: 'MARKET',
+    status: 'OPEN',
+    leverage: 10,
+    initialQuantity: 0.1,
+    remainingQuantity: 0.1,
+    entryPrice: 60000,
+    markPrice: 60500,
+    stopLoss: 58500,
+    originalStopLoss: 58500,
+    takeProfit1: 62000,
+    takeProfit2: 64000,
+    autoBreakeven: true,
+    breakevenMoved: false,
+    tp1Filled: false,
+    peakFavorablePrice: 60500,
+    marginUsedUsd: 600,
+    feesPaidUsd: 3,
+    realizedPnlUsd: 0,
+    unrealizedPnlUsd: 50,
+    unrealizedRoePct: 8.33,
+    liquidationPrice: 54500,
+    mfePct: 0.83,
+    maePct: 0,
+    rMultiple: 0.33,
+    createdAt: 1000,
+    events: [],
+  };
+
+  // SL below liquidationPrice must fail
+  const badLiq = validatePaperOrderModificationPure(sampleOrder, { stopLoss: 54000 });
+  assert.equal(badLiq.valid, false);
+  assert.ok(badLiq.error?.includes('thanh lý'));
+
+  // TP1 > TP2 must fail
+  const badTpOrder = validatePaperOrderModificationPure(sampleOrder, { takeProfit1: 65000, takeProfit2: 64000 });
+  assert.equal(badTpOrder.valid, false);
+  assert.ok(badTpOrder.error?.includes('Take Profit 1'));
+
+  // Valid update succeeds cleanly
+  const validEdit = validatePaperOrderModificationPure(sampleOrder, {
+    stopLoss: 59000,
+    takeProfit1: 62500,
+    takeProfit2: 65000,
+    trailingStopPct: 1.5,
+  });
+  assert.equal(validEdit.valid, true);
+  assert.equal(validEdit.stopLoss, 59000);
+  assert.equal(validEdit.takeProfit1, 62500);
+  assert.equal(validEdit.takeProfit2, 65000);
+});
+
+test('51. MacroIntelligence computes Risk-On tailwinds, Risk-Off tightening, and clean zero-fabrication degradation', () => {
+  const now = 1_700_000_000_000;
+  const riskOn = computeMacroContextSummary({
+    dxy: {
+      symbol: 'DXY',
+      nameVi: 'Chỉ số USD',
+      category: 'FX_INDEX',
+      price: 101.2,
+      change1dPct: -0.65,
+      change5dPct: -1.4,
+      volume: null,
+      dollarVolumeUsd: null,
+      available: true,
+      source: 'Yahoo Finance',
+      updatedAt: now,
+    },
+    us10y: {
+      symbol: 'US10Y',
+      nameVi: 'Lợi suất 10Y',
+      category: 'YIELD',
+      price: 3.78,
+      change1dPct: -2.1,
+      change5dPct: -3.2,
+      volume: null,
+      dollarVolumeUsd: null,
+      available: true,
+      source: 'Yahoo Finance',
+      updatedAt: now,
+    },
+    sp500: {
+      symbol: 'SP500',
+      nameVi: 'S&P 500',
+      category: 'EQUITY',
+      price: 5950,
+      change1dPct: 1.1,
+      change5dPct: 2.4,
+      volume: null,
+      dollarVolumeUsd: null,
+      available: true,
+      source: 'Yahoo Finance',
+      updatedAt: now,
+    },
+    etfProxies: [
+      {
+        symbol: 'IBIT',
+        nameVi: 'BlackRock BTC ETF',
+        category: 'SPOT_ETF',
+        price: 54.2,
+        change1dPct: 2.3,
+        change5dPct: 5.1,
+        volume: 42_000_000,
+        dollarVolumeUsd: 2_276_400_000,
+        available: true,
+        source: 'Yahoo Finance',
+        updatedAt: now,
+      },
+    ],
+    treasuryAvgBillRatePct: 4.01,
+    stablecoinNet24hUsd: 85_000_000,
+    now,
+  });
+
+  assert.equal(riskOn.dataAvailable, true);
+  assert.ok(riskOn.macroScore >= 70);
+  assert.equal(riskOn.macroRegime, 'HỖ TRỢ TĂNG TRƯỞNG (RISK-ON)');
+  assert.equal(riskOn.etfFlowVerdictVi, 'DÒNG VỐN ETF HỖ TRỢ TĂNG');
+  assert.equal(riskOn.agentStance, 'LONG');
+
+  const riskOff = computeMacroContextSummary({
+    dxy: {
+      symbol: 'DXY',
+      nameVi: 'Chỉ số USD',
+      category: 'FX_INDEX',
+      price: 107.4,
+      change1dPct: 0.95,
+      change5dPct: 2.1,
+      volume: null,
+      dollarVolumeUsd: null,
+      available: true,
+      source: 'Yahoo Finance',
+      updatedAt: now,
+    },
+    us10y: {
+      symbol: 'US10Y',
+      nameVi: 'Lợi suất 10Y',
+      category: 'YIELD',
+      price: 4.82,
+      change1dPct: 2.5,
+      change5dPct: 4.2,
+      volume: null,
+      dollarVolumeUsd: null,
+      available: true,
+      source: 'Yahoo Finance',
+      updatedAt: now,
+    },
+    sp500: {
+      symbol: 'SP500',
+      nameVi: 'S&P 500',
+      category: 'EQUITY',
+      price: 5500,
+      change1dPct: -1.4,
+      change5dPct: -2.8,
+      volume: null,
+      dollarVolumeUsd: null,
+      available: true,
+      source: 'Yahoo Finance',
+      updatedAt: now,
+    },
+    etfProxies: [
+      {
+        symbol: 'IBIT',
+        nameVi: 'BlackRock BTC ETF',
+        category: 'SPOT_ETF',
+        price: 48.1,
+        change1dPct: -2.1,
+        change5dPct: -4.8,
+        volume: 38_000_000,
+        dollarVolumeUsd: 1_827_800_000,
+        available: true,
+        source: 'Yahoo Finance',
+        updatedAt: now,
+      },
+    ],
+    now,
+  });
+
+  assert.ok(riskOff.macroScore <= 35);
+  assert.equal(riskOff.macroRegime, 'THẮT CHẶT THANH KHOẢN (RISK-OFF)');
+  assert.equal(riskOff.agentStance, 'SHORT');
+
+  const degraded = computeMacroContextSummary({
+    dxy: null,
+    us10y: null,
+    sp500: null,
+    etfProxies: [],
+    now,
+  });
+  assert.equal(degraded.dataAvailable, false);
+  assert.equal(degraded.macroScore, 50);
+  assert.equal(degraded.macroRegime, 'CHƯA ĐỦ DỮ LIỆU VĨ MÔ');
+  assert.equal(degraded.agentStance, 'WAIT');
+});
+
+test('52. CvdLiquidation detects Spot Accumulation vs Stealth Distribution divergence and computes OI liquidation clusters', () => {
+  const baseTime = 1_700_000_000_000;
+  const mkPairSeries = (spotBuyRatio: number, perpBuyRatio: number, priceStep: number) => {
+    const spot: OHLCV[] = [];
+    const perp: OHLCV[] = [];
+    let price = 60000;
+    for (let i = 0; i < 30; i++) {
+      const t = baseTime + i * 3_600_000;
+      price = price * (1 + priceStep);
+      const quoteVol = 50_000_000;
+      spot.push({
+        time: t,
+        open: price * 0.998,
+        high: price * 1.004,
+        low: price * 0.995,
+        close: price,
+        volume: quoteVol / price,
+        quoteVolume: quoteVol,
+        takerBuyQuoteVolume: quoteVol * spotBuyRatio,
+      });
+      perp.push({
+        time: t,
+        open: price * 0.998,
+        high: price * 1.004,
+        low: price * 0.995,
+        close: price,
+        volume: (quoteVol * 1.3) / price,
+        quoteVolume: quoteVol * 1.3,
+        takerBuyQuoteVolume: quoteVol * 1.3 * perpBuyRatio,
+      });
+    }
+    return { spot, perp, lastPrice: price };
+  };
+
+  const spotAccum = mkPairSeries(0.58, 0.49, 0.0012);
+  const liqStub = analyzeLiquidityAndSMC(spotAccum.spot);
+  const resAccum = computeCvdAndLiquidationMap({
+    spotCandles: spotAccum.spot,
+    perpCandles: spotAccum.perp,
+    liquidity: liqStub,
+    currentPrice: spotAccum.lastPrice,
+    openInterestUsd: 2_400_000_000,
+    longShortRatio: 0.85,
+    fundingRate: -0.0001,
+  });
+
+  assert.equal(resAccum.cvd.available, true);
+  assert.equal(resAccum.cvd.regime, 'TÍCH LŨY SPOT DẪN DẮT');
+  assert.ok(resAccum.cvd.spotCvdUsd > 0);
+  assert.ok(resAccum.cvd.cvdGapUsd > 0);
+  assert.equal(resAccum.liquidation.clusters.length, 8);
+  assert.ok(resAccum.liquidation.nearestShortCluster !== null);
+  assert.ok(resAccum.liquidation.nearestLongCluster !== null);
+  assert.ok(resAccum.liquidation.shortLiqTotalUsd > resAccum.liquidation.longLiqTotalUsd);
+  assert.equal(resAccum.liquidation.dominantMagnetSide, 'SHORT_LIQ');
+
+  const stealthDist = mkPairSeries(0.45, 0.56, 0.0008);
+  const resDist = computeCvdAndLiquidationMap({
+    spotCandles: stealthDist.spot,
+    perpCandles: stealthDist.perp,
+    liquidity: analyzeLiquidityAndSMC(stealthDist.spot),
+    currentPrice: stealthDist.lastPrice,
+    openInterestUsd: 1_800_000_000,
+    longShortRatio: 1.9,
+    fundingRate: 0.0005,
+  });
+  assert.equal(resDist.cvd.regime, 'KÉO PHÁI SINH (SHORT SQUEEZE)');
+  assert.equal(resDist.liquidation.dominantMagnetSide, 'LONG_LIQ');
+});
+
+test('53. Synchronized Signal Risk Gate and NexusAlphaCommand integrate live Macro & CVD divergence without signal conflicts', () => {
+  const candles: OHLCV[] = [];
+  let p = 60000;
+  for (let i = 0; i < 90; i++) {
+    p = p * (1 + (i > 65 ? 0.004 : 0.001));
+    candles.push({
+      time: 1_700_000_000_000 + i * 3_600_000,
+      open: p * 0.996,
+      high: p * 1.005,
+      low: p * 0.994,
+      close: p,
+      volume: 1000,
+    });
+  }
+  const primaryTech = analyzeTechnicals(candles, '1h');
+  const quant = analyzeQuantMetrics(candles, '1h');
+  const liquidity = analyzeLiquidityAndSMC(candles);
+
+  const signal = buildDeterministicSignal({
+    ticker: {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price: p,
+      priceChange24hPct: 2.5,
+      high24h: p * 1.01,
+      low24h: p * 0.96,
+      volume24hQuote: 500_000_000,
+      volume24hBase: 8000,
+      fundingRate: 0.0005,
+      openInterestUsd: 2_000_000_000,
+    },
+    timeframe: '1h',
+    primaryTech,
+    quant,
+    liquidity,
+    dataQuality: {
+      source: 'Binance',
+      fetchedAt: Date.now(),
+      latencyMs: 50,
+      freshnessSec: 1,
+      isStale: false,
+      hasMissingValues: false,
+      hasOutliers: false,
+      completenessPct: 100,
+      status: 'LIVE',
+      warnings: [],
+    },
+    fearGreedValue: 62,
+    aiDirectionOverride: 'LONG',
+    macroContext: {
+      dataAvailable: true,
+      sourcesAvailableCount: 4,
+      macroRegime: 'THẮT CHẶT THANH KHOẢN (RISK-OFF)',
+      macroScore: 26,
+      dxy: null,
+      us10y: null,
+      sp500: null,
+      treasuryAvgBillRatePct: null,
+      etfProxies: [],
+      etfTotalDollarVolumeUsd: 0,
+      etfWeightedChange1dPct: -1.5,
+      etfFlowVerdictVi: 'DÒNG VỐN ETF ÁP LỰC RÚT',
+      liquidityHeadwindVi: 'Thắt chặt thanh khoản',
+      agentStance: 'SHORT',
+      agentConfidence: 76,
+      agentThesisVi: 'DXY tăng mạnh',
+      generatedAt: Date.now(),
+      source: 'Yahoo Finance',
+    },
+    cvdLiquidation: {
+      cvd: {
+        available: true,
+        spotSource: 'Binance Spot',
+        perpSource: 'Binance Futures',
+        spotCvdUsd: -35_000_000,
+        perpCvdUsd: 42_000_000,
+        cvdGapUsd: -77_000_000,
+        spotSlopePct: -4.2,
+        perpSlopePct: 3.1,
+        priceChangeWindowPct: 1.4,
+        regime: 'PHÂN PHỐI SPOT ÂM THẦM',
+        convictionDelta: -10,
+        verdictVi: 'Spot bán chủ động mạnh',
+        series: [],
+      },
+      liquidation: {
+        available: true,
+        currentPrice: p,
+        openInterestUsd: 2_000_000_000,
+        longShortRatio: 1.7,
+        fundingRate: 0.0005,
+        clusters: [],
+        nearestShortCluster: null,
+        nearestLongCluster: null,
+        dominantMagnetSide: 'LONG_LIQ',
+        shortLiqTotalUsd: 500_000_000,
+        longLiqTotalUsd: 900_000_000,
+        imbalanceRatio: 0.56,
+        magnetSummaryVi: 'Long liquidity pool heavy below price',
+        source: 'Binance Futures',
+      },
+      generatedAt: Date.now(),
+    },
+  });
+
+  // Risk Gate must downgrade LONG signal caught chasing stealth spot distribution + Risk-Off macro
+  assert.equal(signal.riskGateVerdict, 'HẠ CẤP TÍN HIỆU');
+  assert.ok(signal.qualityTier === 'S1' || signal.qualityTier === 'S2');
+  assert.ok(signal.confidenceBreakdown.riskGateAdjustment < 0);
+
+  // NexusAlphaCommand reflects macro in Sentiment/Macro pillar
+  const cmd = computeNexusAlphaCommand({
+    global: null,
+    regime: null,
+    dataQuality: null,
+    advancingPct: 50,
+    scannerRows: [],
+    macro: {
+      dataAvailable: true,
+      sourcesAvailableCount: 4,
+      macroRegime: 'THẮT CHẶT THANH KHOẢN (RISK-OFF)',
+      macroScore: 28,
+      dxy: null,
+      us10y: null,
+      sp500: null,
+      treasuryAvgBillRatePct: null,
+      etfProxies: [],
+      etfTotalDollarVolumeUsd: 0,
+      etfWeightedChange1dPct: -1.2,
+      etfFlowVerdictVi: 'DÒNG VỐN ETF ÁP LỰC RÚT',
+      liquidityHeadwindVi: 'Headwind',
+      agentStance: 'SHORT',
+      agentConfidence: 74,
+      agentThesisVi: 'Risk-off',
+      generatedAt: Date.now(),
+      source: 'Yahoo Finance',
+    },
+  });
+  const sentPillar = cmd.pillars.find((x) => x.key === 'sentiment');
+  assert.ok(sentPillar && sentPillar.signalVi.includes('Vĩ mô 28/100'));
+});
+
+test('54. SignalRadar ranks actionable setups above WAIT/NO TRADE, deduplicates publishing, and patches live SSE ticks', () => {
+  const mkRadarSig = (overrides: Partial<TradingSignal>): TradingSignal => ({
+    signalId: 'SIG-RADAR-1',
+    strategyId: 'STR-1',
+    strategyName: 'Multi-Timeframe Confluence',
+    asset: 'BTC',
+    symbol: 'BTCUSDT',
+    exchange: 'Binance',
+    detectedAt: 1_750_000_000_000,
+    referencePrice: 60000,
+    direction: 'LONG',
+    timeframe: '1h',
+    entryZone: { min: 59800, max: 60200 },
+    stopLoss: 59000,
+    takeProfit1: 61200,
+    takeProfit2: 62000,
+    takeProfit3: 63200,
+    riskReward: 2.4,
+    riskLevel: 'TRUNG BÌNH',
+    estimatedProbabilityPct: 62,
+    confidenceScore: 76,
+    confidenceBreakdown: {
+      dataQuality: 15,
+      multiTimeframe: 15,
+      technicalStructure: 16,
+      quantitativeEvidence: 12,
+      liquidityEvidence: 10,
+      derivativesConfirmation: 10,
+      sentimentMacro: 8,
+      contrarianPenalty: 0,
+      riskGateAdjustment: 0,
+    },
+    qualityTier: 'S3',
+    isModelCalibrated: false,
+    calibrationNotice: 'CHƯA ĐƯỢC KIỂM ĐỊNH',
+    sampleSize: 120,
+    agreeingAgents: 11,
+    opposingAgents: 4,
+    mainThesis: 'Spot accumulation aligned',
+    contrarianThesis: 'Watch overhead liquidity',
+    confirmationConditions: [],
+    invalidationConditions: [],
+    riskGateVerdict: 'CHẤP NHẬN TÍN HIỆU',
+    riskGateNotes: 'OK',
+    status: 'Mới phát hiện',
+    dataFreshnessSec: 1,
+    dataCompletenessPct: 100,
+    mfePct: 0,
+    maePct: 0,
+    lastCheckedPrice: 60000,
+    lastCheckedAt: 1_750_000_000_000,
+    ...overrides,
+  });
+
+  const longInEntry = scoreAndRankRadarCandidate(mkRadarSig({}));
+  const waitSetup = scoreAndRankRadarCandidate(
+    mkRadarSig({
+      signalId: 'SIG-RADAR-2',
+      symbol: 'ETHUSDT',
+      asset: 'ETH',
+      direction: 'WAIT',
+      qualityTier: 'S2',
+      confidenceScore: 78,
+      riskGateVerdict: 'CẦN XÁC NHẬN THÊM',
+    })
+  );
+  const shortEligible = scoreAndRankRadarCandidate(
+    mkRadarSig({
+      signalId: 'SIG-RADAR-3',
+      symbol: 'SOLUSDT',
+      asset: 'SOL',
+      direction: 'SHORT',
+      referencePrice: 145,
+      lastCheckedPrice: 145,
+      entryZone: { min: 144, max: 146 },
+      stopLoss: 149,
+      takeProfit1: 140,
+      takeProfit2: 137,
+      takeProfit3: 133,
+      confidenceScore: 72,
+      qualityTier: 'S3',
+    })
+  );
+
+  const summary = buildLiveRadarSummary('1h', [waitSetup, shortEligible, longInEntry], 420);
+  assert.equal(summary.pairsScanned, 3);
+  assert.equal(summary.actionableCount, 2);
+  assert.equal(summary.waitCount, 1);
+  assert.equal(summary.candidates[0].signal.symbol, 'BTCUSDT');
+  assert.equal(summary.candidates[2].signal.symbol, 'ETHUSDT');
+
+  // Deduplication prevents re-publishing BTCUSDT 1h LONG if already active in ledger
+  const existing = [mkRadarSig({ signalId: 'SIG-OLD-BTC', status: 'Đang hoạt động' })];
+  const toPublish = selectNewSignalsToPublish(summary.candidates, existing, {
+    maxPublish: 3,
+    now: 1_750_000_100_000,
+  });
+  assert.equal(toPublish.length, 1);
+  assert.equal(toPublish[0].symbol, 'SOLUSDT');
+
+  // Live SSE tick update moves candidate out of Entry Zone and updates distance %
+  const ticked = recomputeLiveRadarCandidateTick(longInEntry, 61500);
+  assert.equal(ticked.inEntryZone, false);
+  assert.equal(ticked.distanceToEntryPct, 2.5);
+  assert.equal(ticked.signal.lastCheckedPrice, 61500);
+});
+
+test('55. SignalLifecycle refreshes WAIT price/time cleanly without phantom TP and computeSignalTelemetrySummary counts live Entry/Profit', () => {
+  const mkSig = (overrides: Partial<TradingSignal>): TradingSignal => ({
+    signalId: 'SIG-TEL-1',
+    strategyId: 'STR-1',
+    strategyName: 'Trend',
+    asset: 'BTC',
+    symbol: 'BTCUSDT',
+    exchange: 'Binance',
+    detectedAt: 1_750_000_000_000,
+    referencePrice: 60000,
+    direction: 'LONG',
+    timeframe: '1h',
+    entryZone: { min: 59800, max: 60200 },
+    stopLoss: 59000,
+    takeProfit1: 61000,
+    takeProfit2: 62000,
+    takeProfit3: 63000,
+    riskReward: 2.2,
+    riskLevel: 'TRUNG BÌNH',
+    estimatedProbabilityPct: 58,
+    confidenceScore: 74,
+    confidenceBreakdown: {
+      dataQuality: 15,
+      multiTimeframe: 15,
+      technicalStructure: 16,
+      quantitativeEvidence: 10,
+      liquidityEvidence: 10,
+      derivativesConfirmation: 10,
+      sentimentMacro: 8,
+      contrarianPenalty: 0,
+      riskGateAdjustment: 0,
+    },
+    qualityTier: 'S3',
+    isModelCalibrated: false,
+    calibrationNotice: 'CHƯA ĐƯỢC KIỂM ĐỊNH',
+    sampleSize: 100,
+    agreeingAgents: 10,
+    opposingAgents: 5,
+    mainThesis: 'Bullish',
+    contrarianThesis: 'Risk',
+    confirmationConditions: [],
+    invalidationConditions: [],
+    riskGateVerdict: 'CHẤP NHẬN TÍN HIỆU',
+    riskGateNotes: 'OK',
+    status: 'Đang hoạt động',
+    dataFreshnessSec: 1,
+    dataCompletenessPct: 100,
+    mfePct: 0,
+    maePct: 0,
+    lastCheckedPrice: 60000,
+    lastCheckedAt: 1_750_000_000_000,
+    ...overrides,
+  });
+
+  const waitSig = mkSig({
+    signalId: 'SIG-WAIT-FRESH',
+    symbol: 'ETHUSDT',
+    asset: 'ETH',
+    direction: 'WAIT',
+    referencePrice: 3000,
+    lastCheckedPrice: 3000,
+    entryZone: { min: 2980, max: 3020 },
+    status: 'Chờ xác nhận',
+  });
+  const activeLong = mkSig({});
+
+  const evalRes = evaluateSignalsWithPrices(
+    [waitSig, activeLong],
+    { ETHUSDT: 3090, BTCUSDT: 60120 },
+    new Set(),
+    1_750_000_120_000
+  );
+  assert.equal(evalRes.changed, true);
+  assert.equal(evalRes.signals[0].status, 'Chờ xác nhận'); // WAIT never becomes TP1 đạt
+  assert.equal(evalRes.signals[0].lastCheckedPrice, 3090);
+
+  const telemetry = computeSignalTelemetrySummary(evalRes.signals, {
+    BTCUSDT: 60120,
+    ETHUSDT: 3090,
+  });
+  assert.equal(telemetry.inEntryZoneCount, 1);
+  assert.equal(telemetry.inProfitCount, 1);
+  assert.equal(telemetry.avgLivePnlPct, 0.2);
+});
+
+test('56. Anti-Junk Coin Forensic Screening, Scanner Partitioning & Signal Risk Gate Enforcement', () => {
+  // 1. Leveraged/decay token detection + whitelist protection (JUP, SUPER)
+  assert.equal(isLeveragedOrDecayToken('BTCUPUSDT'), true);
+  assert.equal(isLeveragedOrDecayToken('ETH3SUSDT'), true);
+  assert.equal(isLeveragedOrDecayToken('SOLBEARUSDT'), true);
+  assert.equal(isLeveragedOrDecayToken('JUPUSDT'), false);
+  assert.equal(isLeveragedOrDecayToken('SUPERUSDT'), false);
+
+  const now = 1_750_000_000_000;
+  const healthyCandles: OHLCV[] = Array.from({ length: 60 }, (_, idx) => {
+    const base = 60000 + idx * 45;
+    return {
+      time: now - (60 - idx) * 3_600_000,
+      open: base,
+      high: base + 120,
+      low: base - 90,
+      close: base + 35,
+      volume: 1500 + idx * 12,
+    };
+  });
+
+  // 2. Clean bluechip BTCUSDT
+  const btcQuality = evaluateCoinQuality({
+    ticker: {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance+Bybit+OKX',
+      price: 62700,
+      priceChange24hPct: 2.1,
+      high24h: 63200,
+      low24h: 61500,
+      volume24hQuote: 2_800_000_000,
+      volume24hBase: 44_657,
+      spreadPct: 0.01,
+      consensusSources: 3,
+      crossExchangeSpreadBps: 4,
+      fundingRate: 0.0001,
+      openInterestUsd: 3_500_000_000,
+    },
+    marketCapUsd: 1_240_000_000_000,
+    marketCapRank: 1,
+    marketCapDirAvailable: true,
+    candles: healthyCandles,
+    orderBook: {
+      bestBid: 62698,
+      bestAsk: 62702,
+      spreadPct: 0.006,
+      bids: [{ price: 62698, qty: 20, totalQuote: 1_253_960 }],
+      asks: [{ price: 62702, qty: 20, totalQuote: 1_254_040 }],
+      bidImbalancePct: 50,
+      source: 'Binance',
+    },
+    futuresFeedOnline: true,
+  });
+  assert.equal(btcQuality.verdict, 'ĐẠT CHUẨN');
+  assert.equal(btcQuality.isJunk, false);
+  assert.ok(btcQuality.score >= 90);
+  assert.equal(isTickerEligibleForInstitutionalScan(btcQuality), true);
+
+  // 3. Leveraged token forced COIN RÁC even with high volume
+  const levQuality = evaluateCoinQuality({
+    ticker: {
+      symbol: 'BTCUPUSDT',
+      baseAsset: 'BTCUP',
+      quoteAsset: 'USDT',
+      exchange: 'Binance+Bybit',
+      price: 12.4,
+      priceChange24hPct: 8.5,
+      high24h: 13.0,
+      low24h: 11.1,
+      volume24hQuote: 45_000_000,
+      volume24hBase: 3_629_032,
+      spreadPct: 0.04,
+      consensusSources: 2,
+    },
+    marketCapDirAvailable: true,
+  });
+  assert.equal(levQuality.verdict, 'COIN RÁC');
+  assert.equal(levQuality.isJunk, true);
+  assert.ok(levQuality.flags.includes('TOKEN ĐÒN BẨY'));
+  assert.equal(isTickerEligibleForInstitutionalScan(levQuality), false);
+
+  // 4. Micro-cap wash-trading / single-exchange / wide-spread / dead-candle junk token
+  const deadCandles: OHLCV[] = Array.from({ length: 40 }, (_, idx) => ({
+    time: now - (40 - idx) * 3_600_000,
+    open: 0.015,
+    high: idx % 3 === 0 ? 0.015 : 0.0154,
+    low: 0.015,
+    close: 0.015,
+    volume: idx % 3 === 0 ? 0 : 120,
+  }));
+  const hygiene = analyzeCandleHygiene(deadCandles);
+  assert.ok(hygiene.deadCandlePct >= 30);
+
+  const junkQuality = evaluateCoinQuality({
+    ticker: {
+      symbol: 'SCAMXUSDT',
+      baseAsset: 'SCAMX',
+      quoteAsset: 'USDT',
+      exchange: 'OKX',
+      price: 0.015,
+      priceChange24hPct: 42.5,
+      high24h: 0.022,
+      low24h: 0.011,
+      volume24hQuote: 26_000_000,
+      volume24hBase: 1_733_333_333,
+      spreadPct: 0.58,
+      consensusSources: 1,
+      crossExchangeSpreadBps: 165,
+    },
+    marketCapUsd: 10_000_000, // Vol/MCap = 260% (>200%) + <$40M microcap
+    marketCapDirAvailable: true,
+    candles: deadCandles,
+    orderBook: {
+      bestBid: 0.0149,
+      bestAsk: 0.0150,
+      spreadPct: 0.67,
+      bids: [{ price: 0.0149, qty: 200000, totalQuote: 2980 }],
+      asks: [{ price: 0.0150, qty: 200000, totalQuote: 3000 }],
+      bidImbalancePct: 49,
+      source: 'OKX',
+    },
+    futuresFeedOnline: true,
+  });
+  assert.equal(junkQuality.verdict, 'COIN RÁC');
+  assert.equal(junkQuality.isJunk, true);
+  assert.ok(junkQuality.score < 32);
+  assert.ok(junkQuality.flags.includes('ĐƠN SÀN (THIẾU ĐỒNG THUẬN)'));
+  assert.ok(junkQuality.flags.includes('VỐN HÓA SIÊU NHỎ'));
+  assert.ok(junkQuality.flags.includes('NGHI VẤN WASH TRADING'));
+  assert.ok(junkQuality.flags.includes('SPREAD GIÃN RỘNG'));
+  assert.ok(junkQuality.flags.includes('NẾN CHẾT / THIẾU GIAO DỊCH'));
+
+  // 5. Partitioning & Filter Modes
+  const mkRow = (symbol: string, coinQuality: typeof btcQuality): ScannerRow => ({
+    ticker: {
+      symbol,
+      baseAsset: symbol.replace('USDT', ''),
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price: 100,
+      priceChange24hPct: 2,
+      high24h: 103,
+      low24h: 98,
+      volume24hQuote: 50_000_000,
+      volume24hBase: 500_000,
+    },
+    rsi14: 55,
+    trend1h: 'TĂNG',
+    volatilityPct: 3.2,
+    momentumScore: 65,
+    breakoutScore: 70,
+    liquidityScore: 80,
+    preliminaryBias: 'LONG',
+    confidenceEstimate: 72,
+    riskFlag: 'THẤP',
+    coinQuality,
+  });
+
+  const cautionQuality = {
+    ...btcQuality,
+    score: 66,
+    verdict: 'CẢNH BÁO RỦI RO' as const,
+    isJunk: false,
+    flags: ['THANH KHOẢN MỎNG' as const],
+  };
+
+  const rows = [
+    mkRow('BTCUSDT', btcQuality),
+    mkRow('MIDUSDT', cautionQuality),
+    mkRow('SCAMXUSDT', junkQuality),
+  ];
+
+  const partitioned = partitionScannerRowsByQuality(rows);
+  assert.equal(partitioned.cleanCount, 1);
+  assert.equal(partitioned.cautionCount, 1);
+  assert.equal(partitioned.junkCount, 1);
+  assert.deepEqual(partitioned.quarantinedSymbols, ['SCAMXUSDT']);
+  assert.equal(filterScannerRowsByQualityMode(rows, 'HIDE_JUNK').length, 2);
+  assert.equal(filterScannerRowsByQualityMode(rows, 'CLEAN_ONLY').length, 1);
+  assert.equal(filterScannerRowsByQualityMode(rows, 'JUNK_ONLY').length, 1);
+  assert.equal(filterScannerRowsByQualityMode(rows, 'ALL').length, 3);
+
+  // 6. Signal Risk Gate Enforcement on COIN RÁC
+  const techBull = analyzeTechnicals(healthyCandles, '1h');
+  const quantBull = analyzeQuantMetrics(healthyCandles, '1h');
+  const liqBull = analyzeLiquidityAndSMC(healthyCandles);
+  const dataQualityOk: DataQualityReport = {
+    source: 'Binance+OKX',
+    status: 'LIVE',
+    latencyMs: 90,
+    freshnessSec: 1,
+    completenessPct: 100,
+    isStale: false,
+    hasMissingValues: false,
+    hasOutliers: false,
+    warnings: [],
+    fetchedAt: now,
+  };
+
+  const blockedSig = buildDeterministicSignal({
+    ticker: {
+      symbol: 'SCAMXUSDT',
+      baseAsset: 'SCAMX',
+      quoteAsset: 'USDT',
+      exchange: 'OKX',
+      price: techBull.currentPrice,
+      priceChange24hPct: 15,
+      high24h: techBull.currentPrice * 1.15,
+      low24h: techBull.currentPrice * 0.9,
+      volume24hQuote: 26_000_000,
+      volume24hBase: 400,
+    },
+    timeframe: '1h',
+    primaryTech: { ...techBull, trendScore: 68 },
+    higherTech: { ...techBull, trendScore: 52 },
+    quant: quantBull,
+    liquidity: liqBull,
+    dataQuality: dataQualityOk,
+    fearGreedValue: 55,
+    coinQuality: junkQuality,
+  });
+
+  assert.equal(blockedSig.direction, 'NO TRADE');
+  assert.equal(blockedSig.riskGateVerdict, 'KHÔNG GIAO DỊCH');
+  assert.ok(blockedSig.qualityTier === 'S1' || blockedSig.qualityTier === 'S2');
+  assert.ok(blockedSig.confidenceBreakdown.contrarianPenalty <= -18);
+  assert.ok(blockedSig.confidenceBreakdown.riskGateAdjustment <= -30);
+
+  const mildJunkCandidate = scoreAndRankRadarCandidate(
+    { ...blockedSig, direction: 'LONG', riskGateVerdict: 'HẠ CẤP TÍN HIỆU', confidenceScore: 68, qualityTier: 'S2' }
+  );
+  assert.equal(selectNewSignalsToPublish([mildJunkCandidate], []).length, 0);
+});
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

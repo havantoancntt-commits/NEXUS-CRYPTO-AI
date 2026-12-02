@@ -1,0 +1,230 @@
+import {
+  GenerateContentParameters,
+  GenerateContentResponse,
+  GoogleGenAI,
+  ThinkingLevel,
+} from '@google/genai';
+import { GroundingCitation } from '../src/engine/types';
+
+export const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+
+export function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey.trim().length < 10) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function extractRawErrorMessage(err: unknown): string {
+  if (!err) return '';
+  if (typeof err === 'string') return err;
+  if (err instanceof Error) return err.message || '';
+  if (typeof err === 'object' && 'message' in err && typeof (err as { message?: unknown }).message === 'string') {
+    return (err as { message: string }).message;
+  }
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+export function isTransientGeminiError(err: unknown): boolean {
+  const raw = extractRawErrorMessage(err).toLowerCase();
+  return (
+    raw.includes('503') ||
+    raw.includes('unavailable') ||
+    raw.includes('high demand') ||
+    raw.includes('overloaded') ||
+    raw.includes('429') ||
+    raw.includes('resource_exhausted') ||
+    raw.includes('rate limit') ||
+    raw.includes('quota') ||
+    raw.includes('502') ||
+    raw.includes('504') ||
+    raw.includes('deadline_exceeded') ||
+    raw.includes('etimedout') ||
+    raw.includes('econnreset') ||
+    raw.includes('fetch failed')
+  );
+}
+
+export function formatGeminiErrorVi(err: unknown): string {
+  const raw = extractRawErrorMessage(err).trim();
+  const lower = raw.toLowerCase();
+
+  if (
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded')
+  ) {
+    return 'Mô hình AI đang quá tải tạm thời (503)';
+  }
+  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('rate limit') || lower.includes('quota')) {
+    return 'Hệ thống AI chạm giới hạn tần suất tạm thời (429)';
+  }
+  if (lower.includes('deadline_exceeded') || lower.includes('timeout') || lower.includes('etimedout')) {
+    return 'Phản hồi AI quá thời gian chờ (Timeout)';
+  }
+  if (lower.includes('api_key') || lower.includes('unauthenticated') || lower.includes('permission_denied') || lower.includes('401') || lower.includes('403')) {
+    return 'Khóa truy cập dịch vụ AI chưa hợp lệ hoặc thiếu quyền';
+  }
+
+  // Try to unwrap JSON error payload cleanly so raw JSON never leaks
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: { code?: number; message?: string; status?: string } | string; message?: string };
+      if (parsed.error && typeof parsed.error === 'object') {
+        const code = parsed.error.code;
+        if (code === 503 || parsed.error.status === 'UNAVAILABLE') {
+          return 'Mô hình AI đang quá tải tạm thời (503)';
+        }
+        if (code === 429 || parsed.error.status === 'RESOURCE_EXHAUSTED') {
+          return 'Hệ thống AI chạm giới hạn tần suất tạm thời (429)';
+        }
+        if (typeof parsed.error.message === 'string' && parsed.error.message.trim()) {
+          return `Dịch vụ AI gián đoạn${code ? ` (${code})` : ''}`;
+        }
+      }
+      if (typeof parsed.message === 'string' && parsed.message.trim()) {
+        return parsed.message.slice(0, 120);
+      }
+    } catch {
+      // fall through
+    }
+    return 'Dịch vụ AI tạm thời gián đoạn';
+  }
+
+  return raw.length > 140 ? `${raw.slice(0, 137)}...` : raw || 'Dịch vụ AI tạm thời gián đoạn';
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export interface GeminiRetryOptions {
+  contents: GenerateContentParameters['contents'];
+  config?: GenerateContentParameters['config'];
+  primaryModel?: string;
+  fallbackModel?: string;
+  thinkingLevel?: ThinkingLevel;
+}
+
+export async function generateContentWithRetryFallback(
+  ai: GoogleGenAI,
+  options: GeminiRetryOptions
+): Promise<{ response: GenerateContentResponse; modelUsed: string; thinkingLevelUsed?: string }> {
+  const primary = options.primaryModel || PRIMARY_GEMINI_MODEL;
+  const fallback = options.fallbackModel || FALLBACK_GEMINI_MODEL;
+
+  const attempts: Array<{ model: string; delayBeforeMs: number }> = [
+    { model: primary, delayBeforeMs: 0 },
+    { model: fallback, delayBeforeMs: 450 },
+    { model: fallback, delayBeforeMs: 850 },
+  ];
+
+  let lastError: unknown;
+
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    if (attempt.delayBeforeMs > 0) {
+      await sleep(attempt.delayBeforeMs);
+    }
+
+    const supportsThinking = attempt.model === 'gemini-4-hydrogen' || attempt.model === 'gemini-4-neon';
+    const effectiveConfig: GenerateContentParameters['config'] | undefined =
+      options.config || (supportsThinking && options.thinkingLevel)
+        ? {
+            ...(options.config ?? {}),
+            ...(supportsThinking && options.thinkingLevel
+              ? { thinkingConfig: { thinkingLevel: options.thinkingLevel } }
+              : {}),
+          }
+        : undefined;
+
+    try {
+      const response = await ai.models.generateContent({
+        model: attempt.model,
+        contents: options.contents,
+        config: effectiveConfig,
+      });
+      return {
+        response,
+        modelUsed: attempt.model,
+        thinkingLevelUsed: supportsThinking && options.thinkingLevel ? String(options.thinkingLevel) : undefined,
+      };
+    } catch (err) {
+      lastError = err;
+      if (!isTransientGeminiError(err) || i === attempts.length - 1) {
+        throw err;
+      }
+      console.warn(
+        `[GeminiHelper] Model ${attempt.model} gặp lỗi tạm thời (${formatGeminiErrorVi(err)}), chuyển thử bước tiếp theo...`
+      );
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Gemini API unavailable');
+}
+
+interface MacroGroundingCacheEntry {
+  summary: string | null;
+  sources: GroundingCitation[];
+  expiresAt: number;
+}
+
+const macroGroundingCache = new Map<string, MacroGroundingCacheEntry>();
+
+export async function fetchGroundedMacroContext(
+  ai: GoogleGenAI | null,
+  baseAsset: string
+): Promise<{ summary: string | null; sources: GroundingCitation[] }> {
+  if (!ai) return { summary: null, sources: [] };
+  const key = baseAsset.toUpperCase().trim() || 'BTC';
+  const now = Date.now();
+  const cached = macroGroundingCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return { summary: cached.summary, sources: cached.sources };
+  }
+
+  try {
+    const response = await ai.models.generateContent({
+      model: PRIMARY_GEMINI_MODEL,
+      contents: `Tóm tắt ngắn gọn bằng tiếng Việt (tối đa 3 câu) các yếu tố vĩ mô, dòng vốn ETF, thanh khoản hoặc tin tức quan trọng nhất ảnh hưởng đến ${key} và thị trường crypto trong 24-48 giờ gần đây.`,
+      config: {
+        tools: [{ googleSearch: {} }],
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+
+    const summary = (response.text ?? '').trim() || null;
+    const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+    const seen = new Set<string>();
+    const sources: GroundingCitation[] = [];
+    for (const chunk of rawChunks) {
+      const uri = chunk?.web?.uri;
+      const title = chunk?.web?.title;
+      if (uri && title && !seen.has(uri)) {
+        seen.add(uri);
+        sources.push({ title, uri });
+      }
+      if (sources.length >= 5) break;
+    }
+
+    macroGroundingCache.set(key, { summary, sources, expiresAt: now + 300_000 });
+    return { summary, sources };
+  } catch (err) {
+    console.warn(`[GeminiHelper] Google Search grounding skipped for ${key}: ${formatGeminiErrorVi(err)}`);
+    return { summary: null, sources: [] };
+  }
+}

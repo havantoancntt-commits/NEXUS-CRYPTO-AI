@@ -1,0 +1,3199 @@
+{
+  "signals": [
+    {
+      "signalId": "SIG-SOL-1H-MX4MQIBQ",
+      "strategyId": "STR-MULTI-TIMEFRAME_CONFLUENCE",
+      "strategyName": "Multi-Timeframe Confluence",
+      "asset": "SOL",
+      "symbol": "SOLUSDT",
+      "exchange": "Binance + Bybit + OKX",
+      "detectedAt": 1796125480262,
+      "referencePrice": 73.8,
+      "direction": "LONG",
+      "timeframe": "1h",
+      "entryZone": {
+        "min": 73.5078,
+        "max": 73.9476
+      },
+      "stopLoss": 72.6828,
+      "takeProfit1": 75.2952,
+      "takeProfit2": 76.2356,
+      "takeProfit3": 77.3851,
+      "riskReward": 2.4,
+      "riskLevel": "TRUNG BÌNH",
+      "estimatedProbabilityPct": 43,
+      "confidenceScore": 82,
+      "confidenceBreakdown": {
+        "dataQuality": 15,
+        "multiTimeframe": 15,
+        "technicalStructure": 20,
+        "quantitativeEvidence": 5,
+        "liquidityEvidence": 7,
+        "derivativesConfirmation": 12,
+        "sentimentMacro": 8,
+        "contrarianPenalty": 0,
+        "riskGateAdjustment": 0
+      },
+      "qualityTier": "S3",
+      "isModelCalibrated": false,
+      "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+      "sampleSize": 119,
+      "agreeingAgents": 10,
+      "opposingAgents": 5,
+      "mainThesis": "Cấu trúc TĂNG (HH/HL) trên khung 1h, giá (73.80) giữ trên VWAP (71.96), RSI14=65.4, xác suất tiếp diễn mẫu hình lịch sử 43%. Kalman Fair Value ~73.5104, Hurst=0.552, Clarity=31/100, Half-Kelly=6%.",
+      "contrarianThesis": "Cảnh giác vùng thanh khoản bán phía trên (72.89) có thể kích hoạt rút râu (Bull Trap); Funding hiện tại 0.0100%.",
+      "confirmationConditions": [
+        "Đóng nến 1h xác nhận giữ cấu trúc ngoài vùng nhiễu",
+        "Khối lượng giao dịch vượt trung bình 20 phiên khi chạm vùng Entry"
+      ],
+      "invalidationConditions": [
+        "Giá phá vỡ dứt khoát mức Stop Loss 72.6828",
+        "Risk Gate phát hiện đảo chiều đột ngột của Funding/OI hoặc tin tức vĩ mô tiêu cực"
+      ],
+      "riskGateVerdict": "CHẤP NHẬN TÍN HIỆU",
+      "riskGateNotes": "Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+      "status": "Đang hoạt động",
+      "dataFreshnessSec": 7,
+      "dataCompletenessPct": 100,
+      "mfePct": 0,
+      "maePct": -0.31,
+      "lastCheckedPrice": 73.68,
+      "lastCheckedAt": 1796126528403
+    },
+    {
+      "signalId": "SIG-BTC-1H-MX4MQIBM",
+      "strategyId": "STR-MULTI-TIMEFRAME_CONFLUENCE",
+      "strategyName": "Multi-Timeframe Confluence",
+      "asset": "BTC",
+      "symbol": "BTCUSDT",
+      "exchange": "Binance + Bybit + OKX",
+      "detectedAt": 1796125480258,
+      "referencePrice": 61325,
+      "direction": "LONG",
+      "timeframe": "1h",
+      "entryZone": {
+        "min": 61141,
+        "max": 61509
+      },
+      "stopLoss": 60547.9,
+      "takeProfit1": 62490.6,
+      "takeProfit2": 63190,
+      "takeProfit3": 64044.8,
+      "riskReward": 2.4,
+      "riskLevel": "TRUNG BÌNH",
+      "estimatedProbabilityPct": 43,
+      "confidenceScore": 82,
+      "confidenceBreakdown": {
+        "dataQuality": 15,
+        "multiTimeframe": 15,
+        "technicalStructure": 14,
+        "quantitativeEvidence": 5,
+        "liquidityEvidence": 13,
+        "derivativesConfirmation": 12,
+        "sentimentMacro": 8,
+        "contrarianPenalty": 0,
+        "riskGateAdjustment": 0
+      },
+      "qualityTier": "S3",
+      "isModelCalibrated": false,
+      "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+      "sampleSize": 119,
+      "agreeingAgents": 10,
+      "opposingAgents": 5,
+      "mainThesis": "Cấu trúc GIẢM (LH/LL) trên khung 1h, giá (61325.00) giữ trên VWAP (59677.01), RSI14=71.1, xác suất tiếp diễn mẫu hình lịch sử 43%. Kalman Fair Value ~60991.9, Hurst=0.55, Clarity=36/100, Half-Kelly=3.39%.",
+      "contrarianThesis": "Cảnh giác vùng thanh khoản bán phía trên (61000.00) có thể kích hoạt rút râu (Bull Trap); Funding hiện tại 0.0077%.",
+      "confirmationConditions": [
+        "Đóng nến 1h xác nhận giữ cấu trúc ngoài vùng nhiễu",
+        "Khối lượng giao dịch vượt trung bình 20 phiên khi chạm vùng Entry"
+      ],
+      "invalidationConditions": [
+        "Giá phá vỡ dứt khoát mức Stop Loss 60547.9",
+        "Risk Gate phát hiện đảo chiều đột ngột của Funding/OI hoặc tin tức vĩ mô tiêu cực"
+      ],
+      "riskGateVerdict": "CHẤP NHẬN TÍN HIỆU",
+      "riskGateNotes": "Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+      "status": "Đang hoạt động",
+      "dataFreshnessSec": 11,
+      "dataCompletenessPct": 100,
+      "mfePct": 0,
+      "maePct": -0.2,
+      "lastCheckedPrice": 61263.83,
+      "lastCheckedAt": 1796126531404
+    },
+    {
+      "signalId": "SIG-BNB-1H-MX4MQIBR",
+      "strategyId": "STR-MULTI-TIMEFRAME_CONFLUENCE",
+      "strategyName": "Multi-Timeframe Confluence",
+      "asset": "BNB",
+      "symbol": "BNBUSDT",
+      "exchange": "Binance + Bybit + OKX",
+      "detectedAt": 1796125480263,
+      "referencePrice": 565.48,
+      "direction": "LONG",
+      "timeframe": "1h",
+      "entryZone": {
+        "min": 563.771,
+        "max": 566.611
+      },
+      "stopLoss": 558.411,
+      "takeProfit1": 575.361,
+      "takeProfit2": 581.463,
+      "takeProfit3": 588.921,
+      "riskReward": 2.4,
+      "riskLevel": "TRUNG BÌNH",
+      "estimatedProbabilityPct": 49,
+      "confidenceScore": 88,
+      "confidenceBreakdown": {
+        "dataQuality": 15,
+        "multiTimeframe": 15,
+        "technicalStructure": 20,
+        "quantitativeEvidence": 5,
+        "liquidityEvidence": 13,
+        "derivativesConfirmation": 12,
+        "sentimentMacro": 8,
+        "contrarianPenalty": 0,
+        "riskGateAdjustment": 0
+      },
+      "qualityTier": "S3",
+      "isModelCalibrated": false,
+      "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+      "sampleSize": 119,
+      "agreeingAgents": 10,
+      "opposingAgents": 5,
+      "mainThesis": "Cấu trúc TĂNG (HH/HL) trên khung 1h, giá (565.48) giữ trên VWAP (555.79), RSI14=65.0, xác suất tiếp diễn mẫu hình lịch sử 49%. Kalman Fair Value ~564.293, Hurst=0.557, Clarity=29/100, Half-Kelly=6%.",
+      "contrarianThesis": "Cảnh giác vùng thanh khoản bán phía trên (556.12) có thể kích hoạt rút râu (Bull Trap); Funding hiện tại 0.0063%.",
+      "confirmationConditions": [
+        "Đóng nến 1h xác nhận giữ cấu trúc ngoài vùng nhiễu",
+        "Khối lượng giao dịch vượt trung bình 20 phiên khi chạm vùng Entry"
+      ],
+      "invalidationConditions": [
+        "Giá phá vỡ dứt khoát mức Stop Loss 558.411",
+        "Risk Gate phát hiện đảo chiều đột ngột của Funding/OI hoặc tin tức vĩ mô tiêu cực"
+      ],
+      "riskGateVerdict": "CHẤP NHẬN TÍN HIỆU",
+      "riskGateNotes": "Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+      "status": "Đang hoạt động",
+      "dataFreshnessSec": 7,
+      "dataCompletenessPct": 100,
+      "mfePct": 0.01,
+      "maePct": -0.18,
+      "lastCheckedPrice": 564.95,
+      "lastCheckedAt": 1796126498354
+    },
+    {
+      "signalId": "SIG-BTC-1H-MX1XD3C3",
+      "strategyId": "STR-VOLATILITY_COMPRESSION_BREAKOUT",
+      "strategyName": "Volatility Compression Breakout",
+      "asset": "BTC",
+      "symbol": "BTCUSDT",
+      "exchange": "Binance + Bybit + OKX",
+      "detectedAt": 1795961931555,
+      "referencePrice": 59640.5,
+      "direction": "WAIT",
+      "timeframe": "1h",
+      "entryZone": {
+        "min": 59461.6,
+        "max": 59819.4
+      },
+      "stopLoss": 58988.2,
+      "takeProfit1": 60455.9,
+      "takeProfit2": 60945.1,
+      "takeProfit3": 61597.4,
+      "riskReward": 2,
+      "riskLevel": "CAO",
+      "estimatedProbabilityPct": 50,
+      "confidenceScore": 64,
+      "confidenceBreakdown": {
+        "dataQuality": 15,
+        "multiTimeframe": 15,
+        "technicalStructure": 0,
+        "quantitativeEvidence": 10,
+        "liquidityEvidence": 6,
+        "derivativesConfirmation": 10,
+        "sentimentMacro": 8,
+        "contrarianPenalty": 0,
+        "riskGateAdjustment": 0
+      },
+      "qualityTier": "S2",
+      "isModelCalibrated": false,
+      "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+      "sampleSize": 219,
+      "agreeingAgents": 9,
+      "opposingAgents": 6,
+      "mainThesis": "Cấu trúc 1h đang trong trạng thái Inside Bar nén biến động với ADX 30, cho thấy sắp có biến động mạnh. Dòng tiền stablecoin dương và dữ liệu On-chain tích lũy ròng là yếu tố hỗ trợ dài hạn. Tuy nhiên, rủi ro Bull Trap hiện hữu tại kháng cự 59711 nên vị thế chờ đợi (Wait) là tối ưu để tránh bị quét stop-loss trong vùng tích lũy.",
+      "contrarianThesis": "Mặc dù RSI và MACD cho tín hiệu nhẹ, nhưng tỷ lệ Long/Short cao bất thường (3.36) và rủi ro Bull Trap từ thanh khoản Sweep High cho thấy thị trường đang bị lạm dụng vị thế mua. Dòng tiền cá voi vẫn đang tích lũy nhưng sự thận trọng của vĩ mô (Latvia, Tether) có thể kích hoạt đợt quét thanh khoản xuống dưới mức 59126 trước khi có xu hướng thực sự.",
+      "confirmationConditions": [
+        "Giá breakout dứt khoát lên trên vùng thanh khoản 59711.08 với khối lượng tăng mạnh",
+        "CVD chuyển sang trạng thái dương rõ rệt xác nhận lực mua áp đảo",
+        "Đóng nến 1h trên EMA50 tại mức giá 59578.76"
+      ],
+      "invalidationConditions": [
+        "Giá giảm thủng vùng hỗ trợ 59126 với áp lực bán mạnh (Slippage sell tăng)",
+        "Funding Rate chuyển âm đột ngột cho thấy sự tháo chạy của phe Long",
+        "Open Interest giảm mạnh trong khi giá đi ngang cho thấy sự đóng vị thế đồng loạt"
+      ],
+      "riskGateVerdict": "CẦN XÁC NHẬN THÊM",
+      "riskGateNotes": "Chưa đủ hợp lưu đa khung thời gian hoặc cấu trúc giá đang trung tính.",
+      "status": "Chờ xác nhận",
+      "dataFreshnessSec": 0,
+      "dataCompletenessPct": 100,
+      "mfePct": 0,
+      "maePct": 0,
+      "lastCheckedPrice": 61316.53,
+      "lastCheckedAt": 1796125357773
+    },
+    {
+      "signalId": "SIG-MNT-1H-MX1VP217",
+      "strategyId": "STR-MULTI-TIMEFRAME_CONFLUENCE",
+      "strategyName": "Multi-Timeframe Confluence",
+      "asset": "MNT",
+      "symbol": "MNTUSDT",
+      "exchange": "Bybit",
+      "detectedAt": 1795959130507,
+      "referencePrice": 0.3784,
+      "direction": "SHORT",
+      "timeframe": "1h",
+      "entryZone": {
+        "min": 0.377643,
+        "max": 0.378254
+      },
+      "stopLoss": 0.380075,
+      "takeProfit1": 0.374759,
+      "takeProfit2": 0.372845,
+      "takeProfit3": 0.370506,
+      "riskReward": 2.4,
+      "riskLevel": "TRUNG BÌNH",
+      "estimatedProbabilityPct": 60,
+      "confidenceScore": 76,
+      "confidenceBreakdown": {
+        "dataQuality": 11,
+        "multiTimeframe": 15,
+        "technicalStructure": 11,
+        "quantitativeEvidence": 15,
+        "liquidityEvidence": 12,
+        "derivativesConfirmation": 10,
+        "sentimentMacro": 2,
+        "contrarianPenalty": 0,
+        "riskGateAdjustment": 0
+      },
+      "qualityTier": "S3",
+      "isModelCalibrated": false,
+      "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+      "sampleSize": 199,
+      "agreeingAgents": 9,
+      "opposingAgents": 6,
+      "mainThesis": "Cấu trúc MNT đang suy yếu khi nằm dưới cả EMA21 và EMA50. Mặc dù ở trạng thái đi ngang, xu hướng ngắn hạn nghiêng về phe bán với Kalman Z-score âm và áp lực từ biến động giá thấp. Việc tích lũy Inside Bar thường dẫn đến sự bùng nổ mạnh mẽ, và với xu hướng chủ đạo (TrendScore -56), phe bán có lợi thế cao để kiểm tra vùng thanh khoản dưới (buyPools 0.3703).",
+      "contrarianThesis": "MNT đang tích lũy trong mẫu hình Inside Bar với chỉ số Hurst 0.694 (xu hướng bền vững). Nếu phe mua bảo vệ được vùng hỗ trợ 0.3700-0.3720, áp lực bán yếu có thể dẫn đến một đợt quét thanh khoản lên trên vùng 0.3850 trước khi tạo đáy mới. Tâm lý Sợ hãi cực độ (11) thường là tín hiệu đảo chiều ngắn hạn tiềm năng.",
+      "confirmationConditions": [
+        "Giá phá vỡ dứt khoát vùng 0.3700 với khối lượng gia tăng",
+        "RSI khung 1h cắt xuống dưới 40 xác nhận động lượng giảm",
+        "Đóng nến 1h dưới VWAP 0.3782"
+      ],
+      "invalidationConditions": [
+        "Giá đóng cửa trên 0.3830 (vượt ema21 và ema50)",
+        "Funding rate chuyển âm sâu đột ngột cho thấy áp lực SHORT quá đông đúc",
+        "BTC phục hồi mạnh vượt mốc kháng cự quan trọng"
+      ],
+      "riskGateVerdict": "CHẤP NHẬN TÍN HIỆU",
+      "riskGateNotes": "Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+      "status": "Đang hoạt động",
+      "dataFreshnessSec": 0,
+      "dataCompletenessPct": 72,
+      "mfePct": 0.24,
+      "maePct": -0.4,
+      "lastCheckedPrice": 0.3799,
+      "lastCheckedAt": 1795962330692
+    },
+    {
+      "signalId": "SIG-BTC-1H-MWZRG339",
+      "strategyId": "STR-MULTI-TIMEFRAME_CONFLUENCE",
+      "strategyName": "Multi-Timeframe Confluence",
+      "asset": "BTC",
+      "symbol": "BTCUSDT",
+      "exchange": "Binance + Bybit + OKX",
+      "detectedAt": 1795831061157,
+      "referencePrice": 60199.15,
+      "direction": "WAIT",
+      "timeframe": "1h",
+      "entryZone": {
+        "min": 60018.6,
+        "max": 60379.7
+      },
+      "stopLoss": 59498.2,
+      "takeProfit1": 61075.3,
+      "takeProfit2": 61601,
+      "takeProfit3": 62301.9,
+      "riskReward": 2,
+      "riskLevel": "TRUNG BÌNH",
+      "estimatedProbabilityPct": 50,
+      "confidenceScore": 76,
+      "confidenceBreakdown": {
+        "dataQuality": 15,
+        "multiTimeframe": 15,
+        "technicalStructure": 12,
+        "quantitativeEvidence": 10,
+        "liquidityEvidence": 6,
+        "derivativesConfirmation": 10,
+        "sentimentMacro": 8,
+        "contrarianPenalty": 0,
+        "riskGateAdjustment": 0
+      },
+      "qualityTier": "S2",
+      "isModelCalibrated": false,
+      "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+      "sampleSize": 219,
+      "agreeingAgents": 10,
+      "opposingAgents": 5,
+      "mainThesis": "Đồng thuận đa tác nhân quyết định tạm thời đứng ngoài quan sát (WAIT) dù Cổng sơ bộ (Preliminary Gate) chấp nhận tín hiệu SHORT với R:R 2.4 và điểm tin cậy 70. Nguyên nhân là sự xung đột gay gắt giữa các yếu tố giảm giá trung hạn (giá 60199.15 nằm dưới EMA21 60335.6989, EMA50 60473.7782, VWAP 60715.9567; trendScore 1h ở mức -60 và 4h ở mức -74; xác suất giảm định lượng 50% so với 36% tăng; tỷ lệ Long/Short quá đông ở mức 2.9667) với các tín hiệu phòng thủ ngắn hạn (cấu trúc 1h vẫn là TĂNG HH/HL, xuất hiện nến Nhấn chìm tăng và chỉ số Fear & Greed ở mức 10 Sợ hãi cực độ). Kiên nhẫn chờ xác nhận phủ nhận mô hình nến tăng sẽ giúp tránh rủi ro nhiễu động ngược chiều.",
+      "contrarianThesis": "Chuyên gia Phản biện (AG-12) cảnh báo rủi ro bẫy giảm giá nếu bán khống vội vàng tại mức giá 60199.15: tâm lý thị trường đang ở trạng thái Sợ hãi cực độ (Fear & Greed = 10), cấu trúc giá 1h vẫn giữ trạng thái TĂNG (HH/HL) và vừa xuất hiện mô hình nến Nhấn chìm tăng (Bullish Engulfing). Ngoài ra, thanh khoản chưa ghi nhận quét đỉnh (sweep = KHÔNG, trapRisk = THẤP) trong khi hai vùng buyPools lớn nằm phía trên tại 61006 và 61126.33 có thể đóng vai trò nam châm kéo giá hồi phục ngắn hạn vượt qua EMA21 (60335.6989) và EMA50 (60473.7782) nếu áp lực mua bắt đáy xuất hiện.",
+      "confirmationConditions": [
+        "Giá BTCUSDT khung 1h bị từ chối rõ ràng tại vùng kháng cự hợp lưu EMA21 (60335.6989) đến sellPool (60390.65) kèm nến đóng cửa xác nhận phủ nhận mô hình Nhấn chìm tăng (Bullish Engulfing) để kích hoạt kịch bản SHORT.",
+        "Giá phá vỡ dứt khoát xuống dưới vùng đáy cấu trúc HH/HL gần nhất của khung 1h với chỉ báo MACD Histogram tiếp tục mở rộng âm dưới -56.569 và ADX14 duy trì trên 32.9.",
+        "Chỉ số RSI14 (hiện tại 46) suy yếu tiếp tục xuống dưới ngưỡng 40 đồng thời giá không thể lấy lại đường VWAP (60715.9567), xác nhận phe bán kiểm soát hoàn toàn để hướng về vùng sellPool 58792.37."
+      ],
+      "invalidationConditions": [
+        "Giá khung 1h đóng cửa vượt lên và giữ vững trên đường EMA50 (60473.7782) cũng như đường VWAP (60715.9567), làm vô hiệu hóa hoàn toàn lợi thế giảm giá của cổng sơ bộ SHORT.",
+        "Cấu trúc 4h thoát khỏi trạng thái ĐI NGANG (RANGE) theo hướng tăng kèm điểm xu hướng 1h (trendScore -60) và 4h (trendScore -74) đảo chiều thu hẹp đáng kể về vùng trung tính.",
+        "Giá kích hoạt nhịp quét thanh khoản hướng lên vùng buyPools 61006 và 61126.33, khiến tỷ lệ R:R 2.4 của kế hoạch SHORT ban đầu không còn hiệu lực."
+      ],
+      "riskGateVerdict": "CẦN XÁC NHẬN THÊM",
+      "riskGateNotes": "Chưa đủ hợp lưu đa khung thời gian hoặc cấu trúc giá đang trung tính.",
+      "status": "Chờ xác nhận",
+      "dataFreshnessSec": 115,
+      "dataCompletenessPct": 100,
+      "mfePct": 0,
+      "maePct": 0,
+      "lastCheckedPrice": 61316.53,
+      "lastCheckedAt": 1796125357773
+    },
+    {
+      "signalId": "SIG-BTC-1H-MWZQQYQV",
+      "strategyId": "STR-MULTI-TIMEFRAME_CONFLUENCE",
+      "strategyName": "Multi-Timeframe Confluence",
+      "asset": "BTC",
+      "symbol": "BTCUSDT",
+      "exchange": "Binance",
+      "detectedAt": 1795829889127,
+      "referencePrice": 60199.99,
+      "direction": "SHORT",
+      "timeframe": "1h",
+      "entryZone": {
+        "min": 60079.6,
+        "max": 60397.1
+      },
+      "stopLoss": 61159.3,
+      "takeProfit1": 58856.9,
+      "takeProfit2": 58028,
+      "takeProfit3": 57015,
+      "riskReward": 2.4,
+      "riskLevel": "TRUNG BÌNH",
+      "estimatedProbabilityPct": 50,
+      "confidenceScore": 72,
+      "confidenceBreakdown": {
+        "dataQuality": 15,
+        "multiTimeframe": 15,
+        "technicalStructure": 14,
+        "quantitativeEvidence": 10,
+        "liquidityEvidence": 6,
+        "derivativesConfirmation": 10,
+        "sentimentMacro": 2,
+        "contrarianPenalty": 0,
+        "riskGateAdjustment": 0
+      },
+      "qualityTier": "S3",
+      "isModelCalibrated": false,
+      "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+      "sampleSize": 219,
+      "agreeingAgents": 9,
+      "opposingAgents": 6,
+      "mainThesis": "Hội đồng thống nhất ưu tiên kịch bản SHORT theo xu hướng động lượng suy yếu trên cả hai khung 1h (trendScore -72) và 4h (trendScore -74). Giá hiện tại (60199.99) đang giao dịch dưới toàn bộ EMA21 (60335.2816), EMA50 (60473.5982) và VWAP (60717.0811), kết hợp xác suất giảm định lượng áp đảo (50% so với 36% tăng), ADX14 đạt 32.9 xác nhận xu hướng rõ rệt, và tỷ lệ Long/Short quá lệch về phe mua (2.9667) tạo động lực thanh lý xuống vùng thanh khoản 58792.37 với tỷ lệ R:R đạt 2.4.",
+      "contrarianThesis": "Phe phản biện (AG-12) cảnh báo vị thế SHORT hiện tại đối mặt rủi ro hồi phục kỹ thuật mạnh khi tâm lý thị trường đang ở mức Sợ hãi cực độ (Fear & Greed = 10), cấu trúc 1h vẫn ghi nhận đỉnh cao hơn/đáy cao hơn (HH/HL) kèm mẫu hình nến Nhấn chìm tăng (Bullish Engulfing), và tin tức ghi nhận cá voi vẫn tích lũy BTC bất chấp biên lợi nhuận thu hẹp.",
+      "confirmationConditions": [
+        "Giá 1h duy trì nằm dưới vùng kháng cự động EMA21 (60335.2816) và EMA50 (60473.5982) cũng như VWAP (60717.0811).",
+        "Áp lực bán tiếp tục giữ MACD Histogram âm (-56.8619) và chỉ số RSI14 (45.9) không vượt lên trên ngưỡng 50.",
+        "Giá bị từ chối tại vùng thanh khoản gần 60390.65 hoặc phá vỡ đáy ngắn hạn để kích hoạt lực thanh lý từ tỷ lệ Long/Short cao (2.9667) hướng về vùng 58792.37."
+      ],
+      "invalidationConditions": [
+        "Giá đóng nến 1h vượt lên trên VWAP (60717.0811) kèm khối lượng tăng, phá bỏ cấu trúc suy yếu ngắn hạn.",
+        "Giá quét lên các vùng buyPools tại 61006 và 61126.33, làm vô hiệu hóa kịch bản giảm giá.",
+        "Động lượng đảo chiều khiến MACD Histogram chuyển dương và RSI14 vượt dứt khoát ngưỡng 50."
+      ],
+      "riskGateVerdict": "CHẤP NHẬN TÍN HIỆU",
+      "riskGateNotes": "Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+      "status": "SL đạt",
+      "dataFreshnessSec": 8,
+      "dataCompletenessPct": 100,
+      "mfePct": 3.21,
+      "maePct": -1.77,
+      "lastCheckedPrice": 61267,
+      "lastCheckedAt": 1796121926904
+    },
+    {
+      "signalId": "SIG-BTC-1H-MWZQNQR0",
+      "strategyId": "STR-MULTI-TIMEFRAME_CONFLUENCE",
+      "strategyName": "Multi-Timeframe Confluence",
+      "asset": "BTC",
+      "symbol": "BTCUSDT",
+      "exchange": "Binance",
+      "detectedAt": 1795829738796,
+      "referencePrice": 60213.6,
+      "direction": "SHORT",
+      "timeframe": "1h",
+      "entryZone": {
+        "min": 60093.2,
+        "max": 60410.7
+      },
+      "stopLoss": 61159.3,
+      "takeProfit1": 58890.9,
+      "takeProfit2": 58074.3,
+      "takeProfit3": 57076.1,
+      "riskReward": 2.4,
+      "riskLevel": "TRUNG BÌNH",
+      "estimatedProbabilityPct": 50,
+      "confidenceScore": 70,
+      "confidenceBreakdown": {
+        "dataQuality": 15,
+        "multiTimeframe": 15,
+        "technicalStructure": 12,
+        "quantitativeEvidence": 10,
+        "liquidityEvidence": 6,
+        "derivativesConfirmation": 10,
+        "sentimentMacro": 2,
+        "contrarianPenalty": 0,
+        "riskGateAdjustment": 0
+      },
+      "qualityTier": "S3",
+      "isModelCalibrated": false,
+      "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+      "sampleSize": 219,
+      "agreeingAgents": 10,
+      "opposingAgents": 5,
+      "mainThesis": "Áp lực cung tại vùng TĂNG (HH/HL), MACD Histogram âm (-55.6558), xu hướng ngắn hạn nghiêng về điều chỉnh giảm.",
+      "contrarianThesis": "Nếu giá quét đáy 60390.65 và đóng nến rút chân mạnh, kịch bản Short Squeeze sẽ vô hiệu hóa lệnh bán.",
+      "confirmationConditions": [
+        "Đóng nến 1h xác nhận giữ cấu trúc ngoài vùng nhiễu",
+        "Khối lượng giao dịch vượt trung bình 20 phiên khi chạm vùng Entry"
+      ],
+      "invalidationConditions": [
+        "Giá phá vỡ dứt khoát mức Stop Loss 61159.3",
+        "Risk Gate phát hiện đảo chiều đột ngột của Funding/OI hoặc tin tức vĩ mô tiêu cực"
+      ],
+      "riskGateVerdict": "CHẤP NHẬN TÍN HIỆU",
+      "riskGateNotes": "Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+      "status": "SL đạt",
+      "dataFreshnessSec": 0,
+      "dataCompletenessPct": 100,
+      "mfePct": 3.23,
+      "maePct": -1.75,
+      "lastCheckedPrice": 61267,
+      "lastCheckedAt": 1796121926904
+    }
+  ],
+  "debates": [
+    {
+      "sessionId": "DEB-BTC-MX1XD3C4",
+      "symbol": "BTCUSDT",
+      "timeframe": "1h",
+      "mode": "quick_scan",
+      "startedAt": 1795961900511,
+      "completedAt": 1795961931556,
+      "aiEngine": "GEMINI_MULTI_AGENT",
+      "aiStatusMessage": "Đã hoàn tất điều phối Gemini Multi-Agent (gemini-3.1-flash-lite) dựa trên dữ liệu thị trường thực tế.",
+      "modelUsed": "gemini-3.1-flash-lite",
+      "agentReports": [
+        {
+          "agentId": "AGENT_01_MARKET_INTEL",
+          "agentCode": "AG-01",
+          "agentName": "Tình báo Thị trường (Market Intelligence)",
+          "stance": "WAIT",
+          "confidence": 65,
+          "thesis": "BTC biến động 24h đạt 0.73% với thanh khoản $787.6M.",
+          "evidence": [
+            "Biên độ 24h: 58,237 – 60,102.51"
+          ],
+          "counterEvidence": [
+            "Cần đối chiếu tương quan với BTC trước khi mở rộng rủi ro Altcoin."
+          ],
+          "invalidationCondition": "Đảo chiều dòng tiền toàn thị trường hoặc BTC mất hỗ trợ H4.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_02_TECHNICAL",
+          "agentCode": "AG-02",
+          "agentName": "Phân tích Kỹ thuật (Technical Analysis)",
+          "stance": "WAIT",
+          "confidence": 46,
+          "thesis": "Cấu trúc ĐI NGANG (RANGE) trên khung 1h, RSI14=55.7, ADX=30.0.",
+          "evidence": [
+            "EMA9/21/50: 59247.06 / 59286.29 / 59578.77",
+            "VWAP: 59465.95 · Nến: Inside Bar (Tích lũy nén)",
+            "Khung lớn (4h): TĂNG (HH/HL)"
+          ],
+          "counterEvidence": [
+            "Kiểm tra khả năng phân kỳ khi RSI tiến vào vùng quá mua/quá bán."
+          ],
+          "invalidationCondition": "Phá vỡ EMA50 (59578.77) ngược chiều xu hướng.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_03_QUANT",
+          "agentCode": "AG-03",
+          "agentName": "Nghiên cứu Định lượng (Quantitative Research)",
+          "stance": "WAIT",
+          "confidence": 72,
+          "thesis": "Hurst=0.648 (TRENDING_PERSISTENT), Kalman Fair=59312.1 (Z=0.5σ), Độ rõ tín hiệu 11/100, Garman-Klass Vol 47.4%.",
+          "evidence": [
+            "Xác suất tiếp diễn tăng lịch sử: 32% | Giảm: 45% (n=219)",
+            "Sharpe: -1.95 · Expectancy: 0.35R · CVaR 95%: -1.85% · Half-Kelly: 4.17%"
+          ],
+          "counterEvidence": [
+            "Xác suất dựa trên cửa sổ nến gần nhất, không phải cam kết tương lai."
+          ],
+          "invalidationCondition": "Biến động vượt 2.5 độ lệch chuẩn làm lệch phân phối lợi suất.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_04_SMART_MONEY",
+          "agentCode": "AG-04",
+          "agentName": "Dòng tiền Thông minh & Thanh khoản (Smart Money)",
+          "stance": "SHORT",
+          "confidence": 74,
+          "thesis": "Quét thanh khoản: SWEEP_HIGH_BEARISH · Rủi ro bẫy: BULL_TRAP. Sổ lệnh L2: CÂN BẰNG THANH KHOẢN (OBI 46.3%, Microprice skew +0 bps).",
+          "evidence": [
+            "Buy-side Pools: 59711.08, 59458.01, 59647.05",
+            "Sell-side Pools: 59162.85, 59126.73, 58237.00",
+            "Tường Bid L2: $219K tại 59637.79 | Ask: $285K tại 59645.16"
+          ],
+          "counterEvidence": [
+            "Tường lệnh Limit lớn có thể bị rút (Spoofing) khi giá tiến sát vùng thanh khoản."
+          ],
+          "invalidationCondition": "Giá đóng nến ngoài vùng Order Block hoặc tường thanh khoản L2 bị hấp thụ hoàn toàn.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_05_DERIVATIVES",
+          "agentCode": "AG-05",
+          "agentName": "Tình báo Phái sinh (Derivatives Intelligence)",
+          "stance": "WAIT",
+          "confidence": 66,
+          "thesis": "Funding Rate 0.0059%/8h, OI ~$5936.9M, L/S=3.3649.",
+          "evidence": [
+            "Mark/Index chênh lệch kiểm soát tốt"
+          ],
+          "counterEvidence": [
+            "Theo dõi biến động OI đột biến quanh vùng thanh khoản."
+          ],
+          "invalidationCondition": "Funding đảo chiều cực đoan > ±0.08% kèm OI sụt giảm nhanh.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_06_ONCHAIN",
+          "agentCode": "AG-06",
+          "agentName": "Tình báo On-chain (On-Chain Intelligence)",
+          "stance": "LONG",
+          "confidence": 69,
+          "thesis": "TÍCH LŨY RÒNG: Tỷ lệ Mua/Rút vs Bán/Nạp sàn đạt 1.00x (+$16.8M 24h), Stablecoin 24h +$255.7M.",
+          "evidence": [
+            "Dòng tiền sàn 24h: Mua/Rút $5962M vs Nạp/Xả $5945M",
+            "Cung Stablecoin: $282.20B (7 ngày: -$1021M)",
+            "Cá voi Mempool lớn nhất: 168.95 BTC · GOM VÍ LẠNH (CONSOLIDATION)"
+          ],
+          "counterEvidence": [
+            "Chuyển khoản cá voi có thể là luân chuyển ví nội bộ sàn lưu ký."
+          ],
+          "invalidationCondition": "Exchange Flow Ratio đảo chiều dưới 0.90x kèm dòng vốn Stablecoin co hẹp.",
+          "dataAvailable": true,
+          "dataNote": "Nguồn thực: Mempool.space · Blockchain.info · DefiLlama · Binance Flow"
+        },
+        {
+          "agentId": "AGENT_07_NEWS_GEO",
+          "agentCode": "AG-07",
+          "agentName": "Tin tức & Địa chính trị (News & Geopolitical)",
+          "stance": "WAIT",
+          "confidence": 58,
+          "thesis": "Đã quét 6 tin mới nhất. Tin nổi bật: \"Binance founder CZ blasts ‘outrageously false’ Netflix FTX show ‘The Altruists’\".",
+          "evidence": [
+            "[TÍCH CỰC] Binance founder CZ blasts ‘outrageously false’ Netflix FTX show ‘The Altruists’ (94 phút trước)",
+            "[TIÊU CỰC] Latvia's central bank pushes back on bitcoin reserve plans, takes cautious line on tokenization (1152 phút trước)"
+          ],
+          "counterEvidence": [
+            "Tin tức RSS phản ánh truyền thông đại chúng, có độ trễ so với giá."
+          ],
+          "invalidationCondition": "Xuất hiện tin khẩn cấp từ SEC/Fed hoặc sự cố sàn giao dịch.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_08_SENTIMENT",
+          "agentCode": "AG-08",
+          "agentName": "Tâm lý Thị trường (Sentiment Intelligence)",
+          "stance": "WAIT",
+          "confidence": 60,
+          "thesis": "Chỉ số Fear & Greed: 11/100. Tránh FOMO khi quá tham lam hoặc bán tháo khi hoảng loạn.",
+          "evidence": [
+            "Fear & Greed Index thực tế: 11"
+          ],
+          "counterEvidence": [
+            "Tâm lý cực đoan có thể kéo dài trong xu hướng mạnh."
+          ],
+          "invalidationCondition": "Tâm lý chuyển sang Panic (<18) hoặc Euphoria (>85).",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_09_PATTERN",
+          "agentCode": "AG-09",
+          "agentName": "Nhận diện Mẫu hình (Pattern Recognition)",
+          "stance": "WAIT",
+          "confidence": 60,
+          "thesis": "Mẫu hình nến hiện tại: Inside Bar (Tích lũy nén). Độ rộng Bollinger: 2.07%.",
+          "evidence": [
+            "BOS: KHÔNG · CHoCH: KHÔNG"
+          ],
+          "counterEvidence": [
+            "Mẫu hình giá đơn lẻ dễ thất bại nếu thiếu xác nhận khối lượng và bối cảnh xu hướng."
+          ],
+          "invalidationCondition": "Đóng nến phủ nhận hoàn toàn biên độ nến tín hiệu.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_10_MACRO",
+          "agentCode": "AG-10",
+          "agentName": "Vĩ mô & Liên tài sản (Macro & Cross-Asset)",
+          "stance": "WAIT",
+          "confidence": 50,
+          "thesis": "Đánh giá gián tiếp tác động thanh khoản vĩ mô qua biến động BTC và tin tức chính sách.",
+          "evidence": [
+            "Dữ liệu trực tiếp DXY/US10Y/SPX chưa nối API riêng; chỉ sử dụng bối cảnh tin tức vĩ mô."
+          ],
+          "counterEvidence": [
+            "Các đợt công bố CPI/FOMC có thể làm tăng tương quan ngắn hạn với Nasdaq."
+          ],
+          "invalidationCondition": "Biến động lãi suất hoặc USD tăng sốc ngoài dự báo.",
+          "dataAvailable": false,
+          "dataNote": "Chưa nối nguồn dữ liệu DXY/Yields trực tiếp."
+        },
+        {
+          "agentId": "AGENT_12_CONTRARIAN",
+          "agentCode": "AG-12",
+          "agentName": "Phản biện Ngược (Contrarian Devil’s Advocate)",
+          "stance": "WAIT",
+          "confidence": 64,
+          "thesis": "Thị trường nhiễu; đứng ngoài bảo toàn vốn là lựa chọn hợp lý nhất.",
+          "evidence": [
+            "ATR%: 0.68%",
+            "Mean Reversion Z-Score: 1.3"
+          ],
+          "counterEvidence": [
+            "Nếu động lượng vượt trội kèm khối lượng lớn, phe phản biện phải nhượng bộ."
+          ],
+          "invalidationCondition": "Giá vượt vùng thanh khoản đối nghịch với volume đột biến.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_13_AUDITOR",
+          "agentCode": "AG-13",
+          "agentName": "Kiểm toán Chiến lược (Strategy Auditor)",
+          "stance": "WAIT",
+          "confidence": 70,
+          "thesis": "Kiểm toán cỡ mẫu n=219 đạt mức cơ bản; cần kiểm tra trượt giá và phí khi thực thi.",
+          "evidence": [
+            "Đã trừ giả định phí & slippage trong kiểm định."
+          ],
+          "counterEvidence": [
+            "Tránh overfitting tham số chỉ báo vào một giai đoạn biến động duy nhất."
+          ],
+          "invalidationCondition": "Chiến lược vi phạm quy tắc Look-ahead hoặc thiếu Stop Loss.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_14_EXECUTION",
+          "agentCode": "AG-14",
+          "agentName": "Chiến lược Thực thi (Execution Intelligence)",
+          "stance": "WAIT",
+          "confidence": 81,
+          "thesis": "Spread L2 0.002 bps (92/100 chất lượng thực thi). Trượt giá mô phỏng $100K: Mua 0 bps / Bán 0 bps; $500K: Mua 0.17 bps.",
+          "evidence": [
+            "ATR=407.70 phù hợp chia TP1/TP2/TP3 theo cấu trúc.",
+            "Độ sâu ±0.5%: Bid $671K vs Ask $778K (Microprice 59645.15)."
+          ],
+          "counterEvidence": [
+            "Không khớp lệnh Market khi Spread giãn rộng > 25 bps hoặc độ sâu L2 mỏng."
+          ],
+          "invalidationCondition": "Thanh khoản sổ lệnh L2 sụt giảm đột ngột hoặc trượt giá $100K vượt 20 bps.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_11_RISK_GATE",
+          "agentCode": "AG-11",
+          "agentName": "Quản trị Rủi ro Độc lập (Risk Management Gate)",
+          "stance": "WAIT",
+          "confidence": 82,
+          "thesis": "Phán quyết Risk Gate: CẦN XÁC NHẬN THÊM. Chưa đủ hợp lưu đa khung thời gian hoặc cấu trúc giá đang trung tính.",
+          "evidence": [
+            "ATR%: 0.68%",
+            "Trạng thái dữ liệu: Hợp lệ"
+          ],
+          "counterEvidence": [
+            "Quyền phủ quyết của Risk Gate là tối cao để bảo vệ Drawdown."
+          ],
+          "invalidationCondition": "Chỉ mở khóa khi R:R >= 1.5 và biến động trong ngưỡng an toàn.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_15_SYNTHESIS",
+          "agentCode": "AG-15",
+          "agentName": "Tổng chỉ huy Tổng hợp (Final Synthesis Commander)",
+          "stance": "WAIT",
+          "confidence": 70,
+          "thesis": "Tổng hợp 14 tác nhân độc lập: Quyết định sơ bộ WAIT dưới sự kiểm soát của Risk Gate (CẦN XÁC NHẬN THÊM).",
+          "evidence": [
+            "Đã loại bỏ trùng lặp luận điểm kỹ thuật và áp dụng trọng số rủi ro."
+          ],
+          "counterEvidence": [
+            "Luôn tồn tại rủi ro bất định vĩ mô ngoài dữ liệu lịch sử."
+          ],
+          "invalidationCondition": "Vi phạm Stop Loss hoặc Risk Gate kích hoạt cảnh báo.",
+          "dataAvailable": true
+        }
+      ],
+      "rounds": [
+        {
+          "roundNumber": 1,
+          "titleVi": "Đánh giá cấu trúc thị trường và rủi ro thanh khoản",
+          "timestamp": 1795961931556,
+          "participants": [
+            "AG-01",
+            "AG-12"
+          ],
+          "summary": "Mâu thuẫn giữa cấu trúc tích lũy tích cực và số liệu phái sinh rủi ro cao.",
+          "conflicts": [
+            {
+              "topic": "Độ lệch giữa hành động giá nén và tâm lý sợ hãi cực độ",
+              "sideA": "Technical (EMA/Inside Bar)",
+              "sideB": "Sentiment (Fear/Greed 11)",
+              "severity": "CAO"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-01",
+              "agentName": "Technical Analysis Agent",
+              "action": "WAIT",
+              "argument": "Giá đang bị kẹp giữa EMA21/EMA50, cần chờ breakout."
+            },
+            {
+              "agentCode": "AG-12",
+              "agentName": "Contrarian Agent",
+              "action": "SHORT",
+              "argument": "Long/Short ratio 3.36 là dấu hiệu nguy hiểm cho một đợt thanh lý Long quét thanh khoản."
+            }
+          ]
+        },
+        {
+          "roundNumber": 2,
+          "titleVi": "Xác thực dữ liệu dòng tiền và quản trị rủi ro",
+          "timestamp": 1795961931556,
+          "participants": [
+            "AG-05",
+            "AG-11"
+          ],
+          "summary": "Dữ liệu On-chain ủng hộ phe mua nhưng quản trị rủi ro yêu cầu sự kiên nhẫn.",
+          "conflicts": [
+            {
+              "topic": "Sự xung đột giữa dữ liệu dòng tiền và tin tức địa chính trị",
+              "sideA": "On-chain (Tích lũy ròng)",
+              "sideB": "Macro (Tin tức tiêu cực)",
+              "severity": "TRUNG BÌNH"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-05",
+              "agentName": "On-chain Flow Agent",
+              "action": "LONG",
+              "argument": "Dòng tiền Stablecoin dương mạnh 255M USD củng cố nền tảng hỗ trợ."
+            },
+            {
+              "agentCode": "AG-11",
+              "agentName": "Risk Management Agent",
+              "action": "WAIT",
+              "argument": "R:R chưa đủ hấp dẫn với biên độ biến động thấp (ATR 0.68%)."
+            }
+          ]
+        }
+      ],
+      "unresolvedRisks": [
+        "Khả năng quét thanh khoản Bull Trap tại 59711",
+        "Sự mỏng manh của thanh khoản Ask ở mức 59645 có thể gây biến động giả"
+      ],
+      "finalSignal": {
+        "signalId": "SIG-BTC-1H-MX1XD3C3",
+        "strategyId": "STR-VOLATILITY_COMPRESSION_BREAKOUT",
+        "strategyName": "Volatility Compression Breakout",
+        "asset": "BTC",
+        "symbol": "BTCUSDT",
+        "exchange": "Binance + Bybit + OKX",
+        "detectedAt": 1795961931555,
+        "referencePrice": 59640.5,
+        "direction": "WAIT",
+        "timeframe": "1h",
+        "entryZone": {
+          "min": 59461.6,
+          "max": 59819.4
+        },
+        "stopLoss": 58988.2,
+        "takeProfit1": 60455.9,
+        "takeProfit2": 60945.1,
+        "takeProfit3": 61597.4,
+        "riskReward": 2,
+        "riskLevel": "CAO",
+        "estimatedProbabilityPct": 50,
+        "confidenceScore": 64,
+        "confidenceBreakdown": {
+          "dataQuality": 15,
+          "multiTimeframe": 15,
+          "technicalStructure": 0,
+          "quantitativeEvidence": 10,
+          "liquidityEvidence": 6,
+          "derivativesConfirmation": 10,
+          "sentimentMacro": 8,
+          "contrarianPenalty": 0,
+          "riskGateAdjustment": 0
+        },
+        "qualityTier": "S2",
+        "isModelCalibrated": false,
+        "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+        "sampleSize": 219,
+        "agreeingAgents": 9,
+        "opposingAgents": 6,
+        "mainThesis": "Cấu trúc 1h đang trong trạng thái Inside Bar nén biến động với ADX 30, cho thấy sắp có biến động mạnh. Dòng tiền stablecoin dương và dữ liệu On-chain tích lũy ròng là yếu tố hỗ trợ dài hạn. Tuy nhiên, rủi ro Bull Trap hiện hữu tại kháng cự 59711 nên vị thế chờ đợi (Wait) là tối ưu để tránh bị quét stop-loss trong vùng tích lũy.",
+        "contrarianThesis": "Mặc dù RSI và MACD cho tín hiệu nhẹ, nhưng tỷ lệ Long/Short cao bất thường (3.36) và rủi ro Bull Trap từ thanh khoản Sweep High cho thấy thị trường đang bị lạm dụng vị thế mua. Dòng tiền cá voi vẫn đang tích lũy nhưng sự thận trọng của vĩ mô (Latvia, Tether) có thể kích hoạt đợt quét thanh khoản xuống dưới mức 59126 trước khi có xu hướng thực sự.",
+        "confirmationConditions": [
+          "Giá breakout dứt khoát lên trên vùng thanh khoản 59711.08 với khối lượng tăng mạnh",
+          "CVD chuyển sang trạng thái dương rõ rệt xác nhận lực mua áp đảo",
+          "Đóng nến 1h trên EMA50 tại mức giá 59578.76"
+        ],
+        "invalidationConditions": [
+          "Giá giảm thủng vùng hỗ trợ 59126 với áp lực bán mạnh (Slippage sell tăng)",
+          "Funding Rate chuyển âm đột ngột cho thấy sự tháo chạy của phe Long",
+          "Open Interest giảm mạnh trong khi giá đi ngang cho thấy sự đóng vị thế đồng loạt"
+        ],
+        "riskGateVerdict": "CẦN XÁC NHẬN THÊM",
+        "riskGateNotes": "Chưa đủ hợp lưu đa khung thời gian hoặc cấu trúc giá đang trung tính.",
+        "status": "Chờ xác nhận",
+        "dataFreshnessSec": 0,
+        "dataCompletenessPct": 100,
+        "mfePct": 0,
+        "maePct": 0,
+        "lastCheckedPrice": 59640.5,
+        "lastCheckedAt": 1795961931555
+      }
+    },
+    {
+      "sessionId": "DEB-MNT-MX1VP219",
+      "symbol": "MNTUSDT",
+      "timeframe": "1h",
+      "mode": "full_debate",
+      "startedAt": 1795959106078,
+      "completedAt": 1795959130509,
+      "aiEngine": "GEMINI_MULTI_AGENT",
+      "aiStatusMessage": "Đã hoàn tất điều phối Gemini Multi-Agent (gemini-3.1-flash-lite) dựa trên dữ liệu thị trường thực tế.",
+      "modelUsed": "gemini-3.1-flash-lite",
+      "agentReports": [
+        {
+          "agentId": "AGENT_01_MARKET_INTEL",
+          "agentCode": "AG-01",
+          "agentName": "Tình báo Thị trường (Market Intelligence)",
+          "stance": "WAIT",
+          "confidence": 65,
+          "thesis": "MNT biến động 24h đạt 1.45% với thanh khoản $17.7M.",
+          "evidence": [
+            "Biên độ 24h: 0.373 – 0.398"
+          ],
+          "counterEvidence": [
+            "Cần đối chiếu tương quan với BTC trước khi mở rộng rủi ro Altcoin."
+          ],
+          "invalidationCondition": "Đảo chiều dòng tiền toàn thị trường hoặc BTC mất hỗ trợ H4.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_02_TECHNICAL",
+          "agentCode": "AG-02",
+          "agentName": "Phân tích Kỹ thuật (Technical Analysis)",
+          "stance": "SHORT",
+          "confidence": 67,
+          "thesis": "Cấu trúc ĐI NGANG (RANGE) trên khung 1h, RSI14=43.3, ADX=26.3.",
+          "evidence": [
+            "EMA9/21/50: 0.38 / 0.38 / 0.38",
+            "VWAP: 0.38 · Nến: Inside Bar (Tích lũy nén)",
+            "Khung lớn (4h): ĐI NGANG (RANGE)"
+          ],
+          "counterEvidence": [
+            "Kiểm tra khả năng phân kỳ khi RSI tiến vào vùng quá mua/quá bán."
+          ],
+          "invalidationCondition": "Phá vỡ EMA50 (0.38) ngược chiều xu hướng.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_03_QUANT",
+          "agentCode": "AG-03",
+          "agentName": "Nghiên cứu Định lượng (Quantitative Research)",
+          "stance": "LONG",
+          "confidence": 72,
+          "thesis": "Hurst=0.694 (TRENDING_PERSISTENT), Kalman Fair=0.37926 (Z=-0.15σ), Độ rõ tín hiệu 39/100, Garman-Klass Vol 68.4%.",
+          "evidence": [
+            "Xác suất tiếp diễn tăng lịch sử: 55% | Giảm: 60% (n=199)",
+            "Sharpe: 1.45 · Expectancy: 0.8R · CVaR 95%: -1.77% · Half-Kelly: 6%"
+          ],
+          "counterEvidence": [
+            "Xác suất dựa trên cửa sổ nến gần nhất, không phải cam kết tương lai."
+          ],
+          "invalidationCondition": "Biến động vượt 2.5 độ lệch chuẩn làm lệch phân phối lợi suất.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_04_SMART_MONEY",
+          "agentCode": "AG-04",
+          "agentName": "Dòng tiền Thông minh & Thanh khoản (Smart Money)",
+          "stance": "WAIT",
+          "confidence": 62,
+          "thesis": "Quét thanh khoản: KHÔNG. Rủi ro bẫy: THẤP.",
+          "evidence": [
+            "Buy-side Pools: 0.37, 0.37, 0.40",
+            "Sell-side Pools: 0.37, 0.37, 0.36"
+          ],
+          "counterEvidence": [
+            "Không suy diễn giao dịch tổ chức nếu không có dữ liệu Order Flow sâu hơn."
+          ],
+          "invalidationCondition": "Giá đóng nến ngoài vùng Order Block ngược hướng.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_05_DERIVATIVES",
+          "agentCode": "AG-05",
+          "agentName": "Tình báo Phái sinh (Derivatives Intelligence)",
+          "stance": "SHORT",
+          "confidence": 66,
+          "thesis": "Funding Rate 0.0100%/8h, OI ~$26.1M.",
+          "evidence": [
+            "Mark/Index chênh lệch kiểm soát tốt"
+          ],
+          "counterEvidence": [
+            "Theo dõi biến động OI đột biến quanh vùng thanh khoản."
+          ],
+          "invalidationCondition": "Funding đảo chiều cực đoan > ±0.08% kèm OI sụt giảm nhanh.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_06_ONCHAIN",
+          "agentCode": "AG-06",
+          "agentName": "Tình báo On-chain (On-Chain Intelligence)",
+          "stance": "WAIT",
+          "confidence": 52,
+          "thesis": "Đã kết nối dữ liệu mạng BTC thực tế (Mempool.space & Blockchain.info). Các chỉ số dòng tiền sàn (MVRV, SOPR, Exchange Netflow) cần API Glassnode/CryptoQuant nên hệ thống KHÔNG giả lập.",
+          "evidence": [
+            "Dữ liệu mạng BTC Mempool/Hashrate đang hoạt động."
+          ],
+          "counterEvidence": [
+            "Không có dữ liệu Exchange Netflow/MVRV thời gian thực cho Altcoin."
+          ],
+          "invalidationCondition": "Cần bổ sung API Glassnode/CryptoQuant để kích hoạt trọng số On-chain.",
+          "dataAvailable": true,
+          "dataNote": "Chỉ dùng dữ liệu thật, không giả lập MVRV/SOPR."
+        },
+        {
+          "agentId": "AGENT_07_NEWS_GEO",
+          "agentCode": "AG-07",
+          "agentName": "Tin tức & Địa chính trị (News & Geopolitical)",
+          "stance": "WAIT",
+          "confidence": 58,
+          "thesis": "Đã quét 6 tin mới nhất. Tin nổi bật: \"Binance founder CZ blasts ‘outrageously false’ Netflix FTX show ‘The Altruists’\".",
+          "evidence": [
+            "[TÍCH CỰC] Binance founder CZ blasts ‘outrageously false’ Netflix FTX show ‘The Altruists’ (47 phút trước)",
+            "[TIÊU CỰC] Latvia's central bank pushes back on bitcoin reserve plans, takes cautious line on tokenization (1105 phút trước)"
+          ],
+          "counterEvidence": [
+            "Tin tức RSS phản ánh truyền thông đại chúng, có độ trễ so với giá."
+          ],
+          "invalidationCondition": "Xuất hiện tin khẩn cấp từ SEC/Fed hoặc sự cố sàn giao dịch.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_08_SENTIMENT",
+          "agentCode": "AG-08",
+          "agentName": "Tâm lý Thị trường (Sentiment Intelligence)",
+          "stance": "WAIT",
+          "confidence": 60,
+          "thesis": "Chỉ số Fear & Greed: 11/100. Tránh FOMO khi quá tham lam hoặc bán tháo khi hoảng loạn.",
+          "evidence": [
+            "Fear & Greed Index thực tế: 11"
+          ],
+          "counterEvidence": [
+            "Tâm lý cực đoan có thể kéo dài trong xu hướng mạnh."
+          ],
+          "invalidationCondition": "Tâm lý chuyển sang Panic (<18) hoặc Euphoria (>85).",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_09_PATTERN",
+          "agentCode": "AG-09",
+          "agentName": "Nhận diện Mẫu hình (Pattern Recognition)",
+          "stance": "SHORT",
+          "confidence": 60,
+          "thesis": "Mẫu hình nến hiện tại: Inside Bar (Tích lũy nén). Độ rộng Bollinger: 5.84%.",
+          "evidence": [
+            "BOS: KHÔNG · CHoCH: KHÔNG"
+          ],
+          "counterEvidence": [
+            "Mẫu hình giá đơn lẻ dễ thất bại nếu thiếu xác nhận khối lượng và bối cảnh xu hướng."
+          ],
+          "invalidationCondition": "Đóng nến phủ nhận hoàn toàn biên độ nến tín hiệu.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_10_MACRO",
+          "agentCode": "AG-10",
+          "agentName": "Vĩ mô & Liên tài sản (Macro & Cross-Asset)",
+          "stance": "WAIT",
+          "confidence": 50,
+          "thesis": "Đánh giá gián tiếp tác động thanh khoản vĩ mô qua biến động BTC và tin tức chính sách.",
+          "evidence": [
+            "Dữ liệu trực tiếp DXY/US10Y/SPX chưa nối API riêng; chỉ sử dụng bối cảnh tin tức vĩ mô."
+          ],
+          "counterEvidence": [
+            "Các đợt công bố CPI/FOMC có thể làm tăng tương quan ngắn hạn với Nasdaq."
+          ],
+          "invalidationCondition": "Biến động lãi suất hoặc USD tăng sốc ngoài dự báo.",
+          "dataAvailable": false,
+          "dataNote": "Chưa nối nguồn dữ liệu DXY/Yields trực tiếp."
+        },
+        {
+          "agentId": "AGENT_12_CONTRARIAN",
+          "agentCode": "AG-12",
+          "agentName": "Phản biện Ngược (Contrarian Devil’s Advocate)",
+          "stance": "LONG",
+          "confidence": 64,
+          "thesis": "Phản biện kịch bản SHORT: vùng cầu 0.37 có thể kích hoạt Short Squeeze.",
+          "evidence": [
+            "ATR%: 0.96%",
+            "Mean Reversion Z-Score: -1.31"
+          ],
+          "counterEvidence": [
+            "Nếu động lượng vượt trội kèm khối lượng lớn, phe phản biện phải nhượng bộ."
+          ],
+          "invalidationCondition": "Giá vượt vùng thanh khoản đối nghịch với volume đột biến.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_13_AUDITOR",
+          "agentCode": "AG-13",
+          "agentName": "Kiểm toán Chiến lược (Strategy Auditor)",
+          "stance": "SHORT",
+          "confidence": 70,
+          "thesis": "Kiểm toán cỡ mẫu n=199 đạt mức cơ bản; cần kiểm tra trượt giá và phí khi thực thi.",
+          "evidence": [
+            "Đã trừ giả định phí & slippage trong kiểm định."
+          ],
+          "counterEvidence": [
+            "Tránh overfitting tham số chỉ báo vào một giai đoạn biến động duy nhất."
+          ],
+          "invalidationCondition": "Chiến lược vi phạm quy tắc Look-ahead hoặc thiếu Stop Loss.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_14_EXECUTION",
+          "agentCode": "AG-14",
+          "agentName": "Chiến lược Thực thi (Execution Intelligence)",
+          "stance": "SHORT",
+          "confidence": 68,
+          "thesis": "Spread hiện tại 0.026%. Khuyến nghị chia lệnh Limit trong Entry Zone để giảm trượt giá.",
+          "evidence": [
+            "ATR=0.0036422 phù hợp chia TP1/TP2/TP3 theo cấu trúc."
+          ],
+          "counterEvidence": [
+            "Không khớp lệnh Market khi Spread giãn rộng > 0.25%."
+          ],
+          "invalidationCondition": "Thanh khoản sổ lệnh sụt giảm đột ngột.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_11_RISK_GATE",
+          "agentCode": "AG-11",
+          "agentName": "Quản trị Rủi ro Độc lập (Risk Management Gate)",
+          "stance": "WAIT",
+          "confidence": 82,
+          "thesis": "Phán quyết Risk Gate: CHẤP NHẬN TÍN HIỆU. Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+          "evidence": [
+            "ATR%: 0.96%",
+            "Trạng thái dữ liệu: Hợp lệ"
+          ],
+          "counterEvidence": [
+            "Quyền phủ quyết của Risk Gate là tối cao để bảo vệ Drawdown."
+          ],
+          "invalidationCondition": "Chỉ mở khóa khi R:R >= 1.5 và biến động trong ngưỡng an toàn.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_15_SYNTHESIS",
+          "agentCode": "AG-15",
+          "agentName": "Tổng chỉ huy Tổng hợp (Final Synthesis Commander)",
+          "stance": "SHORT",
+          "confidence": 70,
+          "thesis": "Tổng hợp 14 tác nhân độc lập: Quyết định sơ bộ SHORT dưới sự kiểm soát của Risk Gate (CHẤP NHẬN TÍN HIỆU).",
+          "evidence": [
+            "Đã loại bỏ trùng lặp luận điểm kỹ thuật và áp dụng trọng số rủi ro."
+          ],
+          "counterEvidence": [
+            "Luôn tồn tại rủi ro bất định vĩ mô ngoài dữ liệu lịch sử."
+          ],
+          "invalidationCondition": "Vi phạm Stop Loss hoặc Risk Gate kích hoạt cảnh báo.",
+          "dataAvailable": true
+        }
+      ],
+      "rounds": [
+        {
+          "roundNumber": 1,
+          "titleVi": "Phân tích xu hướng và cấu trúc kỹ thuật khung 1h/4h",
+          "timestamp": 1795959130509,
+          "participants": [],
+          "conflicts": [],
+          "entries": []
+        },
+        {
+          "roundNumber": 2,
+          "titleVi": "Đánh giá dữ liệu định lượng (Quant) và chỉ số Hurst",
+          "timestamp": 1795959130509,
+          "participants": [],
+          "conflicts": [],
+          "entries": []
+        },
+        {
+          "roundNumber": 3,
+          "titleVi": "Phân tích thanh khoản và áp lực nến tích lũy",
+          "timestamp": 1795959130509,
+          "participants": [],
+          "conflicts": [],
+          "entries": []
+        },
+        {
+          "roundNumber": 4,
+          "titleVi": "Tranh luận về Sentiment và tác động tâm lý thị trường",
+          "timestamp": 1795959130509,
+          "participants": [],
+          "conflicts": [],
+          "entries": []
+        },
+        {
+          "roundNumber": 5,
+          "titleVi": "Đánh giá quản trị rủi ro và xác suất thành công",
+          "timestamp": 1795959130509,
+          "participants": [],
+          "conflicts": [],
+          "entries": []
+        },
+        {
+          "roundNumber": 6,
+          "titleVi": "Xung đột giữa tín hiệu xu hướng và dữ liệu nội tại",
+          "timestamp": 1795959130509,
+          "participants": [],
+          "conflicts": [],
+          "entries": []
+        },
+        {
+          "roundNumber": 7,
+          "titleVi": "Chốt chiến lược hành động cuối cùng",
+          "timestamp": 1795959130509,
+          "participants": [],
+          "conflicts": [],
+          "entries": []
+        }
+      ],
+      "unresolvedRisks": [
+        "Mức độ biến động thấp (ATR% 0.96) có thể khiến các lệnh breakout bị hụt hơi (false break)",
+        "Dữ liệu Long/Short Ratio thiếu hụt làm giảm độ chính xác của phân tích vị thế thị trường",
+        "Tâm lý sợ hãi cực độ (11) dễ dẫn đến các cú rút chân bất ngờ của phe mua"
+      ],
+      "finalSignal": {
+        "signalId": "SIG-MNT-1H-MX1VP217",
+        "strategyId": "STR-MULTI-TIMEFRAME_CONFLUENCE",
+        "strategyName": "Multi-Timeframe Confluence",
+        "asset": "MNT",
+        "symbol": "MNTUSDT",
+        "exchange": "Bybit",
+        "detectedAt": 1795959130507,
+        "referencePrice": 0.3784,
+        "direction": "SHORT",
+        "timeframe": "1h",
+        "entryZone": {
+          "min": 0.377643,
+          "max": 0.378254
+        },
+        "stopLoss": 0.380075,
+        "takeProfit1": 0.374759,
+        "takeProfit2": 0.372845,
+        "takeProfit3": 0.370506,
+        "riskReward": 2.4,
+        "riskLevel": "TRUNG BÌNH",
+        "estimatedProbabilityPct": 60,
+        "confidenceScore": 76,
+        "confidenceBreakdown": {
+          "dataQuality": 11,
+          "multiTimeframe": 15,
+          "technicalStructure": 11,
+          "quantitativeEvidence": 15,
+          "liquidityEvidence": 12,
+          "derivativesConfirmation": 10,
+          "sentimentMacro": 2,
+          "contrarianPenalty": 0,
+          "riskGateAdjustment": 0
+        },
+        "qualityTier": "S3",
+        "isModelCalibrated": false,
+        "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+        "sampleSize": 199,
+        "agreeingAgents": 9,
+        "opposingAgents": 6,
+        "mainThesis": "Cấu trúc MNT đang suy yếu khi nằm dưới cả EMA21 và EMA50. Mặc dù ở trạng thái đi ngang, xu hướng ngắn hạn nghiêng về phe bán với Kalman Z-score âm và áp lực từ biến động giá thấp. Việc tích lũy Inside Bar thường dẫn đến sự bùng nổ mạnh mẽ, và với xu hướng chủ đạo (TrendScore -56), phe bán có lợi thế cao để kiểm tra vùng thanh khoản dưới (buyPools 0.3703).",
+        "contrarianThesis": "MNT đang tích lũy trong mẫu hình Inside Bar với chỉ số Hurst 0.694 (xu hướng bền vững). Nếu phe mua bảo vệ được vùng hỗ trợ 0.3700-0.3720, áp lực bán yếu có thể dẫn đến một đợt quét thanh khoản lên trên vùng 0.3850 trước khi tạo đáy mới. Tâm lý Sợ hãi cực độ (11) thường là tín hiệu đảo chiều ngắn hạn tiềm năng.",
+        "confirmationConditions": [
+          "Giá phá vỡ dứt khoát vùng 0.3700 với khối lượng gia tăng",
+          "RSI khung 1h cắt xuống dưới 40 xác nhận động lượng giảm",
+          "Đóng nến 1h dưới VWAP 0.3782"
+        ],
+        "invalidationConditions": [
+          "Giá đóng cửa trên 0.3830 (vượt ema21 và ema50)",
+          "Funding rate chuyển âm sâu đột ngột cho thấy áp lực SHORT quá đông đúc",
+          "BTC phục hồi mạnh vượt mốc kháng cự quan trọng"
+        ],
+        "riskGateVerdict": "CHẤP NHẬN TÍN HIỆU",
+        "riskGateNotes": "Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+        "status": "Mới phát hiện",
+        "dataFreshnessSec": 0,
+        "dataCompletenessPct": 72,
+        "mfePct": 0,
+        "maePct": 0,
+        "lastCheckedPrice": 0.3784,
+        "lastCheckedAt": 1795959130507
+      }
+    },
+    {
+      "sessionId": "DEB-BTC-MWZRG339",
+      "symbol": "BTCUSDT",
+      "timeframe": "1h",
+      "mode": "full_debate",
+      "startedAt": 1795831005652,
+      "completedAt": 1795831061157,
+      "aiEngine": "GEMINI_MULTI_AGENT",
+      "aiStatusMessage": "Đã hoàn tất điều phối Gemini Multi-Agent dựa trên dữ liệu thị trường thực tế.",
+      "agentReports": [
+        {
+          "agentId": "AGENT_01_MARKET_INTEL",
+          "agentCode": "AG-01",
+          "agentName": "Tình báo Thị trường (Market Intelligence)",
+          "stance": "WAIT",
+          "confidence": 65,
+          "thesis": "BTC biến động 24h đạt -0.74% với thanh khoản $1250.7M.",
+          "evidence": [
+            "Biên độ 24h: 58,792.37 – 62,248.91"
+          ],
+          "counterEvidence": [
+            "Cần đối chiếu tương quan với BTC trước khi mở rộng rủi ro Altcoin."
+          ],
+          "invalidationCondition": "Đảo chiều dòng tiền toàn thị trường hoặc BTC mất hỗ trợ H4.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_02_TECHNICAL",
+          "agentCode": "AG-02",
+          "agentName": "Phân tích Kỹ thuật (Technical Analysis)",
+          "stance": "SHORT",
+          "confidence": 69,
+          "thesis": "Cấu trúc TĂNG (HH/HL) trên khung 1h, RSI14=46.0, ADX=32.9.",
+          "evidence": [
+            "EMA9/21/50: 60040.02 / 60335.70 / 60473.78",
+            "VWAP: 60715.96 · Nến: Nhấn chìm tăng (Bullish Engulfing)",
+            "Khung lớn (4h): ĐI NGANG (RANGE)"
+          ],
+          "counterEvidence": [
+            "Kiểm tra khả năng phân kỳ khi RSI tiến vào vùng quá mua/quá bán."
+          ],
+          "invalidationCondition": "Phá vỡ EMA50 (60473.78) ngược chiều xu hướng.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_03_QUANT",
+          "agentCode": "AG-03",
+          "agentName": "Nghiên cứu Định lượng (Quantitative Research)",
+          "stance": "WAIT",
+          "confidence": 68,
+          "thesis": "Biến động năm hóa 75.3% (BÌNH THƯỜNG), Momentum Z=0.24, MeanRev Z=-0.43.",
+          "evidence": [
+            "Xác suất tiếp diễn tăng lịch sử: 36% | Giảm: 50% (n=219)",
+            "Sharpe ước tính: -1.78 · Expectancy: 0.5R"
+          ],
+          "counterEvidence": [
+            "Xác suất dựa trên cửa sổ nến gần nhất, không phải cam kết tương lai."
+          ],
+          "invalidationCondition": "Biến động vượt 2.5 độ lệch chuẩn làm lệch phân phối lợi suất.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_04_SMART_MONEY",
+          "agentCode": "AG-04",
+          "agentName": "Dòng tiền Thông minh & Thanh khoản (Smart Money)",
+          "stance": "WAIT",
+          "confidence": 62,
+          "thesis": "Quét thanh khoản: KHÔNG. Rủi ro bẫy: THẤP.",
+          "evidence": [
+            "Buy-side Pools: 61126.33, 61006.00, 62248.91",
+            "Sell-side Pools: 60390.65, 58792.37, 59580.00"
+          ],
+          "counterEvidence": [
+            "Không suy diễn giao dịch tổ chức nếu không có dữ liệu Order Flow sâu hơn."
+          ],
+          "invalidationCondition": "Giá đóng nến ngoài vùng Order Block ngược hướng.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_05_DERIVATIVES",
+          "agentCode": "AG-05",
+          "agentName": "Tình báo Phái sinh (Derivatives Intelligence)",
+          "stance": "SHORT",
+          "confidence": 66,
+          "thesis": "Funding Rate 0.0072%/8h, OI ~$5910.0M, L/S=2.9667.",
+          "evidence": [
+            "Mark/Index chênh lệch kiểm soát tốt"
+          ],
+          "counterEvidence": [
+            "Theo dõi biến động OI đột biến quanh vùng thanh khoản."
+          ],
+          "invalidationCondition": "Funding đảo chiều cực đoan > ±0.08% kèm OI sụt giảm nhanh.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_06_ONCHAIN",
+          "agentCode": "AG-06",
+          "agentName": "Tình báo On-chain (On-Chain Intelligence)",
+          "stance": "WAIT",
+          "confidence": 52,
+          "thesis": "Đã kết nối dữ liệu mạng BTC thực tế (Mempool.space & Blockchain.info). Các chỉ số dòng tiền sàn (MVRV, SOPR, Exchange Netflow) cần API Glassnode/CryptoQuant nên hệ thống KHÔNG giả lập.",
+          "evidence": [
+            "Dữ liệu mạng BTC Mempool/Hashrate đang hoạt động."
+          ],
+          "counterEvidence": [
+            "Không có dữ liệu Exchange Netflow/MVRV thời gian thực cho Altcoin."
+          ],
+          "invalidationCondition": "Cần bổ sung API Glassnode/CryptoQuant để kích hoạt trọng số On-chain.",
+          "dataAvailable": true,
+          "dataNote": "Chỉ dùng dữ liệu thật, không giả lập MVRV/SOPR."
+        },
+        {
+          "agentId": "AGENT_07_NEWS_GEO",
+          "agentCode": "AG-07",
+          "agentName": "Tin tức & Địa chính trị (News & Geopolitical)",
+          "stance": "WAIT",
+          "confidence": 58,
+          "thesis": "Đã quét 6 tin mới nhất. Tin nổi bật: \"OpenAI Turns the Tables on Apple With Its Own Trade-Secret Theft Claims\".",
+          "evidence": [
+            "[TIÊU CỰC] OpenAI Turns the Tables on Apple With Its Own Trade-Secret Theft Claims (249 phút trước)",
+            "[TÍCH CỰC] Franklin Templeton makes room for HYPE in crypto index ETF (279 phút trước)"
+          ],
+          "counterEvidence": [
+            "Tin tức RSS phản ánh truyền thông đại chúng, có độ trễ so với giá."
+          ],
+          "invalidationCondition": "Xuất hiện tin khẩn cấp từ SEC/Fed hoặc sự cố sàn giao dịch.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_08_SENTIMENT",
+          "agentCode": "AG-08",
+          "agentName": "Tâm lý Thị trường (Sentiment Intelligence)",
+          "stance": "WAIT",
+          "confidence": 60,
+          "thesis": "Chỉ số Fear & Greed: 10/100. Tránh FOMO khi quá tham lam hoặc bán tháo khi hoảng loạn.",
+          "evidence": [
+            "Fear & Greed Index thực tế: 10"
+          ],
+          "counterEvidence": [
+            "Tâm lý cực đoan có thể kéo dài trong xu hướng mạnh."
+          ],
+          "invalidationCondition": "Tâm lý chuyển sang Panic (<18) hoặc Euphoria (>85).",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_09_PATTERN",
+          "agentCode": "AG-09",
+          "agentName": "Nhận diện Mẫu hình (Pattern Recognition)",
+          "stance": "SHORT",
+          "confidence": 60,
+          "thesis": "Mẫu hình nến hiện tại: Nhấn chìm tăng (Bullish Engulfing). Độ rộng Bollinger: 5.89%.",
+          "evidence": [
+            "BOS: KHÔNG · CHoCH: KHÔNG"
+          ],
+          "counterEvidence": [
+            "Mẫu hình giá đơn lẻ dễ thất bại nếu thiếu xác nhận khối lượng và bối cảnh xu hướng."
+          ],
+          "invalidationCondition": "Đóng nến phủ nhận hoàn toàn biên độ nến tín hiệu.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_10_MACRO",
+          "agentCode": "AG-10",
+          "agentName": "Vĩ mô & Liên tài sản (Macro & Cross-Asset)",
+          "stance": "WAIT",
+          "confidence": 50,
+          "thesis": "Đánh giá gián tiếp tác động thanh khoản vĩ mô qua biến động BTC và tin tức chính sách.",
+          "evidence": [
+            "Dữ liệu trực tiếp DXY/US10Y/SPX chưa nối API riêng; chỉ sử dụng bối cảnh tin tức vĩ mô."
+          ],
+          "counterEvidence": [
+            "Các đợt công bố CPI/FOMC có thể làm tăng tương quan ngắn hạn với Nasdaq."
+          ],
+          "invalidationCondition": "Biến động lãi suất hoặc USD tăng sốc ngoài dự báo.",
+          "dataAvailable": false,
+          "dataNote": "Chưa nối nguồn dữ liệu DXY/Yields trực tiếp."
+        },
+        {
+          "agentId": "AGENT_12_CONTRARIAN",
+          "agentCode": "AG-12",
+          "agentName": "Phản biện Ngược (Contrarian Devil’s Advocate)",
+          "stance": "LONG",
+          "confidence": 64,
+          "thesis": "Phản biện kịch bản SHORT: vùng cầu 60390.65 có thể kích hoạt Short Squeeze.",
+          "evidence": [
+            "ATR%: 0.73%",
+            "Mean Reversion Z-Score: -0.43"
+          ],
+          "counterEvidence": [
+            "Nếu động lượng vượt trội kèm khối lượng lớn, phe phản biện phải nhượng bộ."
+          ],
+          "invalidationCondition": "Giá vượt vùng thanh khoản đối nghịch với volume đột biến.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_13_AUDITOR",
+          "agentCode": "AG-13",
+          "agentName": "Kiểm toán Chiến lược (Strategy Auditor)",
+          "stance": "SHORT",
+          "confidence": 70,
+          "thesis": "Kiểm toán cỡ mẫu n=219 đạt mức cơ bản; cần kiểm tra trượt giá và phí khi thực thi.",
+          "evidence": [
+            "Đã trừ giả định phí & slippage trong kiểm định."
+          ],
+          "counterEvidence": [
+            "Tránh overfitting tham số chỉ báo vào một giai đoạn biến động duy nhất."
+          ],
+          "invalidationCondition": "Chiến lược vi phạm quy tắc Look-ahead hoặc thiếu Stop Loss.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_14_EXECUTION",
+          "agentCode": "AG-14",
+          "agentName": "Chiến lược Thực thi (Execution Intelligence)",
+          "stance": "SHORT",
+          "confidence": 68,
+          "thesis": "Spread hiện tại 0.000%. Khuyến nghị chia lệnh Limit trong Entry Zone để giảm trượt giá.",
+          "evidence": [
+            "ATR=438.08 phù hợp chia TP1/TP2/TP3 theo cấu trúc."
+          ],
+          "counterEvidence": [
+            "Không khớp lệnh Market khi Spread giãn rộng > 0.25%."
+          ],
+          "invalidationCondition": "Thanh khoản sổ lệnh sụt giảm đột ngột.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_11_RISK_GATE",
+          "agentCode": "AG-11",
+          "agentName": "Quản trị Rủi ro Độc lập (Risk Management Gate)",
+          "stance": "WAIT",
+          "confidence": 82,
+          "thesis": "Phán quyết Risk Gate: CHẤP NHẬN TÍN HIỆU. Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+          "evidence": [
+            "ATR%: 0.73%",
+            "Trạng thái dữ liệu: Hợp lệ"
+          ],
+          "counterEvidence": [
+            "Quyền phủ quyết của Risk Gate là tối cao để bảo vệ Drawdown."
+          ],
+          "invalidationCondition": "Chỉ mở khóa khi R:R >= 1.5 và biến động trong ngưỡng an toàn.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_15_SYNTHESIS",
+          "agentCode": "AG-15",
+          "agentName": "Tổng chỉ huy Tổng hợp (Final Synthesis Commander)",
+          "stance": "SHORT",
+          "confidence": 70,
+          "thesis": "Tổng hợp 14 tác nhân độc lập: Quyết định sơ bộ SHORT dưới sự kiểm soát của Risk Gate (CHẤP NHẬN TÍN HIỆU).",
+          "evidence": [
+            "Đã loại bỏ trùng lặp luận điểm kỹ thuật và áp dụng trọng số rủi ro."
+          ],
+          "counterEvidence": [
+            "Luôn tồn tại rủi ro bất định vĩ mô ngoài dữ liệu lịch sử."
+          ],
+          "invalidationCondition": "Vi phạm Stop Loss hoặc Risk Gate kích hoạt cảnh báo.",
+          "dataAvailable": true
+        }
+      ],
+      "rounds": [
+        {
+          "roundNumber": 1,
+          "titleVi": "Vòng 1: Phân tích Cấu trúc Giá, Chỉ báo Kỹ thuật & Đa khung thời gian",
+          "timestamp": 1795831061157,
+          "participants": [
+            "AG-01",
+            "AG-02",
+            "AG-03",
+            "AG-10"
+          ],
+          "summary": "Vòng 1 bộc lộ xung đột kỹ thuật trực diện: các đường trung bình động, VWAP và điểm xu hướng đa khung nghiêng hẳn về SHORT, nhưng cấu trúc 1h HH/HL và nến Nhấn chìm tăng lại cản trở điểm vào lệnh tức thì.",
+          "conflicts": [
+            {
+              "sideA": "Cấu trúc 1h TĂNG (HH/HL) cùng mô hình nến Nhấn chìm tăng (Bullish Engulfing) tại 60199.15",
+              "sideB": "Giá nằm dưới EMA21 (60335.6989), EMA50 (60473.7782), VWAP (60715.9567) với trendScore 1h là -60 và 4h là -74",
+              "severity": "CAO"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-01",
+              "agentName": "Chuyên gia Cấu trúc Giá",
+              "action": "WAIT",
+              "argument": "Mặc dù giá BTCUSDT ở mức 60199.15 giảm 0.74% trong 24h, cấu trúc khung 1h trên dữ liệu vẫn được ghi nhận là TĂNG (HH/HL) và vừa hình thành mẫu hình Nhấn chìm tăng (Bullish Engulfing). Việc vào lệnh SHORT ngay lập tức là đi ngược tín hiệu nến đảo chiều ngắn hạn."
+            },
+            {
+              "agentCode": "AG-02",
+              "agentName": "Chuyên gia Xu hướng & Động lượng",
+              "action": "SHORT",
+              "argument": "Giá 60199.15 đang nằm hoàn toàn dưới EMA21 (60335.6989) và EMA50 (60473.7782). Động lượng giảm vẫn chiếm ưu thế rõ rệt khi MACD Histogram ở mức -56.569, ADX14 đạt 32.9 cho thấy xu hướng có lực, RSI14 ở mức 46 dưới ngưỡng trung tính và trendScore 1h đạt -60."
+            },
+            {
+              "agentCode": "AG-03",
+              "agentName": "Chuyên gia Đa khung Thời gian",
+              "action": "SHORT",
+              "argument": "Khung thời gian lớn 4h đang ở cấu trúc ĐI NGANG (RANGE) nhưng mang điểm xu hướng (trendScore) rất tiêu cực ở mức -74, tạo áp lực đè nặng lên mọi nỗ lực hồi phục của khung 1h."
+            },
+            {
+              "agentCode": "AG-10",
+              "agentName": "Chuyên gia Khối lượng & VWAP",
+              "action": "SHORT",
+              "argument": "Với khối lượng 24h đạt 1,250,677,640 USD, giá hiện tại 60199.15 đang giao dịch thấp hơn đáng kể so với mốc cân bằng VWAP tại 60715.9567, chứng tỏ bên bán đang kiểm soát mức giá trung bình theo khối lượng trong phiên."
+            }
+          ]
+        },
+        {
+          "roundNumber": 2,
+          "titleVi": "Vòng 2: Đánh giá Thanh khoản, Phái sinh & Vi cấu trúc Lệnh",
+          "timestamp": 1795831061157,
+          "participants": [
+            "AG-04",
+            "AG-05",
+            "AG-13"
+          ],
+          "summary": "Thị trường phái sinh cho thấy sự mất cân bằng lớn nghiêng về vị thế Long (tỷ lệ 2.9667), nhưng cấu trúc thanh khoản chưa ghi nhận sự kiện quét bẫy giá (sweep = KHÔNG).",
+          "conflicts": [
+            {
+              "sideA": "Tỷ lệ Long/Short 2.9667 quá đông phe Long tạo động lực ép thanh lý giảm giá",
+              "sideB": "Trạng thái sweep = KHÔNG và trapRisk = THẤP chưa xác nhận cú quét thanh khoản rõ rệt",
+              "severity": "TRUNG BÌNH"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-04",
+              "agentName": "Chuyên gia Thanh khoản & Sổ lệnh",
+              "action": "WAIT",
+              "argument": "Dữ liệu thanh khoản ghi nhận sweep = KHÔNG và trapRisk = THẤP. Các vùng sellPools nằm ở 60390.65 và 58792.37, trong khi các vùng buyPools nằm phía trên tại 61006 và 61126.33. Khi chưa có cú quét thanh khoản xác nhận, giá có thể giật lên kiểm định vùng 60390.65 trước khi định hướng rõ."
+            },
+            {
+              "agentCode": "AG-05",
+              "agentName": "Chuyên gia Phái sinh & Vị thế",
+              "action": "SHORT",
+              "argument": "Hợp đồng mở (Open Interest) đạt mức cao 5,910,018,863 USD đi kèm tỷ lệ Long/Short lên tới 2.9667 và fundingRatePct dương 0.0072%. Phe Long đang quá đông và phải trả phí funding, tạo điều kiện thuận lợi cho kịch bản SHORT nếu giá tiếp tục suy yếu."
+            },
+            {
+              "agentCode": "AG-13",
+              "agentName": "Chuyên gia Vi cấu trúc & Thực thi",
+              "action": "WAIT",
+              "argument": "Dữ liệu thị trường ở trạng thái LIVE với spreadPct bằng 0%, đảm bảo điều kiện khớp lệnh mượt mà không trượt giá bất thường. Tuy nhiên thanh khoản hai đầu đòi hỏi chờ tín hiệu xác nhận rõ ràng trước khi giải ngân."
+            }
+          ]
+        },
+        {
+          "roundNumber": 3,
+          "titleVi": "Vòng 3: Thẩm định Mô hình Định lượng, Xác suất & Biến động",
+          "timestamp": 1795831061157,
+          "participants": [
+            "AG-06",
+            "AG-07"
+          ],
+          "summary": "Dữ liệu định lượng ủng hộ xác suất giảm 50% trong bối cảnh chế độ biến động bình thường (ATR 0.73%), chưa có đột biến biến động cực đoan.",
+          "conflicts": [
+            {
+              "sideA": "Xác suất giảm 50% vượt trội so với xác suất tăng 36% theo mô hình định lượng",
+              "sideB": "Chế độ biến động BÌNH THƯỜNG với 14% xác suất đi ngang chưa loại trừ khả năng tích lũy tại chỗ",
+              "severity": "THẤP"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-06",
+              "agentName": "Chuyên gia Định lượng & Xác suất",
+              "action": "SHORT",
+              "argument": "Trên mẫu dữ liệu 219 quan sát, xác suất giảm (bearProb) đạt 50%, cao hơn đáng kể so với xác suất tăng (bullProb) ở mức 36%, củng cố lợi thế thống kê nghiêng về phía bán."
+            },
+            {
+              "agentCode": "AG-07",
+              "agentName": "Chuyên gia Biến động & Trạng thái Thị trường",
+              "action": "WAIT",
+              "argument": "Biến động quy năm (annualizedVolPct) đang ở mức 75.3%, ATR phần trăm đạt 0.73% và volatilityRegime được phân loại là BÌNH THƯỜNG. Mức biến động này cho phép đặt dừng lỗ hợp lý nhưng không tạo ra sự bứt phá cưỡng bức ngay lập tức."
+            }
+          ]
+        },
+        {
+          "roundNumber": 4,
+          "titleVi": "Vòng 4: Phân tích Tâm lý Thị trường, Tin tức & Dòng vốn",
+          "timestamp": 1795831061157,
+          "participants": [
+            "AG-08",
+            "AG-09",
+            "AG-14"
+          ],
+          "summary": "Tâm lý Sợ hãi cực độ (10 điểm) và bức tranh tin tức hỗn hợp làm giảm độ tin cậy của việc bán đuổi ngay tại vùng giá hiện tại.",
+          "conflicts": [
+            {
+              "sideA": "Chỉ số Fear & Greed ở mức 10 (Sợ hãi cực độ) phản ánh tâm lý bi quan quá mức",
+              "sideB": "Tỷ lệ Long/Short 2.9667 vẫn cao bất thường cùng các tiêu đề tin tức bất định",
+              "severity": "CAO"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-08",
+              "agentName": "Chuyên gia Tâm lý Đám đông",
+              "action": "WAIT",
+              "argument": "Chỉ số Fear & Greed rơi xuống mức 10 (Sợ hãi cực độ). Trong lịch sử giao dịch ngắn hạn, tâm lý cực đoan ở mức 10 thường hạn chế dư địa bán tháo tiếp diễn ngay lập tức và dễ sinh ra các nhịp hồi kỹ thuật bất ngờ."
+            },
+            {
+              "agentCode": "AG-09",
+              "agentName": "Chuyên gia Tin tức & Vĩ mô",
+              "action": "WAIT",
+              "argument": "Các tiêu đề tin tức đang phân hóa và thiếu chất xúc tác định hướng rõ ràng cho BTCUSDT: tin tiêu cực công nghệ giữa OpenAI và Apple, các báo cáo trạng thái CHƯA RÕ từ K33 về AI với Bitcoin và bài viết cảnh báo 4 biểu đồ tiêu cực."
+            },
+            {
+              "agentCode": "AG-14",
+              "agentName": "Chuyên gia Dòng vốn & Tương quan ETF",
+              "action": "WAIT",
+              "argument": "Tin tích cực về việc Franklin Templeton đưa HYPE vào quỹ crypto index ETF cho thấy khẩu vị dòng vốn tổ chức vẫn hiện diện chọn lọc, chưa đủ cơ sở để xác nhận một đợt bán tháo hoảng loạn trên diện rộng."
+            }
+          ]
+        },
+        {
+          "roundNumber": 5,
+          "titleVi": "Vòng 5: Phản biện Đối lập Trực diện (Contrarian Stress-Test)",
+          "timestamp": 1795831061157,
+          "participants": [
+            "AG-12",
+            "AG-02",
+            "AG-05"
+          ],
+          "summary": "Vòng phản biện diễn ra gay gắt khi AG-12 chỉ ra bẫy giảm giá tiềm tàng tại vùng tâm lý Fear 10 và nến Bullish Engulfing, đối đầu trực diện với phe bảo vệ xu hướng giảm kỹ thuật.",
+          "conflicts": [
+            {
+              "sideA": "Luận điểm phản biện cảnh báo hồi phục từ nến Nhấn chìm tăng và Fear & Greed = 10",
+              "sideB": "Luận điểm giữ xu hướng SHORT dựa trên vị thế dưới EMA21/EMA50/VWAP và Long/Short 2.9667",
+              "severity": "CAO"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-12",
+              "agentName": "Chuyên gia Phản biện (Contrarian Agent)",
+              "action": "OPPOSE_SHORT"
+            },
+            {
+              "agentCode": "AG-02",
+              "agentName": "Chuyên gia Xu hướng & Động lượng",
+              "action": "DEFEND_SHORT",
+              "argument": "Phản hồi AG-12: Một cây nến Nhấn chìm tăng đơn lẻ trên khung 1h chưa thể đảo ngược xu hướng khi giá vẫn bị kìm kẹp dưới EMA21 (60335.6989), EMA50 (60473.7782) và VWAP (60715.9567) với ADX14 đạt 32.9."
+            },
+            {
+              "agentCode": "AG-05",
+              "agentName": "Chuyên gia Phái sinh & Vị thế",
+              "action": "DEFEND_SHORT",
+              "argument": "Phản hồi AG-12: Dù Fear & Greed ở mức 10, vị thế thực tế trên phái sinh lại đang quá đông ở phía Long (Long/Short Ratio 2.9667, OI 5.91 tỷ USD). Điều này hàm ý rủi ro thanh lý giảm vẫn lớn hơn rủi ro short squeeze."
+            }
+          ]
+        },
+        {
+          "roundNumber": 6,
+          "titleVi": "Vòng 6: Kiểm định Quản trị Rủi ro & Thẩm định Cổng Sơ bộ",
+          "timestamp": 1795831061157,
+          "participants": [
+            "AG-11",
+            "AG-01",
+            "AG-04"
+          ],
+          "summary": "AG-11 đánh giá R:R 2.4 và ATR 0.73% là đạt yêu cầu nhưng phủ quyết việc vào lệnh ngay vì xung đột cấu trúc lớn, chuyển khuyến nghị sang WAIT chờ xác nhận.",
+          "conflicts": [
+            {
+              "sideA": "Cổng sơ bộ (Preliminary Gate) chấp nhận tín hiệu SHORT với R:R 2.4 và độ tin cậy 70",
+              "sideB": "Yêu cầu quản trị rủi ro nâng cấp lên WAIT do xung đột cấu trúc 1h HH/HL và nến Nhấn chìm tăng",
+              "severity": "CAO"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-11",
+              "agentName": "Chuyên gia Quản trị Rủi ro",
+              "action": "WAIT",
+              "argument": "Kiểm tra Cổng sơ bộ: hướng SHORT có tỷ lệ R:R 2.4 đạt chuẩn, ATR 0.73% ở mức kiểm soát được và fundingRatePct 0.0072% có lợi cho bên bán. Tuy nhiên, mức độ mâu thuẫn giữa cấu trúc 1h TĂNG (HH/HL) + mẫu hình Nhấn chìm tăng + Fear & Greed 10 với các chỉ báo xu hướng âm là quá cao (điểm tin cậy chỉ ở mức 70). Theo nguyên tắc bảo toàn vốn, tôi kết luận WAIT và chỉ cho phép kích hoạt SHORT nếu nến tăng hiện tại bị phủ nhận."
+            },
+            {
+              "agentCode": "AG-01",
+              "agentName": "Chuyên gia Cấu trúc Giá",
+              "action": "WAIT",
+              "argument": "Đồng thuận với AG-11: cần chờ giá phản ứng tại vùng EMA21 (60335.6989) đến sellPool (60390.65) hoặc phá vỡ cấu trúc tăng 1h trước khi xác lập lệnh."
+            },
+            {
+              "agentCode": "AG-04",
+              "agentName": "Chuyên gia Thanh khoản & Sổ lệnh",
+              "action": "WAIT",
+              "argument": "Nhất trí giữ trạng thái WAIT để quan sát xem thanh khoản vùng 60390.65 có đóng vai trò kháng cự từ chối giá hay bị xuyên thủng lên hướng buyPools 61006."
+            }
+          ]
+        },
+        {
+          "roundNumber": 7,
+          "titleVi": "Vòng 7: Tổng hợp Đồng thuận Cuối cùng & Kế hoạch Thực thi",
+          "timestamp": 1795831061157,
+          "participants": [
+            "AG-15",
+            "AG-06",
+            "AG-11"
+          ],
+          "summary": "Hội đồng 15 chuyên gia chốt kết luận cuối cùng là WAIT với tỷ lệ biểu quyết 10-5, giữ định hướng quan sát ưu tiên kịch bản SHORT khi có xác nhận phá vỡ mâu thuẫn ngắn hạn.",
+          "conflicts": [
+            {
+              "sideA": "Nhóm 10 chuyên gia ưu tiên kỷ luật WAIT để loại bỏ nhiễu động từ nến Bullish Engulfing",
+              "sideB": "Nhóm 5 chuyên gia ủng hộ thực thi SHORT ngay dựa trên xác suất định lượng và chỉ báo âm",
+              "severity": "TRUNG BÌNH"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-15",
+              "agentName": "Điều phối Tối cao (Chief Arbitrator)",
+              "action": "WAIT"
+            },
+            {
+              "agentCode": "AG-06",
+              "agentName": "Chuyên gia Định lượng & Xác suất",
+              "action": "SHORT",
+              "argument": "Ghi nhận quyết định WAIT của tập thể để tối ưu điểm vào, nhưng bảo lưu quan điểm xác suất định lượng 50% giảm so với 36% tăng vẫn là cơ sở chính cho kịch bản kế tiếp."
+            },
+            {
+              "agentCode": "AG-11",
+              "agentName": "Chuyên gia Quản trị Rủi ro",
+              "action": "WAIT",
+              "argument": "Chốt phương án quản trị: đứng ngoài ở mức giá 60199.15, thiết lập cảnh báo tại vùng EMA21 (60335.6989) – sellPool (60390.65) và theo dõi điều kiện vô hiệu hóa tại EMA50 (60473.7782) – VWAP (60715.9567)."
+            }
+          ]
+        }
+      ],
+      "unresolvedRisks": [
+        "Tỷ lệ Long/Short ở mức 2.9667 đối lập hoàn toàn với chỉ số Fear & Greed = 10, có thể gây ra biến động giật hai chiều mạnh để thanh lý đòn bẩy trước khi hình thành xu hướng thật.",
+        "Cấu trúc 4h đang ĐI NGANG (RANGE) dễ tạo ra các tín hiệu phá vỡ giả (false breakout) quanh vùng giá 60199.15 đến 60390.65.",
+        "Các tin tức mang tính bất định ([CHƯA RÕ] từ K33 và 4 biểu đồ cảnh báo thị trường gấu) có thể làm thay đổi đột ngột dòng tiền trong khung 1h."
+      ],
+      "finalSignal": {
+        "signalId": "SIG-BTC-1H-MWZRG339",
+        "strategyId": "STR-MULTI-TIMEFRAME_CONFLUENCE",
+        "strategyName": "Multi-Timeframe Confluence",
+        "asset": "BTC",
+        "symbol": "BTCUSDT",
+        "exchange": "Binance + Bybit + OKX",
+        "detectedAt": 1795831061157,
+        "referencePrice": 60199.15,
+        "direction": "WAIT",
+        "timeframe": "1h",
+        "entryZone": {
+          "min": 60018.6,
+          "max": 60379.7
+        },
+        "stopLoss": 59498.2,
+        "takeProfit1": 61075.3,
+        "takeProfit2": 61601,
+        "takeProfit3": 62301.9,
+        "riskReward": 2,
+        "riskLevel": "TRUNG BÌNH",
+        "estimatedProbabilityPct": 50,
+        "confidenceScore": 76,
+        "confidenceBreakdown": {
+          "dataQuality": 15,
+          "multiTimeframe": 15,
+          "technicalStructure": 12,
+          "quantitativeEvidence": 10,
+          "liquidityEvidence": 6,
+          "derivativesConfirmation": 10,
+          "sentimentMacro": 8,
+          "contrarianPenalty": 0,
+          "riskGateAdjustment": 0
+        },
+        "qualityTier": "S2",
+        "isModelCalibrated": false,
+        "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+        "sampleSize": 219,
+        "agreeingAgents": 10,
+        "opposingAgents": 5,
+        "mainThesis": "Đồng thuận đa tác nhân quyết định tạm thời đứng ngoài quan sát (WAIT) dù Cổng sơ bộ (Preliminary Gate) chấp nhận tín hiệu SHORT với R:R 2.4 và điểm tin cậy 70. Nguyên nhân là sự xung đột gay gắt giữa các yếu tố giảm giá trung hạn (giá 60199.15 nằm dưới EMA21 60335.6989, EMA50 60473.7782, VWAP 60715.9567; trendScore 1h ở mức -60 và 4h ở mức -74; xác suất giảm định lượng 50% so với 36% tăng; tỷ lệ Long/Short quá đông ở mức 2.9667) với các tín hiệu phòng thủ ngắn hạn (cấu trúc 1h vẫn là TĂNG HH/HL, xuất hiện nến Nhấn chìm tăng và chỉ số Fear & Greed ở mức 10 Sợ hãi cực độ). Kiên nhẫn chờ xác nhận phủ nhận mô hình nến tăng sẽ giúp tránh rủi ro nhiễu động ngược chiều.",
+        "contrarianThesis": "Chuyên gia Phản biện (AG-12) cảnh báo rủi ro bẫy giảm giá nếu bán khống vội vàng tại mức giá 60199.15: tâm lý thị trường đang ở trạng thái Sợ hãi cực độ (Fear & Greed = 10), cấu trúc giá 1h vẫn giữ trạng thái TĂNG (HH/HL) và vừa xuất hiện mô hình nến Nhấn chìm tăng (Bullish Engulfing). Ngoài ra, thanh khoản chưa ghi nhận quét đỉnh (sweep = KHÔNG, trapRisk = THẤP) trong khi hai vùng buyPools lớn nằm phía trên tại 61006 và 61126.33 có thể đóng vai trò nam châm kéo giá hồi phục ngắn hạn vượt qua EMA21 (60335.6989) và EMA50 (60473.7782) nếu áp lực mua bắt đáy xuất hiện.",
+        "confirmationConditions": [
+          "Giá BTCUSDT khung 1h bị từ chối rõ ràng tại vùng kháng cự hợp lưu EMA21 (60335.6989) đến sellPool (60390.65) kèm nến đóng cửa xác nhận phủ nhận mô hình Nhấn chìm tăng (Bullish Engulfing) để kích hoạt kịch bản SHORT.",
+          "Giá phá vỡ dứt khoát xuống dưới vùng đáy cấu trúc HH/HL gần nhất của khung 1h với chỉ báo MACD Histogram tiếp tục mở rộng âm dưới -56.569 và ADX14 duy trì trên 32.9.",
+          "Chỉ số RSI14 (hiện tại 46) suy yếu tiếp tục xuống dưới ngưỡng 40 đồng thời giá không thể lấy lại đường VWAP (60715.9567), xác nhận phe bán kiểm soát hoàn toàn để hướng về vùng sellPool 58792.37."
+        ],
+        "invalidationConditions": [
+          "Giá khung 1h đóng cửa vượt lên và giữ vững trên đường EMA50 (60473.7782) cũng như đường VWAP (60715.9567), làm vô hiệu hóa hoàn toàn lợi thế giảm giá của cổng sơ bộ SHORT.",
+          "Cấu trúc 4h thoát khỏi trạng thái ĐI NGANG (RANGE) theo hướng tăng kèm điểm xu hướng 1h (trendScore -60) và 4h (trendScore -74) đảo chiều thu hẹp đáng kể về vùng trung tính.",
+          "Giá kích hoạt nhịp quét thanh khoản hướng lên vùng buyPools 61006 và 61126.33, khiến tỷ lệ R:R 2.4 của kế hoạch SHORT ban đầu không còn hiệu lực."
+        ],
+        "riskGateVerdict": "CẦN XÁC NHẬN THÊM",
+        "riskGateNotes": "Chưa đủ hợp lưu đa khung thời gian hoặc cấu trúc giá đang trung tính.",
+        "status": "Chờ xác nhận",
+        "dataFreshnessSec": 115,
+        "dataCompletenessPct": 100,
+        "mfePct": 0,
+        "maePct": 0,
+        "lastCheckedPrice": 60199.15,
+        "lastCheckedAt": 1795831061157
+      }
+    },
+    {
+      "sessionId": "DEB-BTC-MWZQQYQW",
+      "symbol": "BTCUSDT",
+      "timeframe": "1h",
+      "mode": "full_debate",
+      "startedAt": 1795829857437,
+      "completedAt": 1795829889128,
+      "aiEngine": "GEMINI_MULTI_AGENT",
+      "aiStatusMessage": "Đã hoàn tất điều phối Gemini Multi-Agent dựa trên dữ liệu thị trường thực tế.",
+      "agentReports": [
+        {
+          "agentId": "AGENT_01_MARKET_INTEL",
+          "agentCode": "AG-01",
+          "agentName": "Tình báo Thị trường (Market Intelligence)",
+          "stance": "WAIT",
+          "confidence": 65,
+          "thesis": "BTC biến động 24h đạt -0.91% với thanh khoản $1250.6M.",
+          "evidence": [
+            "Biên độ 24h: 58,792.37 – 62,248.91"
+          ],
+          "counterEvidence": [
+            "Cần đối chiếu tương quan với BTC trước khi mở rộng rủi ro Altcoin."
+          ],
+          "invalidationCondition": "Đảo chiều dòng tiền toàn thị trường hoặc BTC mất hỗ trợ H4.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_02_TECHNICAL",
+          "agentCode": "AG-02",
+          "agentName": "Phân tích Kỹ thuật (Technical Analysis)",
+          "stance": "SHORT",
+          "confidence": 74,
+          "thesis": "Cấu trúc TĂNG (HH/HL) trên khung 1h, RSI14=45.9, ADX=32.9.",
+          "evidence": [
+            "EMA9/21/50: 60039.10 / 60335.28 / 60473.60",
+            "VWAP: 60717.08 · Nến: Nhấn chìm tăng (Bullish Engulfing)",
+            "Khung lớn (4h): ĐI NGANG (RANGE)"
+          ],
+          "counterEvidence": [
+            "Kiểm tra khả năng phân kỳ khi RSI tiến vào vùng quá mua/quá bán."
+          ],
+          "invalidationCondition": "Phá vỡ EMA50 (60473.60) ngược chiều xu hướng.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_03_QUANT",
+          "agentCode": "AG-03",
+          "agentName": "Nghiên cứu Định lượng (Quantitative Research)",
+          "stance": "WAIT",
+          "confidence": 68,
+          "thesis": "Biến động năm hóa 75.3% (BÌNH THƯỜNG), Momentum Z=0.24, MeanRev Z=-0.43.",
+          "evidence": [
+            "Xác suất tiếp diễn tăng lịch sử: 36% | Giảm: 50% (n=219)",
+            "Sharpe ước tính: -1.79 · Expectancy: 0.5R"
+          ],
+          "counterEvidence": [
+            "Xác suất dựa trên cửa sổ nến gần nhất, không phải cam kết tương lai."
+          ],
+          "invalidationCondition": "Biến động vượt 2.5 độ lệch chuẩn làm lệch phân phối lợi suất.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_04_SMART_MONEY",
+          "agentCode": "AG-04",
+          "agentName": "Dòng tiền Thông minh & Thanh khoản (Smart Money)",
+          "stance": "WAIT",
+          "confidence": 62,
+          "thesis": "Quét thanh khoản: KHÔNG. Rủi ro bẫy: THẤP.",
+          "evidence": [
+            "Buy-side Pools: 61126.33, 61006.00, 62248.91",
+            "Sell-side Pools: 60390.65, 58792.37, 59580.00"
+          ],
+          "counterEvidence": [
+            "Không suy diễn giao dịch tổ chức nếu không có dữ liệu Order Flow sâu hơn."
+          ],
+          "invalidationCondition": "Giá đóng nến ngoài vùng Order Block ngược hướng.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_05_DERIVATIVES",
+          "agentCode": "AG-05",
+          "agentName": "Tình báo Phái sinh (Derivatives Intelligence)",
+          "stance": "SHORT",
+          "confidence": 66,
+          "thesis": "Funding Rate 0.0080%/8h, OI ~$5907.3M, L/S=2.9667.",
+          "evidence": [
+            "Mark/Index chênh lệch kiểm soát tốt"
+          ],
+          "counterEvidence": [
+            "Theo dõi biến động OI đột biến quanh vùng thanh khoản."
+          ],
+          "invalidationCondition": "Funding đảo chiều cực đoan > ±0.08% kèm OI sụt giảm nhanh.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_06_ONCHAIN",
+          "agentCode": "AG-06",
+          "agentName": "Tình báo On-chain (On-Chain Intelligence)",
+          "stance": "WAIT",
+          "confidence": 52,
+          "thesis": "Đã kết nối dữ liệu mạng BTC thực tế (Mempool.space & Blockchain.info). Các chỉ số dòng tiền sàn (MVRV, SOPR, Exchange Netflow) cần API Glassnode/CryptoQuant nên hệ thống KHÔNG giả lập.",
+          "evidence": [
+            "Dữ liệu mạng BTC Mempool/Hashrate đang hoạt động."
+          ],
+          "counterEvidence": [
+            "Không có dữ liệu Exchange Netflow/MVRV thời gian thực cho Altcoin."
+          ],
+          "invalidationCondition": "Cần bổ sung API Glassnode/CryptoQuant để kích hoạt trọng số On-chain.",
+          "dataAvailable": true,
+          "dataNote": "Chỉ dùng dữ liệu thật, không giả lập MVRV/SOPR."
+        },
+        {
+          "agentId": "AGENT_07_NEWS_GEO",
+          "agentCode": "AG-07",
+          "agentName": "Tin tức & Địa chính trị (News & Geopolitical)",
+          "stance": "WAIT",
+          "confidence": 58,
+          "thesis": "Đã quét 6 tin mới nhất. Tin nổi bật: \"Franklin Templeton makes room for HYPE in crypto index ETF\".",
+          "evidence": [
+            "[TÍCH CỰC] Franklin Templeton makes room for HYPE in crypto index ETF (262 phút trước)",
+            "[CHƯA RÕ] Bitcoin whales pile into BTC despite shrinking profit cushion (374 phút trước)"
+          ],
+          "counterEvidence": [
+            "Tin tức RSS phản ánh truyền thông đại chúng, có độ trễ so với giá."
+          ],
+          "invalidationCondition": "Xuất hiện tin khẩn cấp từ SEC/Fed hoặc sự cố sàn giao dịch.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_08_SENTIMENT",
+          "agentCode": "AG-08",
+          "agentName": "Tâm lý Thị trường (Sentiment Intelligence)",
+          "stance": "WAIT",
+          "confidence": 60,
+          "thesis": "Chỉ số Fear & Greed: 10/100. Tránh FOMO khi quá tham lam hoặc bán tháo khi hoảng loạn.",
+          "evidence": [
+            "Fear & Greed Index thực tế: 10"
+          ],
+          "counterEvidence": [
+            "Tâm lý cực đoan có thể kéo dài trong xu hướng mạnh."
+          ],
+          "invalidationCondition": "Tâm lý chuyển sang Panic (<18) hoặc Euphoria (>85).",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_09_PATTERN",
+          "agentCode": "AG-09",
+          "agentName": "Nhận diện Mẫu hình (Pattern Recognition)",
+          "stance": "SHORT",
+          "confidence": 60,
+          "thesis": "Mẫu hình nến hiện tại: Nhấn chìm tăng (Bullish Engulfing). Độ rộng Bollinger: 5.89%.",
+          "evidence": [
+            "BOS: KHÔNG · CHoCH: KHÔNG"
+          ],
+          "counterEvidence": [
+            "Mẫu hình giá đơn lẻ dễ thất bại nếu thiếu xác nhận khối lượng và bối cảnh xu hướng."
+          ],
+          "invalidationCondition": "Đóng nến phủ nhận hoàn toàn biên độ nến tín hiệu.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_10_MACRO",
+          "agentCode": "AG-10",
+          "agentName": "Vĩ mô & Liên tài sản (Macro & Cross-Asset)",
+          "stance": "WAIT",
+          "confidence": 50,
+          "thesis": "Đánh giá gián tiếp tác động thanh khoản vĩ mô qua biến động BTC và tin tức chính sách.",
+          "evidence": [
+            "Dữ liệu trực tiếp DXY/US10Y/SPX chưa nối API riêng; chỉ sử dụng bối cảnh tin tức vĩ mô."
+          ],
+          "counterEvidence": [
+            "Các đợt công bố CPI/FOMC có thể làm tăng tương quan ngắn hạn với Nasdaq."
+          ],
+          "invalidationCondition": "Biến động lãi suất hoặc USD tăng sốc ngoài dự báo.",
+          "dataAvailable": false,
+          "dataNote": "Chưa nối nguồn dữ liệu DXY/Yields trực tiếp."
+        },
+        {
+          "agentId": "AGENT_12_CONTRARIAN",
+          "agentCode": "AG-12",
+          "agentName": "Phản biện Ngược (Contrarian Devil’s Advocate)",
+          "stance": "LONG",
+          "confidence": 64,
+          "thesis": "Phản biện kịch bản SHORT: vùng cầu 60390.65 có thể kích hoạt Short Squeeze.",
+          "evidence": [
+            "ATR%: 0.73%",
+            "Mean Reversion Z-Score: -0.43"
+          ],
+          "counterEvidence": [
+            "Nếu động lượng vượt trội kèm khối lượng lớn, phe phản biện phải nhượng bộ."
+          ],
+          "invalidationCondition": "Giá vượt vùng thanh khoản đối nghịch với volume đột biến.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_13_AUDITOR",
+          "agentCode": "AG-13",
+          "agentName": "Kiểm toán Chiến lược (Strategy Auditor)",
+          "stance": "SHORT",
+          "confidence": 70,
+          "thesis": "Kiểm toán cỡ mẫu n=219 đạt mức cơ bản; cần kiểm tra trượt giá và phí khi thực thi.",
+          "evidence": [
+            "Đã trừ giả định phí & slippage trong kiểm định."
+          ],
+          "counterEvidence": [
+            "Tránh overfitting tham số chỉ báo vào một giai đoạn biến động duy nhất."
+          ],
+          "invalidationCondition": "Chiến lược vi phạm quy tắc Look-ahead hoặc thiếu Stop Loss.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_14_EXECUTION",
+          "agentCode": "AG-14",
+          "agentName": "Chiến lược Thực thi (Execution Intelligence)",
+          "stance": "SHORT",
+          "confidence": 68,
+          "thesis": "Spread hiện tại 0.000%. Khuyến nghị chia lệnh Limit trong Entry Zone để giảm trượt giá.",
+          "evidence": [
+            "ATR=438.08 phù hợp chia TP1/TP2/TP3 theo cấu trúc."
+          ],
+          "counterEvidence": [
+            "Không khớp lệnh Market khi Spread giãn rộng > 0.25%."
+          ],
+          "invalidationCondition": "Thanh khoản sổ lệnh sụt giảm đột ngột.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_11_RISK_GATE",
+          "agentCode": "AG-11",
+          "agentName": "Quản trị Rủi ro Độc lập (Risk Management Gate)",
+          "stance": "WAIT",
+          "confidence": 82,
+          "thesis": "Phán quyết Risk Gate: CHẤP NHẬN TÍN HIỆU. Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+          "evidence": [
+            "ATR%: 0.73%",
+            "Trạng thái dữ liệu: Hợp lệ"
+          ],
+          "counterEvidence": [
+            "Quyền phủ quyết của Risk Gate là tối cao để bảo vệ Drawdown."
+          ],
+          "invalidationCondition": "Chỉ mở khóa khi R:R >= 1.5 và biến động trong ngưỡng an toàn.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_15_SYNTHESIS",
+          "agentCode": "AG-15",
+          "agentName": "Tổng chỉ huy Tổng hợp (Final Synthesis Commander)",
+          "stance": "SHORT",
+          "confidence": 70,
+          "thesis": "Tổng hợp 14 tác nhân độc lập: Quyết định sơ bộ SHORT dưới sự kiểm soát của Risk Gate (CHẤP NHẬN TÍN HIỆU).",
+          "evidence": [
+            "Đã loại bỏ trùng lặp luận điểm kỹ thuật và áp dụng trọng số rủi ro."
+          ],
+          "counterEvidence": [
+            "Luôn tồn tại rủi ro bất định vĩ mô ngoài dữ liệu lịch sử."
+          ],
+          "invalidationCondition": "Vi phạm Stop Loss hoặc Risk Gate kích hoạt cảnh báo.",
+          "dataAvailable": true
+        }
+      ],
+      "rounds": [
+        {
+          "roundNumber": 1,
+          "titleVi": "Đánh giá Cấu trúc Giá & Động lượng Đa khung Thời gian",
+          "timestamp": 1795829889127,
+          "participants": [
+            "AG-01",
+            "AG-02",
+            "AG-03"
+          ],
+          "summary": "Vòng 1 ghi nhận sự đối đầu trực diện giữa cấu trúc HH/HL kèm nến Bullish Engulfing trên 1h với toàn bộ hệ thống đường trung bình động, MACD và trendScore âm trên cả hai khung 1h và 4h.",
+          "conflicts": [
+            {
+              "topic": "Mâu thuẫn giữa cấu trúc HH/HL và điểm số xu hướng âm sâu",
+              "sideA": "AG-01 (Cấu trúc 1h TĂNG HH/HL và Bullish Engulfing ủng hộ hồi phục kỹ thuật).",
+              "sideB": "AG-02 & AG-03 (Giá dưới EMA21/EMA50/VWAP, trendScore 1h -72 và 4h -74 ủng hộ SHORT).",
+              "severity": "CAO"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-01",
+              "agentName": "Chuyên gia Cấu trúc Giá",
+              "action": "CẢNH BÁO TRUNG LẬP",
+              "argument": "Trên khung 1h, giá đang giao dịch tại 60199.99 với cấu trúc chính vẫn được ghi nhận là TĂNG (HH/HL) và vừa xuất hiện mẫu hình nến Nhấn chìm tăng (Bullish Engulfing). Đây là tín hiệu cản trở việc mở vị thế SHORT đuổi ngay lập tức."
+            },
+            {
+              "agentCode": "AG-02",
+              "agentName": "Chuyên gia Động lượng Kỹ thuật",
+              "action": "ỦNG HỘ SHORT",
+              "argument": "Bất chấp mẫu hình nến 1h, giá 60199.99 vẫn nằm hoàn toàn dưới EMA21 (60335.2816), EMA50 (60473.5982) và VWAP (60717.0811). ADX14 đạt 32.9 cho thấy xu hướng có lực, MACD Histogram âm -56.8619, RSI14 ở mức 45.9 và trendScore đạt -72 đều xác nhận phe bán đang kiểm soát động lượng."
+            },
+            {
+              "agentCode": "AG-03",
+              "agentName": "Chuyên gia Đa khung Thời gian",
+              "action": "ỦNG HỘ SHORT",
+              "argument": "Khung thời gian lớn 4h đang ở trạng thái ĐI NGANG (RANGE) nhưng trendScore âm nặng ở mức -74. Sự đồng thuận âm giữa trendScore 4h (-74) và 1h (-72) tạo áp lực đè lên nhịp hồi của khung 1h."
+            }
+          ]
+        },
+        {
+          "roundNumber": 2,
+          "titleVi": "Phân tích Phái sinh, Thanh khoản & Xác suất Định lượng",
+          "timestamp": 1795829889127,
+          "participants": [
+            "AG-04",
+            "AG-05",
+            "AG-06"
+          ],
+          "summary": "Dữ liệu phái sinh với tỷ lệ Long/Short 2.9667 và xác suất định lượng bearProb 50% củng cố luận điểm SHORT, nhưng thanh khoản vùng 60390.65 cần được lưu ý làm điểm vào tối ưu.",
+          "conflicts": [
+            {
+              "topic": "Rủi ro quét thanh khoản ngược trước khi đi đúng xu hướng",
+              "sideA": "AG-04 & AG-06 (Tỷ lệ Long/Short 2.9667 và bearProb 50% ủng hộ kịch bản giảm giá).",
+              "sideB": "AG-05 (Chưa có quét thanh khoản sweep = KHÔNG, buyPools sát trên đầu tại 61006 và 61126.33).",
+              "severity": "TRUNG BÌNH"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-04",
+              "agentName": "Chuyên gia Phái sinh & Đòn bẩy",
+              "action": "ỦNG HỘ SHORT",
+              "argument": "Open Interest đạt 5,907,333,131 USD cùng tỷ lệ Long/Short lên tới 2.9667 và funding dương nhẹ 0.008%. Khi đám đông đang nghiêng quá mạnh về phe Long trong bối cảnh giá giảm 0.905% trong 24h, thị trường dễ xảy ra áp lực thanh lý chuỗi về phía dưới."
+            },
+            {
+              "agentCode": "AG-05",
+              "agentName": "Chuyên gia Thanh khoản & Bẫy giá",
+              "action": "THẬN TRỌNG",
+              "argument": "Dữ liệu cho thấy chưa có nhịp quét thanh khoản (sweep: KHÔNG) và rủi ro bẫy giá hiện ở mức THẤP. Tuy nhiên, vùng sellPools gần nhất nằm ở 60390.65 (ngay trên giá hiện tại) và vùng sâu hơn ở 58792.37, trong khi buyPools nằm ở 61006 và 61126.33. Cần đề phòng nhịp kéo lên chạm 60390.65 trước khi giảm."
+            },
+            {
+              "agentCode": "AG-06",
+              "agentName": "Chuyên gia Thống kê Định lượng",
+              "action": "ỦNG HỘ SHORT",
+              "argument": "Mô hình định lượng với cỡ mẫu 219 quan sát trong trạng thái biến động BÌNH THƯỜNG (annualizedVolPct 75.3%) cho xác suất giảm bearProb đạt 50%, vượt trội đáng kể so với xác suất tăng bullProb chỉ ở mức 36%."
+            }
+          ]
+        },
+        {
+          "roundNumber": 3,
+          "titleVi": "Đánh giá Tâm lý Thị trường, Tin tức & Hành vi Cá voi",
+          "timestamp": 1795829889128,
+          "participants": [
+            "AG-07",
+            "AG-08",
+            "AG-09"
+          ],
+          "summary": "Yếu tố tâm lý ở mức Sợ hãi cực độ (10) và thông tin cá voi gom BTC tạo ra lực cản tâm lý đáng kể đối với các vị thế bán khống.",
+          "conflicts": [
+            {
+              "topic": "Tâm lý Sợ hãi cực độ và hành vi cá voi chống lại xu hướng kỹ thuật",
+              "sideA": "AG-07 & AG-09 (Fear & Greed = 10 Sợ hãi cực độ và tin cá voi gom BTC thường báo hiệu lực đỡ).",
+              "sideB": "AG-08 (Tin tức giá BTC từng rơi dưới 59K cho thấy áp lực bán hiện hữu và tâm lý yếu có thể kéo dài).",
+              "severity": "CAO"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-07",
+              "agentName": "Chuyên gia Tâm lý Thị trường",
+              "action": "PHẢN ĐỐI SHORT",
+              "argument": "Chỉ số Fear & Greed đang ở mức 10 (Sợ hãi cực độ). Trong lịch sử giao dịch ngắn hạn, bán khống khi tâm lý thị trường đã cực kỳ bi quan tiềm ẩn rủi ro bật tăng bất ngờ do lực chốt lời của phe bán."
+            },
+            {
+              "agentCode": "AG-08",
+              "agentName": "Chuyên gia Tin tức & Vĩ mô",
+              "action": "TRUNG LẬP",
+              "argument": "Các đầu báo mang tính trung tính đến chưa rõ xu hướng trực tiếp: giá Bitcoin giảm dưới 59K trong bối cảnh chứng khoán công nghệ hồi phục, Franklin Templeton thêm HYPE vào ETF chỉ số crypto, và Binance chuẩn bị chương trình IPO token hóa. Chưa có chất xúc tác tin tức tích cực rõ ràng đủ mạnh cho riêng BTC."
+            },
+            {
+              "agentCode": "AG-09",
+              "agentName": "Chuyên gia Dòng tiền & Cá voi",
+              "action": "CẢNH BÁO LONG NGẦM",
+              "argument": "Tiêu đề tin tức ghi nhận cá voi Bitcoin đang tích lũy thêm BTC dù biên lợi nhuận thu hẹp. Dòng tiền lớn gom hàng âm thầm trong vùng sợ hãi cực độ là yếu tố cản trở đà giảm sâu bền vững."
+            }
+          ]
+        },
+        {
+          "roundNumber": 4,
+          "titleVi": "Tranh luận Phản biện Chéo & Kiểm định Tín hiệu Nến",
+          "timestamp": 1795829889128,
+          "participants": [
+            "AG-12",
+            "AG-10",
+            "AG-02"
+          ],
+          "summary": "AG-12 đưa ra phản biện sắc bén về nguy cơ short squeeze từ Bullish Engulfing và tâm lý quá bán, trong khi phe kỹ thuật bảo vệ lập luận xu hướng giảm vẫn chi phối dưới các đường EMA.",
+          "conflicts": [
+            {
+              "topic": "Giá trị thực tế của mẫu hình Bullish Engulfing dưới hệ thống EMA",
+              "sideA": "AG-12 & AG-10 (Bullish Engulfing tại vùng sợ hãi cực độ 10 là tín hiệu đảo chiều ngắn hạn).",
+              "sideB": "AG-02 (Nến tăng chưa vượt qua được EMA21 tại 60335.2816 nên chỉ là nhịp hồi trong xu hướng giảm).",
+              "severity": "CAO"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-12",
+              "agentName": "Chuyên gia Phản biện Contrarian",
+              "action": "PHẢN BIỆN MẠNH",
+              "argument": "Việc mở SHORT ngay lúc này là đi ngược lại cấu trúc HH/HL của khung 1h, bỏ qua mẫu hình Bullish Engulfing vừa hình thành và bán tháo ngay tại mức Fear & Greed = 10. Nếu cá voi thực sự đang hấp thụ cung, một nhịp short squeeze hướng lên các vùng buyPools 61006 và 61126.33 sẽ quét sạch vị thế SHORT thiếu kiên nhẫn."
+            },
+            {
+              "agentCode": "AG-10",
+              "agentName": "Chuyên gia Mô hình Nến",
+              "action": "ỦNG HỘ HỒI KỸ THUẬT",
+              "argument": "Mẫu hình Nhấn chìm tăng (Bullish Engulfing) trên khung 1h cho thấy lực cầu đã xuất hiện ở vùng giá thấp gần 60199.99. Tuy nhiên, mẫu hình này cần giá vượt EMA21 (60335.2816) để xác nhận hoàn toàn."
+            },
+            {
+              "agentCode": "AG-02",
+              "agentName": "Chuyên gia Động lượng Kỹ thuật",
+              "action": "GIỮ QUAN ĐIỂM SHORT",
+              "argument": "Một cây nến Nhấn chìm tăng đơn lẻ khi MACD Histogram vẫn âm sâu (-56.8619) và giá nằm dưới cả EMA21, EMA50 lẫn VWAP thường chỉ là nhịp kiểm tra lại kháng cự động trước khi tiếp diễn xu hướng giảm."
+            }
+          ]
+        },
+        {
+          "roundNumber": 5,
+          "titleVi": "Kiểm toán Dữ liệu & Vi cấu trúc Thực thi",
+          "timestamp": 1795829889128,
+          "participants": [
+            "AG-13",
+            "AG-14",
+            "AG-05"
+          ],
+          "summary": "Chất lượng dữ liệu LIVE và vi cấu trúc thị trường với spread 0%, khối lượng giao dịch 1.25 tỷ USD được xác nhận đủ điều kiện giao dịch an toàn.",
+          "conflicts": [
+            {
+              "topic": "Mức độ tin cậy của dữ liệu và thực thi lệnh",
+              "sideA": "AG-13 & AG-14 (Dữ liệu LIVE, spread 0%, thanh khoản 1.25 tỷ USD đảm bảo khớp lệnh chuẩn).",
+              "sideB": "AG-05 (Vẫn cần thận trọng với độ nhiễu quanh vùng 60390.65).",
+              "severity": "THẤP"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-13",
+              "agentName": "Chuyên gia Kiểm toán Dữ liệu",
+              "action": "XÁC NHẬN ĐẠT CHUẨN",
+              "argument": "Trạng thái dữ liệu là LIVE với khối lượng 24h đạt 1,250,615,164 USD và Open Interest 5,907,333,131 USD. Không phát hiện sai lệch hay thiếu hụt số liệu đầu vào."
+            },
+            {
+              "agentCode": "AG-14",
+              "agentName": "Chuyên gia Vi cấu trúc Thị trường",
+              "action": "XÁC NHẬN ĐẠT CHUẨN",
+              "argument": "Mức chênh lệch giá (spreadPct) bằng 0% cùng ATR% 1h ở mức 0.73% cho thấy điều kiện thanh khoản thực thi lệnh rất tốt, chi phí trượt giá thấp."
+            },
+            {
+              "agentCode": "AG-05",
+              "agentName": "Chuyên gia Thanh khoản & Bẫy giá",
+              "action": "BỔ SUNG ĐIỀU KIỆN",
+              "argument": "Với spread 0% và atrPct 0.73%, việc đặt lệnh giới hạn hoặc chờ phản ứng quanh kháng cự EMA21 (60335.2816) và vùng 60390.65 sẽ tối ưu hơn mua bán đuổi."
+            }
+          ]
+        },
+        {
+          "roundNumber": 6,
+          "titleVi": "Thẩm định Quản trị Rủi ro & Tỷ lệ R:R",
+          "timestamp": 1795829889128,
+          "participants": [
+            "AG-11",
+            "AG-06",
+            "AG-12"
+          ],
+          "summary": "AG-11 thông qua phương án SHORT nhờ R:R 2.4 và biến động ATR% thấp (0.73%), nhưng yêu cầu tuân thủ kỷ luật cắt lỗ chặt trên VWAP do rủi ro từ các tín hiệu đảo chiều ngắn hạn.",
+          "conflicts": [
+            {
+              "topic": "Đánh giá rủi ro lợi nhuận giữa ngưỡng R:R 2.4 và rủi ro đảo chiều ngắn hạn",
+              "sideA": "AG-11 & AG-06 (R:R 2.4 đạt chuẩn, preliminaryGate chấp nhận tín hiệu với điểm tin cậy 72).",
+              "sideB": "AG-12 (Mâu thuẫn chỉ báo đòi hỏi siết chặt điểm dừng lỗ và điều kiện vào lệnh).",
+              "severity": "TRUNG BÌNH"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-11",
+              "agentName": "Chuyên gia Quản trị Rủi ro",
+              "action": "CHẤP NHẬN CÓ ĐIỀU KIỆN",
+              "argument": "Cổng sơ bộ ghi nhận R:R đạt 2.4, trạng thái CHẤP NHẬN TÍN HIỆU với điểm tin cậy 72. Biến động atrPct chỉ 0.73% và volatilityRegime ở mức BÌNH THƯỜNG giúp kiểm soát dừng lỗ hợp lý. Tuy nhiên, do có mâu thuẫn từ nến Bullish Engulfing và Fear & Greed = 10, vị thế SHORT chỉ được phép kích hoạt khi giá không vượt lại được EMA21/EMA50 và đặt dừng lỗ chặt trên VWAP (60717.0811)."
+            },
+            {
+              "agentCode": "AG-06",
+              "agentName": "Chuyên gia Thống kê Định lượng",
+              "action": "ĐỒNG THUẬN",
+              "argument": "Với bearProb 50% và R:R 2.4, kỳ vọng toán học của lệnh SHORT vẫn dương ngay cả khi có xác suất nhiễu ngắn hạn."
+            },
+            {
+              "agentCode": "AG-12",
+              "agentName": "Chuyên gia Phản biện Contrarian",
+              "action": "CẢNH BÁO RỦI RO",
+              "argument": "Cảnh báo mức độ tin cậy 72 không đồng nghĩa chắc chắn thắng. Nếu giá phá lên trên 60717.0811, phe SHORT bắt buộc phải cắt lỗ dứt khoát để tránh bị cuốn vào nhịp quét lên 61006 - 61126.33."
+            }
+          ]
+        },
+        {
+          "roundNumber": 7,
+          "titleVi": "Tổng hợp Hội đồng & Ra quyết định Cuối cùng",
+          "timestamp": 1795829889128,
+          "participants": [
+            "AG-15",
+            "AG-11",
+            "AG-01"
+          ],
+          "summary": "Hội đồng chốt hướng giao dịch SHORT với tỷ lệ 9 đồng thuận và 6 phản đối/thận trọng, kèm đầy đủ điều kiện xác nhận và ngưỡng vô hiệu hóa cụ thể.",
+          "conflicts": [
+            {
+              "topic": "Phân định quyết định cuối cùng và kịch bản hành động",
+              "sideA": "Phe đa số 9 chuyên gia (Ủng hộ SHORT theo xu hướng dưới EMA/VWAP, R:R 2.4, L/S 2.9667).",
+              "sideB": "Phe thiểu số 6 chuyên gia (Phản đối/Thận trọng do HH/HL, Bullish Engulfing, F&G 10).",
+              "severity": "TRUNG BÌNH"
+            }
+          ],
+          "entries": [
+            {
+              "agentCode": "AG-15",
+              "agentName": "Điều phối viên Hội đồng",
+              "action": "CHỐT QUYẾT ĐỊNH SHORT",
+              "argument": "Tổng hợp ý kiến 15 chuyên gia: 9 chuyên gia ủng hộ SHORT dựa trên trendScore 1h (-72) và 4h (-74), giá dưới toàn bộ EMA21/EMA50/VWAP, ADX14 (32.9), MACD âm (-56.8619), bearProb (50%), tỷ lệ Long/Short (2.9667) và R:R 2.4. 6 chuyên gia giữ quan điểm thận trọng hoặc phản đối dựa trên cấu trúc HH/HL, nến Bullish Engulfing và Fear & Greed = 10."
+            },
+            {
+              "agentCode": "AG-11",
+              "agentName": "Chuyên gia Quản trị Rủi ro",
+              "action": "XÁC NHẬN KỶ LUẬT",
+              "argument": "Quyết định cuối cùng là SHORT với điều kiện kiểm soát rủi ro nghiêm ngặt: theo dõi phản ứng tại vùng 60335.2816 - 60390.65, vô hiệu hóa ngay nếu giá đóng nến 1h trên VWAP 60717.0811."
+            },
+            {
+              "agentCode": "AG-01",
+              "agentName": "Chuyên gia Cấu trúc Giá",
+              "action": "GHI NHẬN HỖ TRỢ",
+              "argument": "Lưu ý theo dõi sát phản ứng giá nếu tiến về vùng thanh khoản sellPool 58792.37, nơi có thể xuất hiện lực mua phòng thủ của cá voi."
+            }
+          ]
+        }
+      ],
+      "unresolvedRisks": [
+        "Tâm lý thị trường đang ở mức Sợ hãi cực độ (Fear & Greed = 10) dễ gây ra các nhịp bật tăng ngắn hạn bất ngờ.",
+        "Khung 1h vẫn tồn tại cấu trúc HH/HL và mẫu hình nến Nhấn chìm tăng (Bullish Engulfing) chưa bị phủ nhận hoàn toàn.",
+        "Thông tin cá voi tiếp tục tích lũy BTC dù biên lợi nhuận thu hẹp có thể tạo lực đỡ mạnh quanh vùng 58792.37.",
+        "Khung 4h đang ở trạng thái ĐI NGANG (RANGE), có thể tạo ra các nhịp giằng co hai chiều trong biên độ rộng."
+      ],
+      "finalSignal": {
+        "signalId": "SIG-BTC-1H-MWZQQYQV",
+        "strategyId": "STR-MULTI-TIMEFRAME_CONFLUENCE",
+        "strategyName": "Multi-Timeframe Confluence",
+        "asset": "BTC",
+        "symbol": "BTCUSDT",
+        "exchange": "Binance",
+        "detectedAt": 1795829889127,
+        "referencePrice": 60199.99,
+        "direction": "SHORT",
+        "timeframe": "1h",
+        "entryZone": {
+          "min": 60079.6,
+          "max": 60397.1
+        },
+        "stopLoss": 61159.3,
+        "takeProfit1": 58856.9,
+        "takeProfit2": 58028,
+        "takeProfit3": 57015,
+        "riskReward": 2.4,
+        "riskLevel": "TRUNG BÌNH",
+        "estimatedProbabilityPct": 50,
+        "confidenceScore": 72,
+        "confidenceBreakdown": {
+          "dataQuality": 15,
+          "multiTimeframe": 15,
+          "technicalStructure": 14,
+          "quantitativeEvidence": 10,
+          "liquidityEvidence": 6,
+          "derivativesConfirmation": 10,
+          "sentimentMacro": 2,
+          "contrarianPenalty": 0,
+          "riskGateAdjustment": 0
+        },
+        "qualityTier": "S3",
+        "isModelCalibrated": false,
+        "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+        "sampleSize": 219,
+        "agreeingAgents": 9,
+        "opposingAgents": 6,
+        "mainThesis": "Hội đồng thống nhất ưu tiên kịch bản SHORT theo xu hướng động lượng suy yếu trên cả hai khung 1h (trendScore -72) và 4h (trendScore -74). Giá hiện tại (60199.99) đang giao dịch dưới toàn bộ EMA21 (60335.2816), EMA50 (60473.5982) và VWAP (60717.0811), kết hợp xác suất giảm định lượng áp đảo (50% so với 36% tăng), ADX14 đạt 32.9 xác nhận xu hướng rõ rệt, và tỷ lệ Long/Short quá lệch về phe mua (2.9667) tạo động lực thanh lý xuống vùng thanh khoản 58792.37 với tỷ lệ R:R đạt 2.4.",
+        "contrarianThesis": "Phe phản biện (AG-12) cảnh báo vị thế SHORT hiện tại đối mặt rủi ro hồi phục kỹ thuật mạnh khi tâm lý thị trường đang ở mức Sợ hãi cực độ (Fear & Greed = 10), cấu trúc 1h vẫn ghi nhận đỉnh cao hơn/đáy cao hơn (HH/HL) kèm mẫu hình nến Nhấn chìm tăng (Bullish Engulfing), và tin tức ghi nhận cá voi vẫn tích lũy BTC bất chấp biên lợi nhuận thu hẹp.",
+        "confirmationConditions": [
+          "Giá 1h duy trì nằm dưới vùng kháng cự động EMA21 (60335.2816) và EMA50 (60473.5982) cũng như VWAP (60717.0811).",
+          "Áp lực bán tiếp tục giữ MACD Histogram âm (-56.8619) và chỉ số RSI14 (45.9) không vượt lên trên ngưỡng 50.",
+          "Giá bị từ chối tại vùng thanh khoản gần 60390.65 hoặc phá vỡ đáy ngắn hạn để kích hoạt lực thanh lý từ tỷ lệ Long/Short cao (2.9667) hướng về vùng 58792.37."
+        ],
+        "invalidationConditions": [
+          "Giá đóng nến 1h vượt lên trên VWAP (60717.0811) kèm khối lượng tăng, phá bỏ cấu trúc suy yếu ngắn hạn.",
+          "Giá quét lên các vùng buyPools tại 61006 và 61126.33, làm vô hiệu hóa kịch bản giảm giá.",
+          "Động lượng đảo chiều khiến MACD Histogram chuyển dương và RSI14 vượt dứt khoát ngưỡng 50."
+        ],
+        "riskGateVerdict": "CHẤP NHẬN TÍN HIỆU",
+        "riskGateNotes": "Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+        "status": "Mới phát hiện",
+        "dataFreshnessSec": 8,
+        "dataCompletenessPct": 100,
+        "mfePct": 0,
+        "maePct": 0,
+        "lastCheckedPrice": 60199.99,
+        "lastCheckedAt": 1795829889127
+      }
+    },
+    {
+      "sessionId": "DEB-BTC-MWZQNQR1",
+      "symbol": "BTCUSDT",
+      "timeframe": "1h",
+      "mode": "full_debate",
+      "startedAt": 1795829722329,
+      "completedAt": 1795829738797,
+      "aiEngine": "GEMINI_MULTI_AGENT",
+      "aiStatusMessage": "Đã hoàn tất điều phối Gemini Multi-Agent dựa trên dữ liệu thị trường thực tế.",
+      "agentReports": [
+        {
+          "agentId": "AGENT_01_MARKET_INTEL",
+          "agentCode": "AG-01",
+          "agentName": "Tình báo Thị trường (Market Intelligence)",
+          "stance": "WAIT",
+          "confidence": 65,
+          "thesis": "BTC biến động 24h đạt -0.84% với thanh khoản $1250.6M.",
+          "evidence": [
+            "Biên độ 24h: 58,792.37 – 62,248.91"
+          ],
+          "counterEvidence": [
+            "Cần đối chiếu tương quan với BTC trước khi mở rộng rủi ro Altcoin."
+          ],
+          "invalidationCondition": "Đảo chiều dòng tiền toàn thị trường hoặc BTC mất hỗ trợ H4.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_02_TECHNICAL",
+          "agentCode": "AG-02",
+          "agentName": "Phân tích Kỹ thuật (Technical Analysis)",
+          "stance": "SHORT",
+          "confidence": 69,
+          "thesis": "Cấu trúc TĂNG (HH/HL) trên khung 1h, RSI14=46.3, ADX=32.9.",
+          "evidence": [
+            "EMA9/21/50: 60042.88 / 60337.00 / 60474.34",
+            "VWAP: 60717.28 · Nến: Nhấn chìm tăng (Bullish Engulfing)",
+            "Khung lớn (4h): ĐI NGANG (RANGE)"
+          ],
+          "counterEvidence": [
+            "Kiểm tra khả năng phân kỳ khi RSI tiến vào vùng quá mua/quá bán."
+          ],
+          "invalidationCondition": "Phá vỡ EMA50 (60474.34) ngược chiều xu hướng.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_03_QUANT",
+          "agentCode": "AG-03",
+          "agentName": "Nghiên cứu Định lượng (Quantitative Research)",
+          "stance": "WAIT",
+          "confidence": 68,
+          "thesis": "Biến động năm hóa 75.3% (BÌNH THƯỜNG), Momentum Z=0.26, MeanRev Z=-0.41.",
+          "evidence": [
+            "Xác suất tiếp diễn tăng lịch sử: 36% | Giảm: 50% (n=219)",
+            "Sharpe ước tính: -1.77 · Expectancy: 0.5R"
+          ],
+          "counterEvidence": [
+            "Xác suất dựa trên cửa sổ nến gần nhất, không phải cam kết tương lai."
+          ],
+          "invalidationCondition": "Biến động vượt 2.5 độ lệch chuẩn làm lệch phân phối lợi suất.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_04_SMART_MONEY",
+          "agentCode": "AG-04",
+          "agentName": "Dòng tiền Thông minh & Thanh khoản (Smart Money)",
+          "stance": "WAIT",
+          "confidence": 62,
+          "thesis": "Quét thanh khoản: KHÔNG. Rủi ro bẫy: THẤP.",
+          "evidence": [
+            "Buy-side Pools: 61126.33, 61006.00, 62248.91",
+            "Sell-side Pools: 60390.65, 58792.37, 59580.00"
+          ],
+          "counterEvidence": [
+            "Không suy diễn giao dịch tổ chức nếu không có dữ liệu Order Flow sâu hơn."
+          ],
+          "invalidationCondition": "Giá đóng nến ngoài vùng Order Block ngược hướng.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_05_DERIVATIVES",
+          "agentCode": "AG-05",
+          "agentName": "Tình báo Phái sinh (Derivatives Intelligence)",
+          "stance": "SHORT",
+          "confidence": 66,
+          "thesis": "Funding Rate 0.0081%/8h, OI ~$5908.5M, L/S=2.9667.",
+          "evidence": [
+            "Mark/Index chênh lệch kiểm soát tốt"
+          ],
+          "counterEvidence": [
+            "Theo dõi biến động OI đột biến quanh vùng thanh khoản."
+          ],
+          "invalidationCondition": "Funding đảo chiều cực đoan > ±0.08% kèm OI sụt giảm nhanh.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_06_ONCHAIN",
+          "agentCode": "AG-06",
+          "agentName": "Tình báo On-chain (On-Chain Intelligence)",
+          "stance": "WAIT",
+          "confidence": 52,
+          "thesis": "Đã kết nối dữ liệu mạng BTC thực tế (Mempool.space & Blockchain.info). Các chỉ số dòng tiền sàn (MVRV, SOPR, Exchange Netflow) cần API Glassnode/CryptoQuant nên hệ thống KHÔNG giả lập.",
+          "evidence": [
+            "Dữ liệu mạng BTC Mempool/Hashrate đang hoạt động."
+          ],
+          "counterEvidence": [
+            "Không có dữ liệu Exchange Netflow/MVRV thời gian thực cho Altcoin."
+          ],
+          "invalidationCondition": "Cần bổ sung API Glassnode/CryptoQuant để kích hoạt trọng số On-chain.",
+          "dataAvailable": true,
+          "dataNote": "Chỉ dùng dữ liệu thật, không giả lập MVRV/SOPR."
+        },
+        {
+          "agentId": "AGENT_07_NEWS_GEO",
+          "agentCode": "AG-07",
+          "agentName": "Tin tức & Địa chính trị (News & Geopolitical)",
+          "stance": "WAIT",
+          "confidence": 58,
+          "thesis": "Đã quét 6 tin mới nhất. Tin nổi bật: \"Franklin Templeton makes room for HYPE in crypto index ETF\".",
+          "evidence": [
+            "[TÍCH CỰC] Franklin Templeton makes room for HYPE in crypto index ETF (259 phút trước)",
+            "[CHƯA RÕ] Bitcoin whales pile into BTC despite shrinking profit cushion (371 phút trước)"
+          ],
+          "counterEvidence": [
+            "Tin tức RSS phản ánh truyền thông đại chúng, có độ trễ so với giá."
+          ],
+          "invalidationCondition": "Xuất hiện tin khẩn cấp từ SEC/Fed hoặc sự cố sàn giao dịch.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_08_SENTIMENT",
+          "agentCode": "AG-08",
+          "agentName": "Tâm lý Thị trường (Sentiment Intelligence)",
+          "stance": "WAIT",
+          "confidence": 60,
+          "thesis": "Chỉ số Fear & Greed: 10/100. Tránh FOMO khi quá tham lam hoặc bán tháo khi hoảng loạn.",
+          "evidence": [
+            "Fear & Greed Index thực tế: 10"
+          ],
+          "counterEvidence": [
+            "Tâm lý cực đoan có thể kéo dài trong xu hướng mạnh."
+          ],
+          "invalidationCondition": "Tâm lý chuyển sang Panic (<18) hoặc Euphoria (>85).",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_09_PATTERN",
+          "agentCode": "AG-09",
+          "agentName": "Nhận diện Mẫu hình (Pattern Recognition)",
+          "stance": "SHORT",
+          "confidence": 60,
+          "thesis": "Mẫu hình nến hiện tại: Nhấn chìm tăng (Bullish Engulfing). Độ rộng Bollinger: 5.88%.",
+          "evidence": [
+            "BOS: KHÔNG · CHoCH: KHÔNG"
+          ],
+          "counterEvidence": [
+            "Mẫu hình giá đơn lẻ dễ thất bại nếu thiếu xác nhận khối lượng và bối cảnh xu hướng."
+          ],
+          "invalidationCondition": "Đóng nến phủ nhận hoàn toàn biên độ nến tín hiệu.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_10_MACRO",
+          "agentCode": "AG-10",
+          "agentName": "Vĩ mô & Liên tài sản (Macro & Cross-Asset)",
+          "stance": "WAIT",
+          "confidence": 50,
+          "thesis": "Đánh giá gián tiếp tác động thanh khoản vĩ mô qua biến động BTC và tin tức chính sách.",
+          "evidence": [
+            "Dữ liệu trực tiếp DXY/US10Y/SPX chưa nối API riêng; chỉ sử dụng bối cảnh tin tức vĩ mô."
+          ],
+          "counterEvidence": [
+            "Các đợt công bố CPI/FOMC có thể làm tăng tương quan ngắn hạn với Nasdaq."
+          ],
+          "invalidationCondition": "Biến động lãi suất hoặc USD tăng sốc ngoài dự báo.",
+          "dataAvailable": false,
+          "dataNote": "Chưa nối nguồn dữ liệu DXY/Yields trực tiếp."
+        },
+        {
+          "agentId": "AGENT_12_CONTRARIAN",
+          "agentCode": "AG-12",
+          "agentName": "Phản biện Ngược (Contrarian Devil’s Advocate)",
+          "stance": "LONG",
+          "confidence": 64,
+          "thesis": "Phản biện kịch bản SHORT: vùng cầu 60390.65 có thể kích hoạt Short Squeeze.",
+          "evidence": [
+            "ATR%: 0.73%",
+            "Mean Reversion Z-Score: -0.41"
+          ],
+          "counterEvidence": [
+            "Nếu động lượng vượt trội kèm khối lượng lớn, phe phản biện phải nhượng bộ."
+          ],
+          "invalidationCondition": "Giá vượt vùng thanh khoản đối nghịch với volume đột biến.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_13_AUDITOR",
+          "agentCode": "AG-13",
+          "agentName": "Kiểm toán Chiến lược (Strategy Auditor)",
+          "stance": "SHORT",
+          "confidence": 70,
+          "thesis": "Kiểm toán cỡ mẫu n=219 đạt mức cơ bản; cần kiểm tra trượt giá và phí khi thực thi.",
+          "evidence": [
+            "Đã trừ giả định phí & slippage trong kiểm định."
+          ],
+          "counterEvidence": [
+            "Tránh overfitting tham số chỉ báo vào một giai đoạn biến động duy nhất."
+          ],
+          "invalidationCondition": "Chiến lược vi phạm quy tắc Look-ahead hoặc thiếu Stop Loss.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_14_EXECUTION",
+          "agentCode": "AG-14",
+          "agentName": "Chiến lược Thực thi (Execution Intelligence)",
+          "stance": "SHORT",
+          "confidence": 68,
+          "thesis": "Spread hiện tại 0.000%. Khuyến nghị chia lệnh Limit trong Entry Zone để giảm trượt giá.",
+          "evidence": [
+            "ATR=438.08 phù hợp chia TP1/TP2/TP3 theo cấu trúc."
+          ],
+          "counterEvidence": [
+            "Không khớp lệnh Market khi Spread giãn rộng > 0.25%."
+          ],
+          "invalidationCondition": "Thanh khoản sổ lệnh sụt giảm đột ngột.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_11_RISK_GATE",
+          "agentCode": "AG-11",
+          "agentName": "Quản trị Rủi ro Độc lập (Risk Management Gate)",
+          "stance": "WAIT",
+          "confidence": 82,
+          "thesis": "Phán quyết Risk Gate: CHẤP NHẬN TÍN HIỆU. Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+          "evidence": [
+            "ATR%: 0.73%",
+            "Trạng thái dữ liệu: Hợp lệ"
+          ],
+          "counterEvidence": [
+            "Quyền phủ quyết của Risk Gate là tối cao để bảo vệ Drawdown."
+          ],
+          "invalidationCondition": "Chỉ mở khóa khi R:R >= 1.5 và biến động trong ngưỡng an toàn.",
+          "dataAvailable": true
+        },
+        {
+          "agentId": "AGENT_15_SYNTHESIS",
+          "agentCode": "AG-15",
+          "agentName": "Tổng chỉ huy Tổng hợp (Final Synthesis Commander)",
+          "stance": "SHORT",
+          "confidence": 70,
+          "thesis": "Tổng hợp 14 tác nhân độc lập: Quyết định sơ bộ SHORT dưới sự kiểm soát của Risk Gate (CHẤP NHẬN TÍN HIỆU).",
+          "evidence": [
+            "Đã loại bỏ trùng lặp luận điểm kỹ thuật và áp dụng trọng số rủi ro."
+          ],
+          "counterEvidence": [
+            "Luôn tồn tại rủi ro bất định vĩ mô ngoài dữ liệu lịch sử."
+          ],
+          "invalidationCondition": "Vi phạm Stop Loss hoặc Risk Gate kích hoạt cảnh báo.",
+          "dataAvailable": true
+        }
+      ],
+      "rounds": [
+        {
+          "roundNumber": 1,
+          "titleVi": "Vòng 1: Đánh giá Cấu trúc Giá, Động lượng và Đa khung thời gian (1h vs 4h) (AG-01, AG-02, AG-03, AG-04, AG-15 điều phối — nhận định sơ bộ trước khi có phản biện AG-12 và kiểm định rủi ro AG-11; tổng hợp biểu quyết cuối ở Vòng 7 để ra finalDirection = WAIT dựa trên sự xung đột giữa cấu trúc HH/HL + nến Nhấn chìm tăng + FearGreed 10 với xu hướng giảm dưới EMA/VWAP và TrendScore âm sâu; không khẳng định chắc chắn hướng đi mà chờ xác nhận giá rõ ràng; dữ liệu chất lượng LIVE, spread 0%). Đọc kỹ dữ liệu đầu vào: price 60213.6, EMA21 60336.9998, EMA50 60474.3394, VWAP 60717.2758, MACD -55.6558, ADX 32.9, RSI 46.3, 1h structure TĂNG (HH/HL), pattern Nhấn chìm tăng (Bullish Engulfing), 4h ĐI NGANG (RANGE) trendScore -74, 1h trendScore -60.",
+          "timestamp": 1795829738797,
+          "participants": [],
+          "conflicts": [],
+          "entries": []
+        }
+      ],
+      "unresolvedRisks": [
+        "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+        "Đã kết nối dữ liệu mạng BTC thực tế (Mempool.space & Blockchain.info). Các chỉ số dòng tiền sàn (MVRV, SOPR, Exchange Netflow) cần API Glassnode/CryptoQuant nên hệ thống KHÔNG giả lập.",
+        "Biến động ATR hiện tại: 0.73% trên khung 1h."
+      ],
+      "finalSignal": {
+        "signalId": "SIG-BTC-1H-MWZQNQR0",
+        "strategyId": "STR-MULTI-TIMEFRAME_CONFLUENCE",
+        "strategyName": "Multi-Timeframe Confluence",
+        "asset": "BTC",
+        "symbol": "BTCUSDT",
+        "exchange": "Binance",
+        "detectedAt": 1795829738796,
+        "referencePrice": 60213.6,
+        "direction": "SHORT",
+        "timeframe": "1h",
+        "entryZone": {
+          "min": 60093.2,
+          "max": 60410.7
+        },
+        "stopLoss": 61159.3,
+        "takeProfit1": 58890.9,
+        "takeProfit2": 58074.3,
+        "takeProfit3": 57076.1,
+        "riskReward": 2.4,
+        "riskLevel": "TRUNG BÌNH",
+        "estimatedProbabilityPct": 50,
+        "confidenceScore": 70,
+        "confidenceBreakdown": {
+          "dataQuality": 15,
+          "multiTimeframe": 15,
+          "technicalStructure": 12,
+          "quantitativeEvidence": 10,
+          "liquidityEvidence": 6,
+          "derivativesConfirmation": 10,
+          "sentimentMacro": 2,
+          "contrarianPenalty": 0,
+          "riskGateAdjustment": 0
+        },
+        "qualityTier": "S3",
+        "isModelCalibrated": false,
+        "calibrationNotice": "CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH",
+        "sampleSize": 219,
+        "agreeingAgents": 10,
+        "opposingAgents": 5,
+        "mainThesis": "Áp lực cung tại vùng TĂNG (HH/HL), MACD Histogram âm (-55.6558), xu hướng ngắn hạn nghiêng về điều chỉnh giảm.",
+        "contrarianThesis": "Nếu giá quét đáy 60390.65 và đóng nến rút chân mạnh, kịch bản Short Squeeze sẽ vô hiệu hóa lệnh bán.",
+        "confirmationConditions": [
+          "Đóng nến 1h xác nhận giữ cấu trúc ngoài vùng nhiễu",
+          "Khối lượng giao dịch vượt trung bình 20 phiên khi chạm vùng Entry"
+        ],
+        "invalidationConditions": [
+          "Giá phá vỡ dứt khoát mức Stop Loss 61159.3",
+          "Risk Gate phát hiện đảo chiều đột ngột của Funding/OI hoặc tin tức vĩ mô tiêu cực"
+        ],
+        "riskGateVerdict": "CHẤP NHẬN TÍN HIỆU",
+        "riskGateNotes": "Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.",
+        "status": "Mới phát hiện",
+        "dataFreshnessSec": 0,
+        "dataCompletenessPct": 100,
+        "mfePct": 0,
+        "maePct": 0,
+        "lastCheckedPrice": 60213.6,
+        "lastCheckedAt": 1795829738796
+      }
+    }
+  ],
+  "portfolio": [],
+  "alerts": [
+    {
+      "id": "ALT-SIG-SIG-SOL-1H-MX4MQIBQ",
+      "type": "SIGNAL_CONFIRMATION",
+      "priority": "CAO",
+      "symbol": "SOLUSDT",
+      "title": "Tín hiệu Radar mới: SOLUSDT LONG (S3)",
+      "message": "Khung 1H · Entry 73.5078–73.9476 · R:R 1:2.4 · Conf 82/100",
+      "timestamp": 1796125480274,
+      "acknowledged": false,
+      "suggestedSide": "LONG"
+    },
+    {
+      "id": "ALT-SIG-SIG-BTC-1H-MX4MQIBM",
+      "type": "SIGNAL_CONFIRMATION",
+      "priority": "CAO",
+      "symbol": "BTCUSDT",
+      "title": "Tín hiệu Radar mới: BTCUSDT LONG (S3)",
+      "message": "Khung 1H · Entry 61141–61509 · R:R 1:2.4 · Conf 82/100",
+      "timestamp": 1796125480272,
+      "acknowledged": false,
+      "suggestedSide": "LONG"
+    },
+    {
+      "id": "ALT-SIG-SIG-BNB-1H-MX4MQIBR",
+      "type": "SIGNAL_CONFIRMATION",
+      "priority": "CAO",
+      "symbol": "BNBUSDT",
+      "title": "Tín hiệu Radar mới: BNBUSDT LONG (S3)",
+      "message": "Khung 1H · Entry 563.771–566.611 · R:R 1:2.4 · Conf 88/100",
+      "timestamp": 1796125480270,
+      "acknowledged": false,
+      "suggestedSide": "LONG"
+    },
+    {
+      "id": "ALT-SIG-BTC-1H-MWZQNQR0-SL đạt",
+      "type": "SL_HIT",
+      "priority": "CAO",
+      "symbol": "BTCUSDT",
+      "title": "BTCUSDT: SL đạt",
+      "message": "Tín hiệu SHORT (1h) đã chạm SL đạt tại giá 61,267.",
+      "timestamp": 1796121926904,
+      "acknowledged": false
+    },
+    {
+      "id": "ALT-SIG-BTC-1H-MWZQQYQV-SL đạt",
+      "type": "SL_HIT",
+      "priority": "CAO",
+      "symbol": "BTCUSDT",
+      "title": "BTCUSDT: SL đạt",
+      "message": "Tín hiệu SHORT (1h) đã chạm SL đạt tại giá 61,267.",
+      "timestamp": 1796121926904,
+      "acknowledged": false
+    },
+    {
+      "id": "ALT-SIG-BTC-1H-MWZQNQR0-TP1 đạt",
+      "type": "TP_HIT",
+      "priority": "TRUNG BÌNH",
+      "symbol": "BTCUSDT",
+      "title": "BTCUSDT: TP1 đạt",
+      "message": "Tín hiệu SHORT (1h) đã chạm TP1 đạt tại giá 58,325.6.",
+      "timestamp": 1796066097742,
+      "acknowledged": false
+    },
+    {
+      "id": "ALT-SIG-BTC-1H-MWZQQYQV-TP1 đạt",
+      "type": "TP_HIT",
+      "priority": "TRUNG BÌNH",
+      "symbol": "BTCUSDT",
+      "title": "BTCUSDT: TP1 đạt",
+      "message": "Tín hiệu SHORT (1h) đã chạm TP1 đạt tại giá 58,325.6.",
+      "timestamp": 1796066097742,
+      "acknowledged": false
+    },
+    {
+      "id": "ALT-PAPER-WLFIUSDT-1795961737441-iq0",
+      "type": "TP_HIT",
+      "priority": "CAO",
+      "symbol": "WLFIUSDT",
+      "title": "WLFIUSDT: Chạm Stop Loss",
+      "message": "Đóng lệnh LONG tại $0.016 (PnL: $-190.88).",
+      "timestamp": 1795961737441,
+      "acknowledged": false
+    },
+    {
+      "id": "ALT-SIG-MNT-1H-MX1VP217",
+      "type": "SIGNAL_CONFIRMATION",
+      "priority": "CAO",
+      "symbol": "MNTUSDT",
+      "title": "Phát hiện tín hiệu SHORT MNTUSDT",
+      "message": "Khung 1h · Confidence 76/100 · R:R 2.4 (CHẤP NHẬN TÍN HIỆU)",
+      "timestamp": 1795959130514,
+      "acknowledged": false
+    },
+    {
+      "id": "ALT-SIG-BTC-1H-MWZQNQR0",
+      "type": "SIGNAL_CONFIRMATION",
+      "priority": "CAO",
+      "symbol": "BTCUSDT",
+      "title": "Phát hiện tín hiệu SHORT BTCUSDT",
+      "message": "Khung 1h · Confidence 70/100 · R:R 2.4 (CHẤP NHẬN TÍN HIỆU)",
+      "timestamp": 1795829738798,
+      "acknowledged": true
+    }
+  ],
+  "priceAlertRules": [],
+  "accountEquityUsd": 10000,
+  "paperAccount": {
+    "balanceUsd": 8443.21,
+    "initialBalanceUsd": 10000,
+    "orders": [
+      {
+        "orderId": "PO-MX4KRHWE-PN7",
+        "symbol": "ETHUSDT",
+        "side": "LONG",
+        "orderType": "MARKET",
+        "status": "OPEN",
+        "leverage": 5,
+        "initialQuantity": 4.3547,
+        "remainingQuantity": 4.3547,
+        "entryPrice": 1712.412414,
+        "markPrice": 1710.2,
+        "stopLoss": 1685.99,
+        "originalStopLoss": 1685.99,
+        "takeProfit1": 1742.48,
+        "takeProfit2": 1773.29,
+        "autoBreakeven": true,
+        "breakevenMoved": false,
+        "tp1Filled": false,
+        "peakFavorablePrice": 1713.8,
+        "marginUsedUsd": 1491.41,
+        "feesPaidUsd": 3.7285,
+        "realizedPnlUsd": -3.7285,
+        "unrealizedPnlUsd": -9.63,
+        "unrealizedRoePct": -0.65,
+        "liquidationPrice": 1404.178179,
+        "mfePct": 0.08,
+        "maePct": -0.22,
+        "rMultiple": -0.08,
+        "signalId": "SIG-ETH-1H-MX4KQYRA",
+        "createdAt": 1796122167134,
+        "filledAt": 1796122167134,
+        "events": [
+          {
+            "time": 1796122167134,
+            "label": "Khớp lệnh Market LONG (5x)",
+            "price": 1712.412414
+          }
+        ]
+      },
+      {
+        "orderId": "PO-MX1VXNXB-5PG",
+        "symbol": "WLFIUSDT",
+        "side": "LONG",
+        "orderType": "MARKET",
+        "status": "CLOSED_SL",
+        "leverage": 10,
+        "initialQuantity": 454905.99,
+        "remainingQuantity": 0,
+        "entryPrice": 0.016803,
+        "markPrice": 0.0164,
+        "stopLoss": 0.016449,
+        "originalStopLoss": 0.016449,
+        "takeProfit1": 0.017001,
+        "takeProfit2": 0.017301,
+        "autoBreakeven": true,
+        "breakevenMoved": false,
+        "tp1Filled": false,
+        "peakFavorablePrice": 0.0168,
+        "marginUsedUsd": 0,
+        "feesPaidUsd": 7.5522,
+        "realizedPnlUsd": -190.88,
+        "unrealizedPnlUsd": 0,
+        "unrealizedRoePct": 0,
+        "liquidationPrice": 0.015291,
+        "mfePct": 0,
+        "maePct": -2.4,
+        "rMultiple": -1.14,
+        "signalId": "SIG-WLFI-1H-MX1VX8UG",
+        "createdAt": 1795959532127,
+        "filledAt": 1795959532127,
+        "events": [
+          {
+            "time": 1795959532127,
+            "label": "Khớp lệnh Market LONG (10x)",
+            "price": 0.016803
+          },
+          {
+            "time": 1795961737389,
+            "label": "Chạm Stop Loss",
+            "price": 0.0164
+          }
+        ],
+        "exitPrice": 0.0164,
+        "exitReason": "Chạm Stop Loss",
+        "closedAt": 1795961737389
+      },
+      {
+        "orderId": "PO-MX1VWB05-087",
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "orderType": "MARKET",
+        "status": "CLOSED_MANUAL",
+        "leverage": 10,
+        "initialQuantity": 0.1274,
+        "remainingQuantity": 0,
+        "entryPrice": 59695.216656,
+        "markPrice": 59692.79,
+        "stopLoss": 58767.56,
+        "originalStopLoss": 58767.56,
+        "takeProfit1": 60736.43,
+        "takeProfit2": 61810.35,
+        "autoBreakeven": true,
+        "breakevenMoved": false,
+        "tp1Filled": false,
+        "peakFavorablePrice": 59692.79,
+        "marginUsedUsd": 0,
+        "feesPaidUsd": 7.605,
+        "realizedPnlUsd": -7.91,
+        "unrealizedPnlUsd": 0,
+        "unrealizedRoePct": 0,
+        "liquidationPrice": 54322.647157,
+        "mfePct": 0,
+        "maePct": -0.04,
+        "rMultiple": 0,
+        "createdAt": 1795959468725,
+        "filledAt": 1795959468725,
+        "events": [
+          {
+            "time": 1795959468725,
+            "label": "Khớp lệnh Market LONG (10x)",
+            "price": 59695.216656
+          },
+          {
+            "time": 1795959485342,
+            "label": "Đóng lệnh thủ công (Market)",
+            "price": 59692.79
+          }
+        ],
+        "exitPrice": 59692.79,
+        "exitReason": "Đóng chủ động theo giá thị trường",
+        "closedAt": 1795959485342
+      },
+      {
+        "orderId": "PO-MX06XIXZ-MMH",
+        "symbol": "NEARUSDT",
+        "side": "SHORT",
+        "orderType": "MARKET",
+        "status": "CLOSED_MANUAL",
+        "leverage": 5,
+        "initialQuantity": 2498.23,
+        "remainingQuantity": 0,
+        "entryPrice": 3.016397,
+        "markPrice": 2.977,
+        "stopLoss": 3.0612,
+        "originalStopLoss": 3.0612,
+        "takeProfit1": 2.9617,
+        "takeProfit2": 2.9074,
+        "autoBreakeven": true,
+        "breakevenMoved": false,
+        "tp1Filled": false,
+        "peakFavorablePrice": 2.974,
+        "marginUsedUsd": 0,
+        "feesPaidUsd": 7.4864,
+        "realizedPnlUsd": 90.94,
+        "unrealizedPnlUsd": 0,
+        "unrealizedRoePct": 0,
+        "liquidationPrice": 3.559348,
+        "mfePct": 1.41,
+        "maePct": -0.12,
+        "rMultiple": 0.88,
+        "signalId": "SIG-NEAR-1H-MX06WMOT",
+        "createdAt": 1795857069095,
+        "filledAt": 1795857069095,
+        "events": [
+          {
+            "time": 1795857069095,
+            "label": "Khớp lệnh Market SHORT (5x)",
+            "price": 3.016397
+          },
+          {
+            "time": 1795958963082,
+            "label": "Đóng lệnh thủ công (Market)",
+            "price": 2.977
+          }
+        ],
+        "exitPrice": 2.977,
+        "exitReason": "Đóng chủ động theo giá thị trường",
+        "closedAt": 1795958963082
+      },
+      {
+        "orderId": "PO-MX06NEC4-YSO",
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "orderType": "MARKET",
+        "status": "CLOSED_MANUAL",
+        "leverage": 5,
+        "initialQuantity": 0.1098,
+        "remainingQuantity": 0,
+        "entryPrice": 59619.841584,
+        "markPrice": 59647.33,
+        "stopLoss": 58711.63,
+        "originalStopLoss": 58711.63,
+        "takeProfit1": 60678.62,
+        "takeProfit2": 61751.53,
+        "autoBreakeven": true,
+        "breakevenMoved": false,
+        "tp1Filled": false,
+        "peakFavorablePrice": 59642.21,
+        "marginUsedUsd": 0,
+        "feesPaidUsd": 6.5477,
+        "realizedPnlUsd": -3.53,
+        "unrealizedPnlUsd": 0,
+        "unrealizedRoePct": 0,
+        "liquidationPrice": 48888.270099,
+        "mfePct": 0.04,
+        "maePct": -0.02,
+        "rMultiple": 0.03,
+        "createdAt": 1795856596564,
+        "filledAt": 1795856596564,
+        "events": [
+          {
+            "time": 1795856596564,
+            "label": "Khớp lệnh Market LONG (5x)",
+            "price": 59619.841584
+          },
+          {
+            "time": 1795856767185,
+            "label": "Đóng lệnh thủ công (Market)",
+            "price": 59647.33
+          }
+        ],
+        "exitPrice": 59647.33,
+        "exitReason": "Đóng chủ động theo giá thị trường",
+        "closedAt": 1795856767185
+      },
+      {
+        "orderId": "PO-MWZRMTF9-BI6",
+        "symbol": "BTCUSDT",
+        "side": "SHORT",
+        "orderType": "MARKET",
+        "status": "CLOSED_MANUAL",
+        "leverage": 5,
+        "initialQuantity": 0.1059,
+        "remainingQuantity": 0,
+        "entryPrice": 60171.9632,
+        "markPrice": 59642.21,
+        "stopLoss": 61089.7,
+        "originalStopLoss": 61089.7,
+        "takeProfit1": 59103.54,
+        "takeProfit2": 58020.17,
+        "autoBreakeven": true,
+        "breakevenMoved": false,
+        "tp1Filled": false,
+        "peakFavorablePrice": 59590.26,
+        "marginUsedUsd": 0,
+        "feesPaidUsd": 6.3442,
+        "realizedPnlUsd": 49.76,
+        "unrealizedPnlUsd": 0,
+        "unrealizedRoePct": 0,
+        "liquidationPrice": 71002.916576,
+        "mfePct": 0.97,
+        "maePct": -0.16,
+        "rMultiple": 0.58,
+        "signalId": "SIG-BTC-1H-MWZQNQR0",
+        "createdAt": 1795831375221,
+        "filledAt": 1795831375221,
+        "events": [
+          {
+            "time": 1795831375221,
+            "label": "Khớp lệnh Market SHORT (5x)",
+            "price": 60171.9632
+          },
+          {
+            "time": 1795856759271,
+            "label": "Đóng lệnh thủ công (Market)",
+            "price": 59642.21
+          }
+        ],
+        "exitPrice": 59642.21,
+        "exitReason": "Đóng chủ động theo giá thị trường",
+        "closedAt": 1795856759271
+      }
+    ]
+  }
+}

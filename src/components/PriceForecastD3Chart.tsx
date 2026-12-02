@@ -1,0 +1,829 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as d3 from 'd3';
+import {
+  AlertTriangle,
+  BellPlus,
+  Bot,
+  Compass,
+  RefreshCw,
+  ShieldCheck,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
+import { PriceForecastPoint, PriceForecastResult, Timeframe } from '../engine/types';
+import { fetchJsonSafe } from '../utils/api';
+import { formatPrice } from '../utils/format';
+import { PriceAlertDraft } from './PriceAlertsManagerView';
+
+interface PriceForecastD3ChartProps {
+  symbol: string;
+  timeframe: Timeframe;
+  onOpenPriceAlert?: (draft: PriceAlertDraft) => void;
+}
+
+function formatAxisTime(ts: number, tf: Timeframe): string {
+  const d = new Date(ts);
+  if (tf === '1d' || tf === '1w') {
+    return d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' });
+  }
+  return d.toLocaleTimeString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+function formatStepOffset(step: number, tf: Timeframe): string {
+  if (step === 0) return 'Hiện tại (0)';
+  const label = tf.toUpperCase();
+  return step > 0 ? `+${step} (${label})` : `${step} (${label})`;
+}
+
+function formatYPriceTick(v: number): string {
+  if (!Number.isFinite(v)) return '0';
+  if (v >= 1000) return `$${Math.round(v).toLocaleString('en-US')}`;
+  if (v >= 10) return `$${v.toFixed(1)}`;
+  if (v >= 1) return `$${v.toFixed(2)}`;
+  if (v >= 0.01) return `$${v.toFixed(4)}`;
+  return `$${v.toFixed(6)}`;
+}
+
+export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
+  symbol,
+  timeframe,
+  onOpenPriceAlert,
+}) => {
+  const [horizonSteps, setHorizonSteps] = useState<12 | 24>(12);
+  const [showScenarios, setShowScenarios] = useState<boolean>(true);
+  const [forecast, setForecast] = useState<PriceForecastResult | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [hovered, setHovered] = useState<{
+    point: PriceForecastPoint;
+    x: number;
+    y: number;
+    width: number;
+  } | null>(null);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [chartWidth, setChartWidth] = useState<number>(880);
+
+  const loadForecast = useCallback(
+    async (sym: string, tf: Timeframe, horizon: 12 | 24, forceRefresh = false) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetchJsonSafe<PriceForecastResult>(
+          `/api/market/price-forecast/${encodeURIComponent(sym)}?timeframe=${tf}&horizon=${horizon}${
+            forceRefresh ? '&refresh=1' : ''
+          }`,
+          undefined,
+          'Không thể tạo dự báo giá ngắn hạn từ AI Agent'
+        );
+        setForecast(res);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Lỗi kết nối AI Agent dự báo giá');
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    void loadForecast(symbol, timeframe, horizonSteps, false);
+  }, [symbol, timeframe, horizonSteps, loadForecast]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      setChartWidth(Math.max(300, Math.floor(el.clientWidth)));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const combinedPoints = useMemo(() => {
+    if (!forecast) return [] as PriceForecastPoint[];
+    const hist = forecast.historicalSeries.slice(0, -1);
+    return [...hist, ...forecast.forecastSeries];
+  }, [forecast]);
+
+  useEffect(() => {
+    const svgEl = svgRef.current;
+    if (
+      !svgEl ||
+      !forecast ||
+      forecast.historicalSeries.length === 0 ||
+      forecast.forecastSeries.length === 0
+    ) {
+      return;
+    }
+
+    const height = 295;
+    const margin = { top: 24, right: 64, bottom: 34, left: 16 };
+    const innerW = Math.max(190, chartWidth - margin.left - margin.right);
+    const innerH = Math.max(120, height - margin.top - margin.bottom);
+
+    const svg = d3.select(svgEl);
+    svg.selectAll('*').remove();
+    svg
+      .attr('viewBox', `0 0 ${chartWidth} ${height}`)
+      .attr('width', chartWidth)
+      .attr('height', height);
+
+    const defs = svg.append('defs');
+
+    const histGrad = defs
+      .append('linearGradient')
+      .attr('id', 'nexus-price-hist-grad')
+      .attr('x1', '0%')
+      .attr('y1', '0%')
+      .attr('x2', '0%')
+      .attr('y2', '100%');
+    histGrad.append('stop').attr('offset', '0%').attr('stop-color', '#D6D3D1').attr('stop-opacity', 0.2);
+    histGrad.append('stop').attr('offset', '100%').attr('stop-color', '#D6D3D1').attr('stop-opacity', 0.01);
+
+    const isBull = forecast.biasLabel === 'TĂNG GIÁ (BULLISH)';
+    const isBear = forecast.biasLabel === 'GIẢM GIÁ (BEARISH)';
+    const aiStroke = isBull ? '#10B981' : isBear ? '#F43F5E' : '#F59E0B';
+    const bandTopColor = isBull ? '#10B981' : isBear ? '#F43F5E' : '#F59E0B';
+
+    const coneGrad = defs
+      .append('linearGradient')
+      .attr('id', 'nexus-price-cone-grad')
+      .attr('x1', '0%')
+      .attr('y1', '0%')
+      .attr('x2', '0%')
+      .attr('y2', '100%');
+    coneGrad.append('stop').attr('offset', '0%').attr('stop-color', bandTopColor).attr('stop-opacity', 0.22);
+    coneGrad.append('stop').attr('offset', '100%').attr('stop-color', '#FB923C').attr('stop-opacity', 0.06);
+
+    const root = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
+
+    const allTimes = [
+      ...forecast.historicalSeries.map((d) => d.timestamp),
+      ...forecast.forecastSeries.map((d) => d.timestamp),
+    ];
+    const allPrices = [
+      ...forecast.historicalSeries.map((d) => d.price),
+      ...forecast.forecastSeries.map((d) => d.price),
+      ...forecast.forecastSeries.map((d) => d.upperBand ?? d.price),
+      ...forecast.forecastSeries.map((d) => d.lowerBand ?? d.price),
+      forecast.keySupport,
+      forecast.keyResistance,
+    ].filter((v) => Number.isFinite(v) && v > 0);
+
+    const xMin = d3.min(allTimes) ?? Date.now() - 36 * 3600_000;
+    const xMax = d3.max(allTimes) ?? Date.now() + 12 * 3600_000;
+    const yMinRaw = d3.min(allPrices) ?? forecast.currentPrice * 0.95;
+    const yMaxRaw = d3.max(allPrices) ?? forecast.currentPrice * 1.05;
+    const ySpan = Math.max(forecast.currentPrice * 0.005, yMaxRaw - yMinRaw);
+
+    const xScale = d3.scaleTime().domain([new Date(xMin), new Date(xMax)]).range([0, innerW]);
+    const yScale = d3
+      .scaleLinear()
+      .domain([Math.max(1e-9, yMinRaw - ySpan * 0.1), yMaxRaw + ySpan * 0.1])
+      .nice()
+      .range([innerH, 0]);
+
+    // Gridlines
+    root
+      .append('g')
+      .selectAll('line')
+      .data(yScale.ticks(5))
+      .enter()
+      .append('line')
+      .attr('x1', 0)
+      .attr('x2', innerW)
+      .attr('y1', (d) => yScale(d))
+      .attr('y2', (d) => yScale(d))
+      .attr('stroke', '#26211B')
+      .attr('stroke-dasharray', '3,4')
+      .attr('stroke-width', 1);
+
+    // Future shaded region
+    const anchorPt = forecast.forecastSeries[0];
+    const anchorX = xScale(new Date(anchorPt.timestamp));
+    root
+      .append('rect')
+      .attr('x', anchorX)
+      .attr('y', 0)
+      .attr('width', Math.max(0, innerW - anchorX))
+      .attr('height', innerH)
+      .attr('fill', 'rgba(6, 182, 212, 0.04)');
+
+    // Key Support & Resistance Reference Lines
+    if (forecast.keyResistance > 0) {
+      const ry = yScale(forecast.keyResistance);
+      if (ry >= 0 && ry <= innerH) {
+        root
+          .append('line')
+          .attr('x1', 0)
+          .attr('x2', innerW)
+          .attr('y1', ry)
+          .attr('y2', ry)
+          .attr('stroke', 'rgba(244, 63, 94, 0.45)')
+          .attr('stroke-dasharray', '4,4')
+          .attr('stroke-width', 1);
+      }
+    }
+    if (forecast.keySupport > 0) {
+      const sy = yScale(forecast.keySupport);
+      if (sy >= 0 && sy <= innerH) {
+        root
+          .append('line')
+          .attr('x1', 0)
+          .attr('x2', innerW)
+          .attr('y1', sy)
+          .attr('y2', sy)
+          .attr('stroke', 'rgba(16, 185, 129, 0.45)')
+          .attr('stroke-dasharray', '4,4')
+          .attr('stroke-width', 1);
+      }
+    }
+
+    // Historical price area
+    const histArea = d3
+      .area<PriceForecastPoint>()
+      .x((d) => xScale(new Date(d.timestamp)))
+      .y0(innerH)
+      .y1((d) => yScale(d.price))
+      .curve(d3.curveMonotoneX);
+
+    root.append('path').datum(forecast.historicalSeries).attr('fill', 'url(#nexus-price-hist-grad)').attr('d', histArea);
+
+    // 95% AI Confidence Cone
+    const coneArea = d3
+      .area<PriceForecastPoint>()
+      .x((d) => xScale(new Date(d.timestamp)))
+      .y0((d) => yScale(d.lowerBand ?? d.price))
+      .y1((d) => yScale(d.upperBand ?? d.price))
+      .curve(d3.curveMonotoneX);
+
+    root
+      .append('path')
+      .datum(forecast.forecastSeries)
+      .attr('data-testid', 'd3-price-forecast-band')
+      .attr('fill', 'url(#nexus-price-cone-grad)')
+      .attr('stroke', 'rgba(34, 211, 238, 0.22)')
+      .attr('stroke-width', 0.75)
+      .attr('d', coneArea);
+
+    // Optional Bull / Bear Scenario envelope curves
+    if (showScenarios) {
+      const bullLine = d3
+        .line<PriceForecastPoint>()
+        .x((d) => xScale(new Date(d.timestamp)))
+        .y((d) => yScale(d.bullScenarioPrice ?? d.price))
+        .curve(d3.curveMonotoneX);
+      const bearLine = d3
+        .line<PriceForecastPoint>()
+        .x((d) => xScale(new Date(d.timestamp)))
+        .y((d) => yScale(d.bearScenarioPrice ?? d.price))
+        .curve(d3.curveMonotoneX);
+
+      root
+        .append('path')
+        .datum(forecast.forecastSeries)
+        .attr('fill', 'none')
+        .attr('stroke', 'rgba(16, 185, 129, 0.5)')
+        .attr('stroke-width', 1.2)
+        .attr('stroke-dasharray', '2,3')
+        .attr('d', bullLine);
+
+      root
+        .append('path')
+        .datum(forecast.forecastSeries)
+        .attr('fill', 'none')
+        .attr('stroke', 'rgba(244, 63, 94, 0.5)')
+        .attr('stroke-width', 1.2)
+        .attr('stroke-dasharray', '2,3')
+        .attr('d', bearLine);
+    }
+
+    // Historical Line
+    const priceLine = d3
+      .line<PriceForecastPoint>()
+      .x((d) => xScale(new Date(d.timestamp)))
+      .y((d) => yScale(d.price))
+      .curve(d3.curveMonotoneX);
+
+    const histPath = root
+      .append('path')
+      .datum(forecast.historicalSeries)
+      .attr('data-testid', 'd3-price-historical-line')
+      .attr('fill', 'none')
+      .attr('stroke', '#D6D3D1')
+      .attr('stroke-width', 2.4)
+      .attr('d', priceLine);
+
+    const forecastPath = root
+      .append('path')
+      .datum(forecast.forecastSeries)
+      .attr('data-testid', 'd3-price-forecast-line')
+      .attr('fill', 'none')
+      .attr('stroke', aiStroke)
+      .attr('stroke-width', 2.8)
+      .attr('stroke-dasharray', '6,4')
+      .attr('d', priceLine);
+
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!reduceMotion) {
+      const node = histPath.node();
+      if (node && typeof node.getTotalLength === 'function') {
+        const len = node.getTotalLength();
+        histPath
+          .attr('stroke-dasharray', `${len} ${len}`)
+          .attr('stroke-dashoffset', len)
+          .transition()
+          .duration(440)
+          .ease(d3.easeCubicOut)
+          .attr('stroke-dashoffset', 0)
+          .on('end', () => {
+            histPath.attr('stroke-dasharray', null);
+          });
+      }
+      forecastPath
+        .style('opacity', 0)
+        .transition()
+        .delay(120)
+        .duration(340)
+        .ease(d3.easeCubicOut)
+        .style('opacity', 1);
+    }
+
+    // Vertical divider at 0 (Hiện tại)
+    root
+      .append('line')
+      .attr('x1', anchorX)
+      .attr('x2', anchorX)
+      .attr('y1', 0)
+      .attr('y2', innerH)
+      .attr('stroke', '#FBBF24')
+      .attr('stroke-width', 1.25)
+      .attr('stroke-dasharray', '4,3');
+
+    root
+      .append('text')
+      .attr('x', anchorX)
+      .attr('y', -8)
+      .attr('text-anchor', 'middle')
+      .attr('fill', '#FBBF24')
+      .attr('font-size', '10px')
+      .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
+      .text('HIỆN TẠI');
+
+    root
+      .append('circle')
+      .attr('cx', anchorX)
+      .attr('cy', yScale(anchorPt.price))
+      .attr('r', 4.5)
+      .attr('fill', '#FBBF24')
+      .attr('stroke', '#0A0908')
+      .attr('stroke-width', 2);
+
+    // Terminal target node
+    const terminal = forecast.forecastSeries[forecast.forecastSeries.length - 1];
+    const tx = xScale(new Date(terminal.timestamp));
+    const ty = yScale(terminal.price);
+    root
+      .append('circle')
+      .attr('cx', tx)
+      .attr('cy', ty)
+      .attr('r', 4.5)
+      .attr('fill', aiStroke)
+      .attr('stroke', '#0A0908')
+      .attr('stroke-width', 2);
+
+    // Axes (X bottom, Y right like trading chart)
+    const tickCountX = chartWidth < 540 ? 5 : 8;
+    const xAxis = d3
+      .axisBottom<Date>(xScale)
+      .ticks(tickCountX)
+      .tickFormat((d) => formatAxisTime(d.getTime(), forecast.timeframe));
+
+    const yAxis = d3
+      .axisRight<number>(yScale)
+      .ticks(5)
+      .tickFormat((v) => formatYPriceTick(v));
+
+    const xAxisG = root
+      .append('g')
+      .attr('transform', `translate(0,${innerH})`)
+      .call(xAxis);
+    xAxisG.selectAll('path, line').attr('stroke', '#334155');
+    xAxisG
+      .selectAll('text')
+      .attr('fill', '#94A3B8')
+      .attr('font-size', '10px')
+      .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace');
+
+    const yAxisG = root
+      .append('g')
+      .attr('transform', `translate(${innerW},0)`)
+      .call(yAxis);
+    yAxisG.selectAll('path, line').attr('stroke', '#334155');
+    yAxisG
+      .selectAll('text')
+      .attr('fill', '#94A3B8')
+      .attr('font-size', '10px')
+      .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace');
+
+    // Interactive Crosshair Bisector
+    const hoverGuide = root
+      .append('line')
+      .attr('y1', 0)
+      .attr('y2', innerH)
+      .attr('stroke', '#94A3B8')
+      .attr('stroke-width', 1)
+      .attr('stroke-dasharray', '2,2')
+      .style('opacity', 0);
+
+    const hoverDot = root
+      .append('circle')
+      .attr('r', 5)
+      .attr('stroke', '#0A0908')
+      .attr('stroke-width', 2)
+      .style('opacity', 0);
+
+    const bisectTime = d3.bisector<PriceForecastPoint, number>((d) => d.timestamp).left;
+
+    root
+      .append('rect')
+      .attr('width', innerW)
+      .attr('height', innerH)
+      .attr('fill', 'transparent')
+      .style('cursor', 'crosshair')
+      .on('mousemove', function (event: MouseEvent) {
+        if (combinedPoints.length === 0) return;
+        const [mx] = d3.pointer(event, this);
+        const hoveredMs = xScale.invert(mx).getTime();
+        const idx = bisectTime(combinedPoints, hoveredMs, 1);
+        const d0 = combinedPoints[idx - 1];
+        const d1 = combinedPoints[idx];
+        const pt =
+          !d1 || (d0 && hoveredMs - d0.timestamp < d1.timestamp - hoveredMs) ? d0 : d1;
+        if (!pt) return;
+
+        const cx = xScale(new Date(pt.timestamp));
+        const cy = yScale(pt.price);
+        hoverGuide.attr('x1', cx).attr('x2', cx).style('opacity', 1);
+        hoverDot
+          .attr('cx', cx)
+          .attr('cy', cy)
+          .attr('fill', pt.kind === 'HISTORICAL' ? '#D6D3D1' : aiStroke)
+          .style('opacity', 1);
+
+        setHovered({
+          point: pt,
+          x: margin.left + cx,
+          y: margin.top + cy,
+          width: chartWidth,
+        });
+      })
+      .on('mouseleave', () => {
+        hoverGuide.style('opacity', 0);
+        hoverDot.style('opacity', 0);
+        setHovered(null);
+      });
+  }, [forecast, chartWidth, combinedPoints, showScenarios]);
+
+  const biasColor =
+    forecast?.biasLabel === 'TĂNG GIÁ (BULLISH)'
+      ? 'text-emerald-400'
+      : forecast?.biasLabel === 'GIẢM GIÁ (BEARISH)'
+      ? 'text-rose-400'
+      : 'text-amber-300';
+
+  const biasBorderColor =
+    forecast?.biasLabel === 'TĂNG GIÁ (BULLISH)'
+      ? 'border-emerald-400'
+      : forecast?.biasLabel === 'GIẢM GIÁ (BEARISH)'
+      ? 'border-rose-400'
+      : 'border-amber-400';
+
+  return (
+    <section
+      aria-label="Biểu đồ dự báo giá ngắn hạn AI Agent D3.js"
+      data-testid="d3-price-forecast-section"
+      className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4"
+    >
+      {/* Header & Controls */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Compass className="w-5 h-5 text-amber-400 shrink-0" />
+            <h3 className="text-base font-semibold text-stone-100">
+              Dự báo Giá Ngắn hạn {symbol} ({timeframe.toUpperCase()} · D3.js &amp; AI Agent)
+            </h3>
+            {forecast && (
+              <span className="text-[11px] font-mono text-amber-300">
+                · {forecast.sourceMode === 'GEMINI_AI_AGENT' ? `AI Agent (${forecast.modelName})` : forecast.modelName}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-stone-400 mt-1">
+            Tổng hợp {forecast?.dataQuality.candlesUsed ?? 120} nến {timeframe.toUpperCase()} lịch sử, lọc nhiễu Kalman–Hurst và mô hình AI Agent để dự phóng quỹ đạo giá ngắn hạn kèm vùng tin cậy 95%.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Chọn tầm nhìn dự báo giá"
+            className="flex items-center gap-1 rounded-lg border border-stone-800 bg-[#0A0908] p-0.5"
+          >
+            {([12, 24] as const).map((h) => (
+              <button
+                key={h}
+                type="button"
+                onClick={() => setHorizonSteps(h)}
+                className={`px-2.5 py-1 rounded-md text-xs font-mono font-medium whitespace-nowrap min-h-[30px] transition-colors ${
+                  horizonSteps === h ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45' : 'text-stone-400 hover:text-stone-200'
+                }`}
+              >
+                +{h} nến
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowScenarios((prev) => !prev)}
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap min-h-[34px] transition-colors ${
+              showScenarios
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                : 'border-stone-800 bg-[#0A0908] text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            Kịch bản Bull/Bear
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void loadForecast(symbol, timeframe, horizonSteps, true)}
+            disabled={loading}
+            aria-label="Chạy lại AI Agent dự báo giá ngắn hạn"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:bg-stone-800 disabled:opacity-50 whitespace-nowrap min-h-[34px]"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${loading ? 'animate-spin' : ''}`} />
+            <span>AI Dự báo lại</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 4-Card KPI Strip */}
+      {forecast && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+          <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
+            <div className="text-stone-400 flex items-center justify-between">
+              <span>Mục tiêu AI (+{forecast.horizonSteps} nến)</span>
+              {forecast.expectedChangePct >= 0 ? (
+                <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <TrendingDown className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              )}
+            </div>
+            <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
+              {formatPrice(forecast.expectedTargetPrice)}
+            </div>
+            <div
+              className={`text-[11px] font-mono tabular-nums ${
+                forecast.expectedChangePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+              }`}
+            >
+              {forecast.expectedChangePct >= 0 ? '+' : ''}
+              {forecast.expectedChangePct}% so với {formatPrice(forecast.currentPrice)}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
+            <div className="text-stone-400">Biên độ tin cậy 95%</div>
+            <div className="mt-1 text-sm font-bold font-mono tabular-nums text-amber-300 flex flex-wrap gap-x-1">
+              <span>{formatPrice(forecast.lowerTargetPrice)}</span>
+              <span className="text-stone-500">–</span>
+              <span>{formatPrice(forecast.upperTargetPrice)}</span>
+            </div>
+            <div className="text-[11px] font-mono tabular-nums text-stone-400 mt-0.5">
+              Độ rộng: ±
+              {(
+                ((forecast.upperTargetPrice - forecast.lowerTargetPrice) /
+                  (2 * Math.max(1e-9, forecast.expectedTargetPrice))) *
+                100
+              ).toFixed(2)}
+              %
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 min-w-0">
+            <div className="text-stone-400">Hỗ trợ / Kháng cự AI</div>
+            <div className="mt-1 text-sm font-bold font-mono tabular-nums flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+              <span className="text-emerald-400">{formatPrice(forecast.keySupport)}</span>
+              <span className="text-stone-600">/</span>
+              <span className="text-rose-400">{formatPrice(forecast.keyResistance)}</span>
+            </div>
+            <div className="text-[11px] font-mono tabular-nums text-stone-400 mt-0.5">
+              Vùng phản ứng giá trọng yếu
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
+            <div className="text-stone-400 flex items-center justify-between">
+              <span>Xu hướng &amp; Tin cậy Agent</span>
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            </div>
+            <div className={`mt-1 text-sm font-bold ${biasColor}`}>{forecast.biasLabel}</div>
+            <div className="text-[11px] font-mono tabular-nums text-stone-400 mt-0.5">
+              Tin cậy: {forecast.confidenceScore}/100 · {forecast.dataQuality.source}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Legend & Quick Alert Trigger */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400">
+        <div className="flex flex-wrap items-center gap-4">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-4 h-0.5 bg-orange-400 inline-block" />
+            <span>Giá đóng cửa lịch sử</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className={`w-4 h-0.5 border-t-2 border-dashed ${biasBorderColor} inline-block`} />
+            <span>Quỹ đạo AI Agent</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-2.5 rounded-xs bg-emerald-500/20 border border-amber-400/40 inline-block" />
+            <span>Vùng tin cậy 95%</span>
+          </span>
+          {showScenarios && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-4 h-0.5 border-t border-dotted border-emerald-400/80 inline-block" />
+              <span>Kịch bản Bull / Bear</span>
+            </span>
+          )}
+        </div>
+
+        {forecast && onOpenPriceAlert && (
+          <button
+            type="button"
+            onClick={() =>
+              onOpenPriceAlert({
+                symbol,
+                condition: forecast.expectedTargetPrice >= forecast.currentPrice ? 'ABOVE' : 'BELOW',
+                targetPrice: forecast.expectedTargetPrice,
+                suggestedSide: forecast.expectedTargetPrice >= forecast.currentPrice ? 'LONG' : 'SHORT',
+                note: `Mục tiêu AI Price Forecast (+${forecast.horizonSteps} nến ${timeframe.toUpperCase()})`,
+              })
+            }
+            className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 font-medium whitespace-nowrap"
+          >
+            <BellPlus className="w-3.5 h-3.5" />
+            <span>Đặt cảnh báo tại Mục tiêu AI ({formatPrice(forecast.expectedTargetPrice)})</span>
+          </button>
+        )}
+      </div>
+
+      {/* D3 Chart Canvas */}
+      <div
+        ref={containerRef}
+        className="relative w-full rounded-lg border border-stone-800/90 bg-[#0A0908] p-2 overflow-hidden"
+      >
+        {loading && !forecast && (
+          <div className="h-[275px] flex items-center justify-center text-xs text-stone-400 nexus-skeleton rounded-md">
+            AI Agent đang phân tích dữ liệu lịch sử &amp; tính toán quỹ đạo giá ngắn hạn...
+          </div>
+        )}
+
+        {loading && forecast && (forecast.symbol !== symbol || forecast.timeframe !== timeframe) && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0A0908]/75 backdrop-blur-[2px] text-xs font-medium text-amber-200">
+            Đang tổng hợp nến lịch sử &amp; dự báo giá AI cho {symbol} ({timeframe.toUpperCase()})...
+          </div>
+        )}
+
+        {error && (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 p-3 text-xs text-rose-200 bg-rose-950/30 rounded-lg border border-rose-500/35">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => void loadForecast(symbol, timeframe, horizonSteps, true)}
+              className="rounded-md border border-rose-400/40 bg-rose-900/40 px-3 py-1.5 text-xs font-medium text-rose-100 hover:bg-rose-800/50"
+            >
+              Thử lại
+            </button>
+          </div>
+        )}
+
+        {forecast && (
+          <>
+            <svg
+              ref={svgRef}
+              data-testid="d3-price-forecast-chart"
+              role="img"
+              aria-label={`Biểu đồ D3.js dự báo giá ngắn hạn AI Agent cho ${forecast.symbol}`}
+              className="block w-full select-none"
+            />
+
+            {hovered && (
+              <div
+                data-testid="d3-price-forecast-tooltip"
+                style={{
+                  left:
+                    hovered.x > hovered.width * 0.62
+                      ? Math.max(8, hovered.x - 204)
+                      : Math.min(hovered.width - 212, hovered.x + 12),
+                  top: Math.max(10, Math.min(180, hovered.y - 38)),
+                }}
+                className="pointer-events-none absolute z-10 w-[198px] rounded-lg border border-stone-700 bg-[#0B1220]/95 px-3 py-2 text-[11px] shadow-xl backdrop-blur-sm font-mono tabular-nums"
+              >
+                <div className="flex items-center justify-between text-stone-300">
+                  <span>{formatStepOffset(hovered.point.stepIndex, forecast.timeframe)}</span>
+                  <span className="text-stone-400">{formatAxisTime(hovered.point.timestamp, forecast.timeframe)}</span>
+                </div>
+                <div className="mt-1 flex items-center justify-between">
+                  <span className="text-stone-400">
+                    {hovered.point.kind === 'HISTORICAL' ? 'Giá thực tế:' : 'AI Dự phóng:'}
+                  </span>
+                  <span
+                    className={`font-bold ${
+                      hovered.point.kind === 'HISTORICAL' ? 'text-orange-400' : 'text-emerald-300'
+                    }`}
+                  >
+                    {formatPrice(hovered.point.price)}
+                  </span>
+                </div>
+                {forecast.currentPrice > 0 && (
+                  <div className="mt-0.5 flex items-center justify-between text-[10px] text-stone-400">
+                    <span>Biến thiên:</span>
+                    <span
+                      className={
+                        hovered.point.price >= forecast.currentPrice ? 'text-emerald-400' : 'text-rose-400'
+                      }
+                    >
+                      {hovered.point.price >= forecast.currentPrice ? '+' : ''}
+                      {(((hovered.point.price - forecast.currentPrice) / forecast.currentPrice) * 100).toFixed(2)}%
+                    </span>
+                  </div>
+                )}
+                {hovered.point.kind === 'FORECAST' &&
+                  hovered.point.lowerBand !== undefined &&
+                  hovered.point.upperBand !== undefined && (
+                    <div className="mt-0.5 flex items-center justify-between text-[10px] text-stone-400">
+                      <span>Vùng 95%:</span>
+                      <span>
+                        {formatPrice(hovered.point.lowerBand)}–{formatPrice(hovered.point.upperBand)}
+                      </span>
+                    </div>
+                  )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* AI Agent Thesis, Catalysts & Risks */}
+      {forecast && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
+          <div className="lg:col-span-5 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
+            <div className="flex items-center gap-1.5 font-semibold text-amber-300 mb-1">
+              <Bot className="w-3.5 h-3.5 shrink-0" />
+              <span>Nhận định {forecast.agentTitle}</span>
+            </div>
+            <p className="text-stone-300 leading-relaxed">{forecast.aiRationaleVi}</p>
+          </div>
+
+          <div className="lg:col-span-4 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
+            <div className="font-semibold text-emerald-400 mb-1">Động lực Dẫn dắt (Catalysts)</div>
+            <ul className="space-y-1 text-stone-400">
+              {forecast.catalysts.map((item, idx) => (
+                <li key={idx} className="leading-snug">
+                  · {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="lg:col-span-3 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
+            <div className="flex items-center gap-1.5 font-semibold text-amber-400 mb-1">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>Rủi ro Vô hiệu hóa</span>
+            </div>
+            <ul className="space-y-1 text-stone-400">
+              {forecast.risks.map((item, idx) => (
+                <li key={idx} className="leading-snug">
+                  · {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

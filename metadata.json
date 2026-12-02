@@ -1,0 +1,8 @@
+{
+  "name": "NEXUS CRYPTO INTELLIGENCE AI",
+  "description": "Trung tâm tình báo và phân tích thị trường tiền điện tử đa tác nhân — Định lượng, Phản biện 7 vòng, Quản trị rủi ro và Theo dõi tín hiệu theo thời gian thực.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

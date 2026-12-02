@@ -1,0 +1,700 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as d3 from 'd3';
+import { Activity, RefreshCw, Sparkles, TrendingUp } from 'lucide-react';
+import { VolatilityForecastPoint, VolatilityForecastResult } from '../engine/types';
+import { fetchJsonSafe } from '../utils/api';
+import { formatPrice } from '../utils/format';
+
+interface VolatilityForecastD3ChartProps {
+  symbol?: string;
+  embedded?: boolean;
+  onSelectCoin?: (symbol: string) => void;
+}
+
+const FORECAST_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'LINKUSDT'];
+
+function formatClock(ts: number): string {
+  return new Date(ts).toLocaleTimeString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+function formatOffsetLabel(offset: number): string {
+  if (offset === 0) return 'Hiện tại (0h)';
+  return offset > 0 ? `+${offset}h` : `${offset}h`;
+}
+
+export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps> = ({
+  symbol: propSymbol,
+  embedded = false,
+  onSelectCoin,
+}) => {
+  const [selectedSymbol, setSelectedSymbol] = useState<string>(propSymbol || 'BTCUSDT');
+  const [forecast, setForecast] = useState<VolatilityForecastResult | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [hoveredPoint, setHoveredPoint] = useState<{
+    point: VolatilityForecastPoint;
+    x: number;
+    y: number;
+    width: number;
+  } | null>(null);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [chartWidth, setChartWidth] = useState<number>(860);
+
+  useEffect(() => {
+    if (propSymbol) {
+      setSelectedSymbol(propSymbol);
+    }
+  }, [propSymbol]);
+
+  const loadForecast = useCallback(
+    async (sym: string, forceRefresh = false) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const body = await fetchJsonSafe<VolatilityForecastResult>(
+          `/api/market/volatility-forecast/${encodeURIComponent(sym)}${forceRefresh ? '?refresh=1' : ''}`,
+          undefined,
+          'Không thể tải dữ liệu dự báo biến động 24h'
+        );
+        setForecast(body);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Lỗi kết nối máy chủ dự báo biến động');
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    void loadForecast(selectedSymbol, false);
+  }, [selectedSymbol, loadForecast]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      const next = Math.max(320, Math.floor(el.clientWidth));
+      setChartWidth(next);
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const combinedPoints = useMemo(() => {
+    if (!forecast) return [] as VolatilityForecastPoint[];
+    // Avoid duplicating hourOffset 0 in lookup bisect, keep FORECAST point at 0h so band renders smoothly
+    const hist = forecast.historicalSeries.slice(0, -1);
+    return [...hist, ...forecast.forecastSeries];
+  }, [forecast]);
+
+  useEffect(() => {
+    const svgEl = svgRef.current;
+    if (!svgEl || !forecast || forecast.historicalSeries.length === 0 || forecast.forecastSeries.length === 0) {
+      return;
+    }
+
+    const height = embedded ? 270 : 310;
+    const margin = { top: 22, right: 20, bottom: 34, left: 48 };
+    const innerW = Math.max(200, chartWidth - margin.left - margin.right);
+    const innerH = Math.max(120, height - margin.top - margin.bottom);
+
+    const svg = d3.select(svgEl);
+    svg.selectAll('*').remove();
+    svg.attr('viewBox', `0 0 ${chartWidth} ${height}`).attr('width', chartWidth).attr('height', height);
+
+    const defs = svg.append('defs');
+
+    // Gradient for historical area fill
+    const histAreaGrad = defs
+      .append('linearGradient')
+      .attr('id', 'nexus-vol-hist-grad')
+      .attr('x1', '0%')
+      .attr('y1', '0%')
+      .attr('x2', '0%')
+      .attr('y2', '100%');
+    histAreaGrad.append('stop').attr('offset', '0%').attr('stop-color', '#D6D3D1').attr('stop-opacity', 0.22);
+    histAreaGrad.append('stop').attr('offset', '100%').attr('stop-color', '#D6D3D1').attr('stop-opacity', 0.01);
+
+    // Gradient for AI forecast confidence band
+    const bandGrad = defs
+      .append('linearGradient')
+      .attr('id', 'nexus-vol-band-grad')
+      .attr('x1', '0%')
+      .attr('y1', '0%')
+      .attr('x2', '0%')
+      .attr('y2', '100%');
+    bandGrad.append('stop').attr('offset', '0%').attr('stop-color', '#F59E0B').attr('stop-opacity', 0.25);
+    bandGrad.append('stop').attr('offset', '100%').attr('stop-color', '#FB923C').attr('stop-opacity', 0.08);
+
+    // Gradient for AI predicted line
+    const aiLineGrad = defs
+      .append('linearGradient')
+      .attr('id', 'nexus-vol-ai-line')
+      .attr('x1', '0%')
+      .attr('y1', '0%')
+      .attr('x2', '100%')
+      .attr('y2', '0%');
+    aiLineGrad.append('stop').attr('offset', '0%').attr('stop-color', '#FBBF24');
+    aiLineGrad.append('stop').attr('offset', '100%').attr('stop-color', '#F59E0B');
+
+    const root = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
+
+    const allTimes = [
+      ...forecast.historicalSeries.map((d) => d.timestamp),
+      ...forecast.forecastSeries.map((d) => d.timestamp),
+    ];
+    const allVals = [
+      ...forecast.historicalSeries.map((d) => d.volatilityPct),
+      ...forecast.forecastSeries.map((d) => d.volatilityPct),
+      ...forecast.forecastSeries.map((d) => d.upperBandPct ?? d.volatilityPct),
+      ...forecast.forecastSeries.map((d) => d.lowerBandPct ?? d.volatilityPct),
+    ];
+
+    const xMin = d3.min(allTimes) ?? Date.now() - 24 * 3600_000;
+    const xMax = d3.max(allTimes) ?? Date.now() + 24 * 3600_000;
+    const yMinRaw = d3.min(allVals) ?? 10;
+    const yMaxRaw = d3.max(allVals) ?? 80;
+    const yPad = Math.max(4, (yMaxRaw - yMinRaw) * 0.16);
+
+    const xScale = d3.scaleTime().domain([new Date(xMin), new Date(xMax)]).range([0, innerW]);
+    const yScale = d3
+      .scaleLinear()
+      .domain([Math.max(0, yMinRaw - yPad * 0.7), yMaxRaw + yPad])
+      .nice()
+      .range([innerH, 0]);
+
+    // Horizontal gridlines
+    const yTicks = yScale.ticks(5);
+    root
+      .append('g')
+      .attr('class', 'grid-y')
+      .selectAll('line')
+      .data(yTicks)
+      .enter()
+      .append('line')
+      .attr('x1', 0)
+      .attr('x2', innerW)
+      .attr('y1', (d) => yScale(d))
+      .attr('y2', (d) => yScale(d))
+      .attr('stroke', '#26211B')
+      .attr('stroke-dasharray', '3,4')
+      .attr('stroke-width', 1);
+
+    // Subtle shaded background for future forecast half (0h -> +24h)
+    const nowAnchor = forecast.forecastSeries[0];
+    const nowX = xScale(new Date(nowAnchor.timestamp));
+    root
+      .append('rect')
+      .attr('x', nowX)
+      .attr('y', 0)
+      .attr('width', Math.max(0, innerW - nowX))
+      .attr('height', innerH)
+      .attr('fill', 'rgba(6, 182, 212, 0.04)');
+
+    // Historical subtle under-area
+    const histArea = d3
+      .area<VolatilityForecastPoint>()
+      .x((d) => xScale(new Date(d.timestamp)))
+      .y0(innerH)
+      .y1((d) => yScale(d.volatilityPct))
+      .curve(d3.curveMonotoneX);
+
+    root
+      .append('path')
+      .datum(forecast.historicalSeries)
+      .attr('fill', 'url(#nexus-vol-hist-grad)')
+      .attr('d', histArea);
+
+    // AI confidence interval area (lowerBandPct .. upperBandPct)
+    const bandArea = d3
+      .area<VolatilityForecastPoint>()
+      .x((d) => xScale(new Date(d.timestamp)))
+      .y0((d) => yScale(d.lowerBandPct ?? d.volatilityPct))
+      .y1((d) => yScale(d.upperBandPct ?? d.volatilityPct))
+      .curve(d3.curveMonotoneX);
+
+    root
+      .append('path')
+      .datum(forecast.forecastSeries)
+      .attr('data-testid', 'd3-confidence-band')
+      .attr('fill', 'url(#nexus-vol-band-grad)')
+      .attr('stroke', 'rgba(245, 158, 11, 0.25)')
+      .attr('stroke-width', 0.75)
+      .attr('d', bandArea);
+
+    // Historical Line (-24h -> 0h)
+    const lineGen = d3
+      .line<VolatilityForecastPoint>()
+      .x((d) => xScale(new Date(d.timestamp)))
+      .y((d) => yScale(d.volatilityPct))
+      .curve(d3.curveMonotoneX);
+
+    const histPath = root
+      .append('path')
+      .datum(forecast.historicalSeries)
+      .attr('data-testid', 'd3-historical-line')
+      .attr('fill', 'none')
+      .attr('stroke', '#D6D3D1')
+      .attr('stroke-width', 2.4)
+      .attr('d', lineGen);
+
+    const forecastPath = root
+      .append('path')
+      .datum(forecast.forecastSeries)
+      .attr('data-testid', 'd3-forecast-line')
+      .attr('fill', 'none')
+      .attr('stroke', 'url(#nexus-vol-ai-line)')
+      .attr('stroke-width', 2.8)
+      .attr('stroke-dasharray', '6,4')
+      .attr('d', lineGen);
+
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!reduceMotion) {
+      const histNode = histPath.node();
+      if (histNode && typeof histNode.getTotalLength === 'function') {
+        const len = histNode.getTotalLength();
+        histPath
+          .attr('stroke-dasharray', `${len} ${len}`)
+          .attr('stroke-dashoffset', len)
+          .transition()
+          .duration(480)
+          .ease(d3.easeCubicOut)
+          .attr('stroke-dashoffset', 0)
+          .on('end', () => {
+            histPath.attr('stroke-dasharray', null);
+          });
+      }
+      forecastPath
+        .style('opacity', 0)
+        .transition()
+        .delay(140)
+        .duration(360)
+        .ease(d3.easeCubicOut)
+        .style('opacity', 1);
+    }
+
+    // Vertical divider at 0h (Hiện tại)
+    root
+      .append('line')
+      .attr('x1', nowX)
+      .attr('x2', nowX)
+      .attr('y1', 0)
+      .attr('y2', innerH)
+      .attr('stroke', '#FBBF24')
+      .attr('stroke-width', 1.25)
+      .attr('stroke-dasharray', '4,3');
+
+    root
+      .append('text')
+      .attr('x', nowX)
+      .attr('y', -7)
+      .attr('text-anchor', 'middle')
+      .attr('fill', '#FBBF24')
+      .attr('font-size', '10px')
+      .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
+      .text('HIỆN TẠI (0h)');
+
+    // Anchor node at 0h
+    root
+      .append('circle')
+      .attr('cx', nowX)
+      .attr('cy', yScale(nowAnchor.volatilityPct))
+      .attr('r', 4.5)
+      .attr('fill', '#FBBF24')
+      .attr('stroke', '#0A0908')
+      .attr('stroke-width', 2);
+
+    // Peak predicted marker (+Xh)
+    const peakPoint = forecast.forecastSeries.find((p) => p.hourOffset === forecast.peakHourOffset);
+    if (peakPoint) {
+      const px = xScale(new Date(peakPoint.timestamp));
+      const py = yScale(peakPoint.volatilityPct);
+      root
+        .append('circle')
+        .attr('cx', px)
+        .attr('cy', py)
+        .attr('r', 4)
+        .attr('fill', '#F59E0B')
+        .attr('stroke', '#0A0908')
+        .attr('stroke-width', 2);
+
+      const labelAnchor = px > innerW - 68 ? 'end' : 'start';
+      const labelDx = px > innerW - 68 ? -8 : 8;
+      root
+        .append('text')
+        .attr('x', px + labelDx)
+        .attr('y', Math.max(12, py - 6))
+        .attr('text-anchor', labelAnchor)
+        .attr('fill', '#FBBF24')
+        .attr('font-size', '10px')
+        .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
+        .text(`Đỉnh +${peakPoint.hourOffset}h (${peakPoint.volatilityPct.toFixed(1)}%)`);
+    }
+
+    // Axes
+    const tickCountX = chartWidth < 540 ? 5 : 9;
+    const xAxis = d3
+      .axisBottom<Date>(xScale)
+      .ticks(tickCountX)
+      .tickFormat((d) => formatClock(d.getTime()));
+
+    const yAxis = d3
+      .axisLeft<number>(yScale)
+      .ticks(5)
+      .tickFormat((v) => `${v}%`);
+
+    const xAxisG = root
+      .append('g')
+      .attr('transform', `translate(0,${innerH})`)
+      .call(xAxis);
+    xAxisG.selectAll('path, line').attr('stroke', '#334155');
+    xAxisG
+      .selectAll('text')
+      .attr('fill', '#94A3B8')
+      .attr('font-size', '10px')
+      .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace');
+
+    const yAxisG = root.append('g').call(yAxis);
+    yAxisG.selectAll('path, line').attr('stroke', '#334155');
+    yAxisG
+      .selectAll('text')
+      .attr('fill', '#94A3B8')
+      .attr('font-size', '10px')
+      .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace');
+
+    // Interactive hover layer (D3 bisector)
+    const hoverGuide = root
+      .append('line')
+      .attr('y1', 0)
+      .attr('y2', innerH)
+      .attr('stroke', '#94A3B8')
+      .attr('stroke-width', 1)
+      .attr('stroke-dasharray', '2,2')
+      .style('opacity', 0);
+
+    const hoverDot = root
+      .append('circle')
+      .attr('r', 5)
+      .attr('stroke', '#0A0908')
+      .attr('stroke-width', 2)
+      .style('opacity', 0);
+
+    const bisectTime = d3.bisector<VolatilityForecastPoint, number>((d) => d.timestamp).left;
+
+    root
+      .append('rect')
+      .attr('width', innerW)
+      .attr('height', innerH)
+      .attr('fill', 'transparent')
+      .style('cursor', 'crosshair')
+      .on('mousemove', function (event: MouseEvent) {
+        if (combinedPoints.length === 0) return;
+        const [mx] = d3.pointer(event, this);
+        const hoveredMs = xScale.invert(mx).getTime();
+        const idx = bisectTime(combinedPoints, hoveredMs, 1);
+        const d0 = combinedPoints[idx - 1];
+        const d1 = combinedPoints[idx];
+        const pt =
+          !d1 || (d0 && hoveredMs - d0.timestamp < d1.timestamp - hoveredMs) ? d0 : d1;
+        if (!pt) return;
+
+        const cx = xScale(new Date(pt.timestamp));
+        const cy = yScale(pt.volatilityPct);
+        hoverGuide.attr('x1', cx).attr('x2', cx).style('opacity', 1);
+        hoverDot
+          .attr('cx', cx)
+          .attr('cy', cy)
+          .attr('fill', pt.kind === 'HISTORICAL' ? '#D6D3D1' : '#F59E0B')
+          .style('opacity', 1);
+
+        setHoveredPoint({
+          point: pt,
+          x: margin.left + cx,
+          y: margin.top + cy,
+          width: chartWidth,
+        });
+      })
+      .on('mouseleave', () => {
+        hoverGuide.style('opacity', 0);
+        hoverDot.style('opacity', 0);
+        setHoveredPoint(null);
+      });
+  }, [forecast, chartWidth, embedded, combinedPoints]);
+
+  const regimeColor =
+    forecast?.regimeLabel === 'BÙNG NỔ'
+      ? 'text-rose-400'
+      : forecast?.regimeLabel === 'BIẾN ĐỘNG CAO'
+      ? 'text-amber-400'
+      : forecast?.regimeLabel === 'NÉN BIẾN ĐỘNG'
+      ? 'text-amber-300'
+      : 'text-emerald-400';
+
+  return (
+    <section
+      aria-label="Biểu đồ dự báo biến động giá 24 giờ D3.js"
+      data-testid="d3-volatility-section"
+      className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4"
+    >
+      {/* Header & Controls */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <TrendingUp className="w-5 h-5 text-amber-400" />
+            <h3 className="text-base font-semibold text-stone-100">
+              Dự báo Chỉ số Biến động Giá 24h (Volatility Index · D3.js & AI)
+            </h3>
+            {forecast && (
+              <span className="text-[11px] font-mono text-amber-300">
+                · {forecast.sourceMode === 'GEMINI_AI_HYBRID' ? 'Gemini AI + Quant' : forecast.modelName}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-stone-400 mt-1">
+            Đo lường biến động năm hóa thực tế 24h qua (-24h → 0h) kết hợp mô hình EWMA-Parkinson & AI dự báo 24h tới (0h → +24h).
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!propSymbol && (
+            <div className="flex items-center gap-1 overflow-x-auto" role="group" aria-label="Chọn cặp coin dự báo biến động">
+              {FORECAST_SYMBOLS.map((sym) => (
+                <button
+                  key={sym}
+                  type="button"
+                  onClick={() => setSelectedSymbol(sym)}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-mono font-medium transition-colors min-h-[34px] ${
+                    selectedSymbol === sym
+                      ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45'
+                      : 'bg-[#0A0908] border border-stone-800 text-stone-400 hover:text-stone-100'
+                  }`}
+                >
+                  {sym.replace('USDT', '')}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void loadForecast(selectedSymbol, true)}
+            disabled={loading}
+            aria-label="Làm mới dự báo biến động 24h"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:bg-stone-800 disabled:opacity-50 min-h-[34px]"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${loading ? 'animate-spin' : ''}`} />
+            <span>Làm mới dự báo</span>
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      {forecast && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
+          <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
+            <div className="text-stone-400 flex items-center justify-between">
+              <span>Biến động hiện tại (0h)</span>
+              <span className="font-mono text-stone-500">{forecast.symbol.replace('USDT', '')}</span>
+            </div>
+            <div className="mt-1 text-lg font-bold font-mono tabular-nums text-orange-400">
+              {forecast.currentVolPct.toFixed(1)}%
+            </div>
+            <div className="text-[11px] font-mono text-stone-400">
+              Giá: {formatPrice(forecast.currentPrice)}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
+            <div className="text-stone-400">Đỉnh dự báo 24h tới</div>
+            <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-400">
+              {forecast.peak24hVolPct.toFixed(1)}%
+            </div>
+            <div className="text-[11px] font-mono text-stone-400">
+              Mốc đỉnh dự kiến: +{forecast.peakHourOffset}h
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
+            <div className="text-stone-400">Trung bình 24h tới vs 24h qua</div>
+            <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
+              {forecast.avgForecastVolPct.toFixed(1)}%
+            </div>
+            <div className="text-[11px] font-mono text-stone-400">
+              Quá khứ 24h: {forecast.historicalAvgVolPct.toFixed(1)}%
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
+            <div className="text-stone-400">Trạng thái Biến động</div>
+            <div className={`mt-1 text-base font-bold ${regimeColor}`}>
+              {forecast.regimeLabel}
+            </div>
+            <div className="text-[11px] font-mono text-stone-400">
+              {forecast.dataQuality.candlesUsed} nến 1h · {forecast.dataQuality.source}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Legend */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400">
+        <div className="flex flex-wrap items-center gap-4">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-4 h-0.5 bg-orange-400 inline-block" />
+            <span>Thực tế 24h qua (-24h → 0h)</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-4 h-0.5 border-t-2 border-dashed border-amber-400 inline-block" />
+            <span>AI Dự báo 24h tới (0h → +24h)</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-2.5 rounded-xs bg-amber-400/25 border border-amber-400/40 inline-block" />
+            <span>Vùng tin cậy (±1σ)</span>
+          </span>
+        </div>
+
+        {onSelectCoin && !propSymbol && (
+          <button
+            type="button"
+            onClick={() => onSelectCoin(selectedSymbol)}
+            className="text-amber-400 hover:text-amber-300 font-medium nexus-pressable"
+          >
+            Mở phân tích sâu {selectedSymbol.replace('USDT', '')} →
+          </button>
+        )}
+      </div>
+
+      {/* Chart Container */}
+      <div
+        ref={containerRef}
+        className="relative w-full rounded-lg border border-stone-800/90 bg-[#0A0908] p-2 overflow-hidden"
+      >
+        {loading && !forecast && (
+          <div className="h-[260px] flex items-center justify-center text-xs text-stone-400 nexus-skeleton rounded-md">
+            Đang tính toán chuỗi biến động lịch sử và tạo đường cong dự báo 24h...
+          </div>
+        )}
+
+        {loading && forecast && forecast.symbol !== selectedSymbol && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0A0908]/75 backdrop-blur-[2px] text-xs font-medium text-amber-200">
+            Đang tổng hợp dữ liệu &amp; dự báo AI 24h cho {selectedSymbol.replace('USDT', '')}...
+          </div>
+        )}
+
+        {error && (
+          <div
+            data-testid="d3-volatility-error"
+            className="mb-2 flex flex-wrap items-center justify-between gap-2 p-3.5 text-xs text-rose-200 bg-rose-950/30 rounded-lg border border-rose-500/35"
+          >
+            <span className="leading-relaxed">{error}</span>
+            <button
+              type="button"
+              onClick={() => void loadForecast(selectedSymbol, true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-rose-400/40 bg-rose-900/40 px-3 py-1.5 text-xs font-medium text-rose-100 hover:bg-rose-800/50 transition-colors min-h-[36px]"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Thử lại ngay</span>
+            </button>
+          </div>
+        )}
+
+        {forecast && (
+          <>
+            <svg
+              ref={svgRef}
+              data-testid="d3-volatility-chart"
+              role="img"
+              aria-label={`Biểu đồ đường D3.js dự báo chỉ số biến động 24 giờ cho ${forecast.symbol}`}
+              className="block w-full select-none"
+            />
+
+            {hoveredPoint && (
+              <div
+                data-testid="d3-volatility-tooltip"
+                style={{
+                  left:
+                    hoveredPoint.x > hoveredPoint.width * 0.62
+                      ? Math.max(8, hoveredPoint.x - 196)
+                      : Math.min(hoveredPoint.width - 204, hoveredPoint.x + 12),
+                  top: Math.max(10, Math.min(180, hoveredPoint.y - 36)),
+                }}
+                className="pointer-events-none absolute z-10 w-[188px] rounded-lg border border-stone-700 bg-[#0B1220]/95 px-3 py-2 text-[11px] shadow-xl backdrop-blur-sm"
+              >
+                <div className="flex items-center justify-between font-mono text-stone-300">
+                  <span>{formatOffsetLabel(hoveredPoint.point.hourOffset)}</span>
+                  <span className="text-stone-400">{formatClock(hoveredPoint.point.timestamp)}</span>
+                </div>
+                <div className="mt-1 flex items-center justify-between font-mono tabular-nums">
+                  <span className="text-stone-400">
+                    {hoveredPoint.point.kind === 'HISTORICAL' ? 'Thực tế:' : 'Dự báo AI:'}
+                  </span>
+                  <span
+                    className={`font-bold ${
+                      hoveredPoint.point.kind === 'HISTORICAL' ? 'text-orange-400' : 'text-amber-400'
+                    }`}
+                  >
+                    {hoveredPoint.point.volatilityPct.toFixed(2)}%
+                  </span>
+                </div>
+                {hoveredPoint.point.kind === 'FORECAST' &&
+                  hoveredPoint.point.lowerBandPct !== undefined &&
+                  hoveredPoint.point.upperBandPct !== undefined && (
+                    <div className="mt-0.5 flex items-center justify-between font-mono tabular-nums text-[10px] text-stone-400">
+                      <span>Dải tin cậy:</span>
+                      <span>
+                        {hoveredPoint.point.lowerBandPct.toFixed(1)}% –{' '}
+                        {hoveredPoint.point.upperBandPct.toFixed(1)}%
+                      </span>
+                    </div>
+                  )}
+                {hoveredPoint.point.price !== undefined && hoveredPoint.point.price > 0 && (
+                  <div className="mt-0.5 flex items-center justify-between font-mono tabular-nums text-[10px] text-stone-400">
+                    <span>Giá đóng nến:</span>
+                    <span>{formatPrice(hoveredPoint.point.price)}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* AI Quantitative Rationale & Drivers */}
+      {forecast && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
+          <div className="lg:col-span-7 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
+            <div className="flex items-center gap-1.5 font-semibold text-amber-300 mb-1">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Nhận định Mô hình Dự báo ({forecast.modelName})</span>
+            </div>
+            <p className="text-stone-300 leading-relaxed">{forecast.aiRationaleVi}</p>
+          </div>
+          <div className="lg:col-span-5 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
+            <div className="flex items-center gap-1.5 font-semibold text-stone-200 mb-1">
+              <Activity className="w-3.5 h-3.5 text-amber-400" />
+              <span>Động lực Biến động chính</span>
+            </div>
+            <ul className="space-y-1 text-stone-400">
+              {forecast.drivers.map((drv, idx) => (
+                <li key={idx} className="leading-snug">
+                  · {drv}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};
