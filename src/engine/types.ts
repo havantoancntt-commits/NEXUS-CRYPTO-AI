@@ -33,8 +33,18 @@ export interface DataQualityReport {
   statusLevel?: 'LIVE' | 'DELAYED' | 'STALE' | 'DEGRADED' | 'INVALID' | 'OFFLINE';
   timeframe?: Timeframe;
   invalidBarsRemoved?: number;
+  corruptBarsRemoved?: number;
+  outlierCount?: number;
+  verifiedHighVolatilityBars?: number;
   gapCount?: number;
   missingGapBars?: number;
+  integrityClassification?:
+    | 'CLEAN'
+    | 'VERIFIED_VOLATILITY'
+    | 'CORRUPT_DATA'
+    | 'CROSS_EXCHANGE_ANOMALY'
+    | 'MISSING_OR_DELAYED';
+  isIntegrityVerified?: boolean;
   candleConfirmationStatus?: 'CLOSED_CANDLE' | 'PREVIEW_ONLY';
   warnings: string[];
   consensusExchanges?: string[];
@@ -149,8 +159,33 @@ export interface TechnicalMetrics {
   momentum10?: number;
   obvTrend?: 'UP' | 'DOWN' | 'FLAT';
   mfi14?: number;
-  volumeProfile?: { poc: number; vah: number; val: number };
-  indicatorReadiness?: { ema200: boolean; ichimokuCloud: boolean; adx14: boolean };
+  volumeProfile?: {
+    poc: number;
+    vah: number;
+    val: number;
+    ready?: boolean;
+    status?: 'READY' | 'NOT_READY';
+    isApproximation?: boolean;
+    approximationNote?: string;
+  };
+  indicatorReadiness?: {
+    ema9?: boolean;
+    ema21?: boolean;
+    ema50?: boolean;
+    ema200: boolean;
+    rsi14?: boolean;
+    macd?: boolean;
+    atr14?: boolean;
+    adx14: boolean;
+    bollingerBands?: boolean;
+    stochastic?: boolean;
+    cci20?: boolean;
+    mfi14?: boolean;
+    obvTrend?: boolean;
+    volumeProfile?: boolean;
+    ichimokuCloud: boolean;
+  };
+  notReadyIndicators?: string[];
   structure: 'TĂNG (HH/HL)' | 'GIẢM (LH/LL)' | 'ĐI NGANG (RANGE)';
   bosDetected: 'TĂNG' | 'GIẢM' | 'KHÔNG';
   chochDetected: 'TĂNG' | 'GIẢM' | 'KHÔNG';
@@ -223,7 +258,12 @@ export interface QuantMetrics {
   bullContinuationCi95?: [number, number];
   bearContinuationCi95?: [number, number];
   roundTripCostR?: number;
-  expectedValueR: number;
+  expectedValueR: number | null;
+  expectedValueStatus?: 'VERIFIED_STRATEGY_OUTCOMES' | 'UNVERIFIED_REQUIRES_STRATEGY_OUTCOMES';
+  trendContinuationFreqPct?: number;
+  forecastProbabilityPct?: number | null;
+  calibratedProbabilityPct?: number | null;
+  calibrationStatus?: 'CALIBRATED_OOS' | 'NOT_CALIBRATED';
   volatilityRegime: 'NÉN BIẾN ĐỘNG' | 'BÌNH THƯỜNG' | 'BÙNG NỔ BIẾN ĐỘNG';
   isCalibrated: boolean;
   advanced?: AdvancedQuantMetrics;
@@ -380,11 +420,15 @@ export interface TradingSignal {
   estimatedCostPct?: number;
   riskLevel: 'THẤP' | 'TRUNG BÌNH' | 'CAO' | 'RẤT CAO';
   estimatedProbabilityPct: number;
+  trendContinuationFreqPct?: number;
+  historicalWinRatePct?: number | null;
+  forecastProbabilityPct?: number | null;
   calibratedWinProbabilityPct?: number | null;
   confidenceScore: number;
   confidenceBreakdown: ConfidenceBreakdown;
   qualityTier: SignalQualityTier;
   isModelCalibrated: boolean;
+  calibrationStatus?: 'CALIBRATED_OOS' | 'NOT_CALIBRATED';
   calibrationNotice: string;
   sampleSize: number;
   agreeingAgents: number;
@@ -408,6 +452,7 @@ export interface TradingSignal {
   strategyVersion?: string;
   marketRegime?: MarketRegimeType;
   candleConfirmationStatus?: 'CLOSED_CANDLE' | 'PREVIEW_ONLY';
+  previewDirection?: SignalDirection;
   candleCloseTime?: number;
   dataTimestamp?: number;
   mtfRoles?: {
@@ -431,7 +476,13 @@ export interface CalibrationReliabilityBin {
 
 export interface CalibrationMetricsSummary {
   sampleCount: number;
-  calibrationStatus: 'READY' | 'INSUFFICIENT_SAMPLE';
+  oosSampleCount?: number;
+  calibrationStatus: 'READY' | 'NOT_CALIBRATED' | 'INSUFFICIENT_SAMPLE';
+  isOutOfSampleCalibrated?: boolean;
+  modelVersionMatched?: string | null;
+  timeframeMatched?: Timeframe | null;
+  calibratedWinProbabilityPct?: number | null;
+  calibrationNotice?: string;
   brierScore: number | null;
   logLoss: number | null;
   ecePct: number | null;
@@ -511,6 +562,8 @@ export interface WalkForwardValidation {
   outOfSampleExpectancyR: number;
   degradationPct: number;
   robustnessVerdict: 'BỀN VỮNG' | 'SUY GIẢM NHẸ' | 'NGUY CƠ OVERFIT';
+  validationMethod?: 'CHRONOLOGICAL_OOS_SPLIT_60_40';
+  methodologyNote?: string;
 }
 
 export interface MonteCarloRiskSummary {
@@ -549,6 +602,7 @@ export interface BacktestResult {
   exposurePct: number;
   totalFeesPaidUsd: number;
   fundingPaidUsd?: number;
+  fundingIntervalsCharged?: number;
   sameBarCollisionCount?: number;
   liquidationsCount?: number;
   equityCurve: Array<{ time: number; equity: number; drawdownPct: number }>;

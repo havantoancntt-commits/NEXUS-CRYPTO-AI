@@ -2,27 +2,40 @@ import { analyzeAdvancedQuant } from './advancedQuant';
 import { TIMEFRAME_MS } from './candlestick';
 import { LiquidityMetrics, OHLCV, QuantMetrics, TechnicalMetrics, Timeframe } from './types';
 
+function sanitizePeriod(period: number, fallback: number): number {
+  if (!Number.isFinite(period) || period < 1) return fallback;
+  return Math.max(1, Math.floor(period));
+}
+
 export function calcSMA(values: number[], period: number): number[] {
+  const safePeriod = Number.isFinite(period) && period >= 1 ? Math.floor(period) : 0;
   const result: number[] = new Array(values.length).fill(NaN);
-  if (period <= 0 || values.length < period) return result;
+  if (safePeriod <= 0 || values.length < safePeriod) return result;
   let sum = 0;
   for (let i = 0; i < values.length; i++) {
-    sum += values[i];
-    if (i >= period) sum -= values[i - period];
-    if (i >= period - 1) result[i] = sum / period;
+    const val = values[i];
+    if (!Number.isFinite(val)) return new Array(values.length).fill(NaN);
+    sum += val;
+    if (i >= safePeriod) sum -= values[i - safePeriod];
+    if (i >= safePeriod - 1) result[i] = sum / safePeriod;
   }
   return result;
 }
 
 export function calcEMA(values: number[], period: number): number[] {
+  const safePeriod = Number.isFinite(period) && period >= 1 ? Math.floor(period) : 0;
   const result: number[] = new Array(values.length).fill(NaN);
-  if (period <= 0 || values.length < period) return result;
-  const k = 2 / (period + 1);
+  if (safePeriod <= 0 || values.length < safePeriod) return result;
+  const k = 2 / (safePeriod + 1);
   let sum = 0;
-  for (let i = 0; i < period; i++) sum += values[i];
-  let prev = sum / period;
-  result[period - 1] = prev;
-  for (let i = period; i < values.length; i++) {
+  for (let i = 0; i < safePeriod; i++) {
+    if (!Number.isFinite(values[i])) return new Array(values.length).fill(NaN);
+    sum += values[i];
+  }
+  let prev = sum / safePeriod;
+  result[safePeriod - 1] = prev;
+  for (let i = safePeriod; i < values.length; i++) {
+    if (!Number.isFinite(values[i])) return result;
     prev = values[i] * k + prev * (1 - k);
     result[i] = prev;
   }
@@ -30,28 +43,29 @@ export function calcEMA(values: number[], period: number): number[] {
 }
 
 export function calcRSI(closes: number[], period = 14): number[] {
+  const safePeriod = sanitizePeriod(period, 14);
   const result: number[] = new Array(closes.length).fill(NaN);
-  if (closes.length <= period) return result;
+  if (!Number.isFinite(period) || period < 1 || closes.length <= safePeriod) return result;
 
   let gainSum = 0;
   let lossSum = 0;
-  for (let i = 1; i <= period; i++) {
+  for (let i = 1; i <= safePeriod; i++) {
     const diff = closes[i] - closes[i - 1];
     if (diff >= 0) gainSum += diff;
     else lossSum += -diff;
   }
 
-  let avgGain = gainSum / period;
-  let avgLoss = lossSum / period;
-  result[period] =
+  let avgGain = gainSum / safePeriod;
+  let avgLoss = lossSum / safePeriod;
+  result[safePeriod] =
     avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
 
-  for (let i = period + 1; i < closes.length; i++) {
+  for (let i = safePeriod + 1; i < closes.length; i++) {
     const diff = closes[i] - closes[i - 1];
     const gain = diff > 0 ? diff : 0;
     const loss = diff < 0 ? -diff : 0;
-    avgGain = (avgGain * (period - 1) + gain) / period;
-    avgLoss = (avgLoss * (period - 1) + loss) / period;
+    avgGain = (avgGain * (safePeriod - 1) + gain) / safePeriod;
+    avgLoss = (avgLoss * (safePeriod - 1) + loss) / safePeriod;
     result[i] =
       avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
   }
@@ -59,17 +73,20 @@ export function calcRSI(closes: number[], period = 14): number[] {
 }
 
 export function calcMACD(closes: number[], fast = 12, slow = 26, signal = 9) {
-  const emaFast = calcEMA(closes, fast);
-  const emaSlow = calcEMA(closes, slow);
+  const f = sanitizePeriod(fast, 12);
+  const s = Math.max(f + 1, sanitizePeriod(slow, 26));
+  const sig = sanitizePeriod(signal, 9);
+  const emaFast = calcEMA(closes, f);
+  const emaSlow = calcEMA(closes, s);
   const macdLine = closes.map((_, i) =>
     Number.isFinite(emaFast[i]) && Number.isFinite(emaSlow[i]) ? emaFast[i] - emaSlow[i] : NaN
   );
 
   const validStart = macdLine.findIndex((v) => Number.isFinite(v));
   const signalLine: number[] = new Array(closes.length).fill(NaN);
-  if (validStart !== -1 && closes.length - validStart >= signal) {
+  if (validStart !== -1 && closes.length - validStart >= sig) {
     const macdValid = macdLine.slice(validStart);
-    const sigValid = calcEMA(macdValid, signal);
+    const sigValid = calcEMA(macdValid, sig);
     for (let i = 0; i < sigValid.length; i++) {
       signalLine[validStart + i] = sigValid[i];
     }
@@ -81,8 +98,9 @@ export function calcMACD(closes: number[], fast = 12, slow = 26, signal = 9) {
 }
 
 export function calcATR(candles: OHLCV[], period = 14): number[] {
+  const safePeriod = Number.isFinite(period) && period >= 1 ? Math.floor(period) : 0;
   const result: number[] = new Array(candles.length).fill(NaN);
-  if (candles.length <= period) return result;
+  if (safePeriod <= 0 || candles.length <= safePeriod) return result;
   const tr: number[] = new Array(candles.length).fill(0);
   tr[0] = candles[0].high - candles[0].low;
   for (let i = 1; i < candles.length; i++) {
@@ -92,19 +110,20 @@ export function calcATR(candles: OHLCV[], period = 14): number[] {
     tr[i] = Math.max(hl, hc, lc);
   }
   let atrSum = 0;
-  for (let i = 1; i <= period; i++) atrSum += tr[i];
-  let atr = atrSum / period;
-  result[period] = atr;
-  for (let i = period + 1; i < candles.length; i++) {
-    atr = (atr * (period - 1) + tr[i]) / period;
+  for (let i = 1; i <= safePeriod; i++) atrSum += tr[i];
+  let atr = atrSum / safePeriod;
+  result[safePeriod] = atr;
+  for (let i = safePeriod + 1; i < candles.length; i++) {
+    atr = (atr * (safePeriod - 1) + tr[i]) / safePeriod;
     result[i] = atr;
   }
   return result;
 }
 
 export function calcADX(candles: OHLCV[], period = 14): number[] {
+  const safePeriod = Number.isFinite(period) && period >= 1 ? Math.floor(period) : 0;
   const result: number[] = new Array(candles.length).fill(NaN);
-  if (candles.length <= period * 2) return result;
+  if (safePeriod <= 0 || candles.length <= safePeriod * 2) return result;
 
   const plusDM: number[] = new Array(candles.length).fill(0);
   const minusDM: number[] = new Array(candles.length).fill(0);
@@ -125,18 +144,18 @@ export function calcADX(candles: OHLCV[], period = 14): number[] {
   let trSmooth = 0;
   let plusSmooth = 0;
   let minusSmooth = 0;
-  for (let i = 1; i <= period; i++) {
+  for (let i = 1; i <= safePeriod; i++) {
     trSmooth += tr[i];
     plusSmooth += plusDM[i];
     minusSmooth += minusDM[i];
   }
 
   const dx: number[] = new Array(candles.length).fill(NaN);
-  for (let i = period; i < candles.length; i++) {
-    if (i > period) {
-      trSmooth = trSmooth - trSmooth / period + tr[i];
-      plusSmooth = plusSmooth - plusSmooth / period + plusDM[i];
-      minusSmooth = minusSmooth - minusSmooth / period + minusDM[i];
+  for (let i = safePeriod; i < candles.length; i++) {
+    if (i > safePeriod) {
+      trSmooth = trSmooth - trSmooth / safePeriod + tr[i];
+      plusSmooth = plusSmooth - plusSmooth / safePeriod + plusDM[i];
+      minusSmooth = minusSmooth - minusSmooth / safePeriod + minusDM[i];
     }
     const pdi = trSmooth === 0 ? 0 : (100 * plusSmooth) / trSmooth;
     const mdi = trSmooth === 0 ? 0 : (100 * minusSmooth) / trSmooth;
@@ -145,32 +164,35 @@ export function calcADX(candles: OHLCV[], period = 14): number[] {
   }
 
   let adxSum = 0;
-  for (let i = period; i < period * 2; i++) {
+  for (let i = safePeriod; i < safePeriod * 2; i++) {
     adxSum += Number.isFinite(dx[i]) ? dx[i] : 0;
   }
-  let adx = adxSum / period;
-  result[period * 2 - 1] = adx;
-  for (let i = period * 2; i < candles.length; i++) {
+  let adx = adxSum / safePeriod;
+  result[safePeriod * 2 - 1] = adx;
+  for (let i = safePeriod * 2; i < candles.length; i++) {
     const curDx = Number.isFinite(dx[i]) ? dx[i] : adx;
-    adx = (adx * (period - 1) + curDx) / period;
+    adx = (adx * (safePeriod - 1) + curDx) / safePeriod;
     result[i] = adx;
   }
   return result;
 }
 
 export function calcBollingerBands(closes: number[], period = 20, mult = 2) {
-  const middle = calcSMA(closes, period);
+  const safePeriod = Number.isFinite(period) && period >= 2 ? Math.floor(period) : 20;
+  const safeMult = Number.isFinite(mult) && mult > 0 ? mult : 2;
+  const middle = calcSMA(closes, safePeriod);
   const upper: number[] = new Array(closes.length).fill(NaN);
   const lower: number[] = new Array(closes.length).fill(NaN);
-  for (let i = period - 1; i < closes.length; i++) {
+  for (let i = safePeriod - 1; i < closes.length; i++) {
     const mean = middle[i];
+    if (!Number.isFinite(mean)) continue;
     let variance = 0;
-    for (let j = i - period + 1; j <= i; j++) {
+    for (let j = i - safePeriod + 1; j <= i; j++) {
       variance += Math.pow(closes[j] - mean, 2);
     }
-    const std = Math.sqrt(variance / period);
-    upper[i] = mean + mult * std;
-    lower[i] = mean - mult * std;
+    const std = Math.sqrt(variance / safePeriod);
+    upper[i] = mean + safeMult * std;
+    lower[i] = mean - safeMult * std;
   }
   return { upper, middle, lower };
 }
@@ -233,12 +255,14 @@ export function calcStochastic(
   kPeriod = 14,
   dPeriod = 3
 ): { k: number; d: number } {
-  if (candles.length < kPeriod) return { k: 50, d: 50 };
+  const safeK = sanitizePeriod(kPeriod, 14);
+  const safeD = sanitizePeriod(dPeriod, 3);
+  if (candles.length < safeK) return { k: 50, d: 50 };
   const kSeries: number[] = [];
-  for (let i = kPeriod - 1; i < candles.length; i++) {
+  for (let i = safeK - 1; i < candles.length; i++) {
     let hi = -Infinity;
     let lo = Infinity;
-    for (let j = i - kPeriod + 1; j <= i; j++) {
+    for (let j = i - safeK + 1; j <= i; j++) {
       if (candles[j].high > hi) hi = candles[j].high;
       if (candles[j].low < lo) lo = candles[j].low;
     }
@@ -247,7 +271,7 @@ export function calcStochastic(
     kSeries.push(Math.max(0, Math.min(100, kVal)));
   }
   const latestK = kSeries[kSeries.length - 1] ?? 50;
-  const dWin = kSeries.slice(-dPeriod);
+  const dWin = kSeries.slice(-safeD);
   const latestD = dWin.length > 0 ? dWin.reduce((a, b) => a + b, 0) / dWin.length : latestK;
   return {
     k: Number(latestK.toFixed(1)),
@@ -256,21 +280,23 @@ export function calcStochastic(
 }
 
 export function calcCCI(candles: OHLCV[], period = 20): number {
-  if (candles.length < period) return 0;
-  const win = candles.slice(-period);
+  const safePeriod = sanitizePeriod(period, 20);
+  if (candles.length < safePeriod) return 0;
+  const win = candles.slice(-safePeriod);
   const tps = win.map((c) => (c.high + c.low + c.close) / 3);
-  const smaTp = tps.reduce((a, b) => a + b, 0) / period;
-  const meanDev = tps.reduce((a, b) => a + Math.abs(b - smaTp), 0) / period;
+  const smaTp = tps.reduce((a, b) => a + b, 0) / safePeriod;
+  const meanDev = tps.reduce((a, b) => a + Math.abs(b - smaTp), 0) / safePeriod;
   if (meanDev <= 1e-12) return 0;
   const latestTp = tps[tps.length - 1];
   return Number(((latestTp - smaTp) / (0.015 * meanDev)).toFixed(1));
 }
 
 export function calcMFI(candles: OHLCV[], period = 14): number {
-  if (candles.length <= period) return 50;
+  const safePeriod = sanitizePeriod(period, 14);
+  if (candles.length <= safePeriod) return 50;
   let posFlow = 0;
   let negFlow = 0;
-  for (let i = candles.length - period; i < candles.length; i++) {
+  for (let i = candles.length - safePeriod; i < candles.length; i++) {
     const tp = (candles[i].high + candles[i].low + candles[i].close) / 3;
     const prevTp = (candles[i - 1].high + candles[i - 1].low + candles[i - 1].close) / 3;
     const rawFlow = tp * Math.max(0, candles[i].volume);
@@ -288,46 +314,127 @@ export function calcOBVTrend(candles: OHLCV[]): 'UP' | 'DOWN' | 'FLAT' {
   const obv: number[] = [0];
   for (let i = 1; i < candles.length; i++) {
     const prev = obv[i - 1];
-    if (candles[i].close > candles[i - 1].close) obv.push(prev + candles[i].volume);
-    else if (candles[i].close < candles[i - 1].close) obv.push(prev - candles[i].volume);
+    const vol = Number.isFinite(candles[i].volume) ? Math.max(0, candles[i].volume) : 0;
+    if (candles[i].close > candles[i - 1].close) obv.push(prev + vol);
+    else if (candles[i].close < candles[i - 1].close) obv.push(prev - vol);
     else obv.push(prev);
   }
   const latest = obv[obv.length - 1];
   const sma10 = obv.slice(-10).reduce((a, b) => a + b, 0) / 10;
-  const scale = Math.max(1e-9, Math.abs(sma10), candles.slice(-10).reduce((a, c) => a + c.volume, 0) * 0.05);
+  const scale = Math.max(
+    1e-9,
+    Math.abs(sma10),
+    candles.slice(-10).reduce((a, c) => a + Math.max(0, c.volume), 0) * 0.05
+  );
   const diffRatio = (latest - sma10) / scale;
   if (diffRatio > 0.05) return 'UP';
   if (diffRatio < -0.05) return 'DOWN';
   return 'FLAT';
 }
 
-export function calcVolumeProfile(candles: OHLCV[], bins = 24): { poc: number; vah: number; val: number } {
+export function calcVolumeProfile(
+  candles: OHLCV[],
+  bins = 24
+): {
+  poc: number;
+  vah: number;
+  val: number;
+  ready: boolean;
+  status: 'READY' | 'NOT_READY';
+  isApproximation: boolean;
+  approximationNote: string;
+} {
+  const approximationNote =
+    'OHLCV typical-price binned approximation (not institutional L3 tick volume-at-price).';
+  const safeBins = Number.isFinite(bins) ? Math.floor(bins) : 0;
+  if (safeBins < 4 || safeBins > 200) {
+    return {
+      poc: 0,
+      vah: 0,
+      val: 0,
+      ready: false,
+      status: 'NOT_READY',
+      isApproximation: true,
+      approximationNote: `${approximationNote} Invalid bins=${bins} (must be between 4 and 200).`,
+    };
+  }
+
   const win = candles.slice(-Math.min(candles.length, 100));
-  if (win.length === 0) return { poc: 0, vah: 0, val: 0 };
+  if (win.length < 10) {
+    return {
+      poc: 0,
+      vah: 0,
+      val: 0,
+      ready: false,
+      status: 'NOT_READY',
+      isApproximation: true,
+      approximationNote,
+    };
+  }
+
   let minLo = Infinity;
   let maxHi = -Infinity;
+  let totalPositiveVol = 0;
   for (const c of win) {
+    if (!Number.isFinite(c.low) || !Number.isFinite(c.high) || !Number.isFinite(c.close)) continue;
     if (c.low < minLo) minLo = c.low;
     if (c.high > maxHi) maxHi = c.high;
+    if (Number.isFinite(c.volume) && c.volume > 0) {
+      totalPositiveVol += c.volume;
+    }
   }
-  if (!Number.isFinite(minLo) || !Number.isFinite(maxHi) || maxHi <= minLo) {
+
+  if (totalPositiveVol <= 0 || !Number.isFinite(minLo) || !Number.isFinite(maxHi)) {
+    return {
+      poc: 0,
+      vah: 0,
+      val: 0,
+      ready: false,
+      status: 'NOT_READY',
+      isApproximation: true,
+      approximationNote: `${approximationNote} Zero reported volume in candle window.`,
+    };
+  }
+
+  if (maxHi <= minLo) {
     const close = win[win.length - 1].close;
-    return { poc: close, vah: close, val: close };
+    return {
+      poc: close,
+      vah: close,
+      val: close,
+      ready: true,
+      status: 'READY',
+      isApproximation: true,
+      approximationNote,
+    };
   }
-  const step = (maxHi - minLo) / bins;
-  const volumes = new Array<number>(bins).fill(0);
+
+  const step = (maxHi - minLo) / safeBins;
+  const volumes = new Array<number>(safeBins).fill(0);
   let totalVol = 0;
 
   for (const c of win) {
+    if (!Number.isFinite(c.volume) || c.volume <= 0) continue; // Never fabricate synthetic volume=1
     const tp = (c.high + c.low + c.close) / 3;
-    const idx = Math.max(0, Math.min(bins - 1, Math.floor((tp - minLo) / step)));
-    const w = c.volume > 0 ? c.volume : 1;
-    volumes[idx] += w;
-    totalVol += w;
+    const idx = Math.max(0, Math.min(safeBins - 1, Math.floor((tp - minLo) / step)));
+    volumes[idx] += c.volume;
+    totalVol += c.volume;
+  }
+
+  if (totalVol <= 0) {
+    return {
+      poc: 0,
+      vah: 0,
+      val: 0,
+      ready: false,
+      status: 'NOT_READY',
+      isApproximation: true,
+      approximationNote,
+    };
   }
 
   let pocIdx = 0;
-  for (let i = 1; i < bins; i++) {
+  for (let i = 1; i < safeBins; i++) {
     if (volumes[i] > volumes[pocIdx]) pocIdx = i;
   }
 
@@ -335,10 +442,10 @@ export function calcVolumeProfile(candles: OHLCV[], bins = 24): { poc: number; v
   let loIdx = pocIdx;
   let hiIdx = pocIdx;
   const target = totalVol * 0.7;
-  while (covered < target && (loIdx > 0 || hiIdx < bins - 1)) {
+  while (covered < target && (loIdx > 0 || hiIdx < safeBins - 1)) {
     const leftVol = loIdx > 0 ? volumes[loIdx - 1] : -1;
-    const rightVol = hiIdx < bins - 1 ? volumes[hiIdx + 1] : -1;
-    if (rightVol >= leftVol && hiIdx < bins - 1) {
+    const rightVol = hiIdx < safeBins - 1 ? volumes[hiIdx + 1] : -1;
+    if (rightVol >= leftVol && hiIdx < safeBins - 1) {
       hiIdx++;
       covered += volumes[hiIdx];
     } else if (loIdx > 0) {
@@ -349,11 +456,18 @@ export function calcVolumeProfile(candles: OHLCV[], bins = 24): { poc: number; v
     }
   }
 
-  const binMid = (idx: number) => Number((minLo + (idx + 0.5) * step).toFixed(6));
+  const poc = Number((minLo + (pocIdx + 0.5) * step).toFixed(6));
+  const vah = Number((minLo + (hiIdx + 1) * step).toFixed(6));
+  const val = Number((minLo + loIdx * step).toFixed(6));
+
   return {
-    poc: binMid(pocIdx),
-    vah: Number((minLo + (hiIdx + 1) * step).toFixed(6)),
-    val: Number((minLo + loIdx * step).toFixed(6)),
+    poc,
+    vah: Math.max(poc, vah),
+    val: Math.min(poc, val),
+    ready: true,
+    status: 'READY',
+    isApproximation: true,
+    approximationNote,
   };
 }
 
@@ -593,6 +707,27 @@ export function analyzeTechnicals(candles: OHLCV[], timeframe: Timeframe): Techn
   const fib618 = isUptrend ? swingHigh - fibSpan * 0.618 : swingLow + fibSpan * 0.618;
   const fib786 = isUptrend ? swingHigh - fibSpan * 0.786 : swingLow + fibSpan * 0.786;
 
+  const indicatorReadiness = {
+    ema9: n >= 9,
+    ema21: n >= 21,
+    ema50: n >= 50,
+    ema200: ema200Ready,
+    rsi14: n > 14,
+    macd: n >= 34,
+    atr14: n > 14,
+    adx14: adx14Ready,
+    bollingerBands: n >= 20,
+    stochastic: n >= 14,
+    cci20: n >= 20,
+    mfi14: n > 14 && candles.some((c) => c.volume > 0),
+    obvTrend: n >= 12 && candles.some((c) => c.volume > 0),
+    volumeProfile: volumeProfile.ready,
+    ichimokuCloud: cloudReady,
+  };
+  const notReadyIndicators = Object.entries(indicatorReadiness)
+    .filter(([, ready]) => !ready)
+    .map(([name]) => name);
+
   return {
     timeframe,
     currentPrice,
@@ -624,11 +759,8 @@ export function analyzeTechnicals(candles: OHLCV[], timeframe: Timeframe): Techn
     obvTrend,
     mfi14,
     volumeProfile,
-    indicatorReadiness: {
-      ema200: ema200Ready,
-      ichimokuCloud: cloudReady,
-      adx14: adx14Ready,
-    },
+    indicatorReadiness,
+    notReadyIndicators,
     structure,
     bosDetected,
     chochDetected,
@@ -758,7 +890,12 @@ export function analyzeQuantMetrics(
       bullContinuationCi95: [0, 100],
       bearContinuationCi95: [0, 100],
       roundTripCostR: 0,
-      expectedValueR: 0,
+      expectedValueR: null,
+      expectedValueStatus: 'UNVERIFIED_REQUIRES_STRATEGY_OUTCOMES',
+      trendContinuationFreqPct: 50,
+      forecastProbabilityPct: null,
+      calibratedProbabilityPct: null,
+      calibrationStatus: 'NOT_CALIBRATED',
       volatilityRegime: 'BÌNH THƯỜNG',
       isCalibrated: false,
     };
@@ -856,14 +993,19 @@ export function analyzeQuantMetrics(
   const roundTripCostPct = 0.18; // 0.10% fee + 0.05% slippage + 0.03% spread
   const roundTripCostR = Number((roundTripCostPct / Math.max(0.4, atrPct * 1.6)).toFixed(2));
 
-  const bestSideProb = Math.max(historicalBullContinuationProb, historicalBearContinuationProb) / 100;
-  const expectedValueR = Number((bestSideProb * 2.0 - (1 - bestSideProb) * 1.0 - roundTripCostR).toFixed(2));
+  const trendContinuationFreqPct = Math.max(
+    historicalBullContinuationProb,
+    historicalBearContinuationProb
+  );
+  // Expected Value must NEVER be synthesized from hypothetical +2R/-1R assumptions;
+  // until real closed strategy outcomes are matched net of costs, expectedValueR stays null.
+  const expectedValueR: number | null = null;
   const vwap = calcSessionVWAP(candles, timeframe);
   const advanced = analyzeAdvancedQuant({
     candles,
     timeframe,
     vwap,
-    bestContinuationProbPct: Math.max(historicalBullContinuationProb, historicalBearContinuationProb),
+    bestContinuationProbPct: trendContinuationFreqPct,
     btcCandles,
   });
 
@@ -883,8 +1025,13 @@ export function analyzeQuantMetrics(
     bearContinuationCi95,
     roundTripCostR,
     expectedValueR,
+    expectedValueStatus: 'UNVERIFIED_REQUIRES_STRATEGY_OUTCOMES',
+    trendContinuationFreqPct,
+    forecastProbabilityPct: null,
+    calibratedProbabilityPct: null,
+    calibrationStatus: 'NOT_CALIBRATED',
     volatilityRegime,
-    isCalibrated: n >= 120 && continuationStatus === 'READY',
+    isCalibrated: false,
     advanced,
   };
 }

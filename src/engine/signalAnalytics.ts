@@ -547,9 +547,201 @@ export function formatSignalsToCsv(signals: TradingSignal[]): string {
   return `\uFEFF${headers.join(',')}\n${rows.join('\n')}`;
 }
 
+export interface ChronologicalOosCalibrationResult {
+  totalMatchingOutcomes: number;
+  oosSampleCount: number;
+  isOutOfSampleCalibrated: boolean;
+  calibrationStatus: 'CALIBRATED_OOS' | 'NOT_CALIBRATED';
+  modelVersionMatched: string | null;
+  timeframeMatched: Timeframe | null;
+  historicalStrategyWinRatePct: number | null;
+  calibratedWinProbabilityPct: number | null;
+  oosBrierScore: number | null;
+  oosLogLoss: number | null;
+  oosEcePct: number | null;
+  calibrationNotice: string;
+}
+
+export function computeChronologicalOosCalibration(
+  signals: TradingSignal[],
+  opts?: {
+    timeframe?: Timeframe;
+    modelVersion?: string;
+    candidateProbabilityPct?: number;
+    minPrefixTrain?: number;
+    minOosOutcomes?: number;
+  }
+): ChronologicalOosCalibrationResult {
+  const minPrefixTrain = Math.max(10, opts?.minPrefixTrain ?? 20);
+  const minOosOutcomes = Math.max(30, opts?.minOosOutcomes ?? 30);
+  const targetModel = opts?.modelVersion?.trim() || null;
+  const targetTf = opts?.timeframe || null;
+
+  const matchingClosed = signals
+    .filter((s) => {
+      if (s.direction !== 'LONG' && s.direction !== 'SHORT') return false;
+      if (
+        s.status !== 'TP1 đạt' &&
+        s.status !== 'TP2 đạt' &&
+        s.status !== 'TP3 đạt' &&
+        s.status !== 'SL đạt'
+      ) {
+        return false;
+      }
+      if (targetTf && s.timeframe !== targetTf) return false;
+      if (targetModel && (s.modelVersion || 'NEXUS-QUANT-2.0') !== targetModel) return false;
+      return true;
+    })
+    .sort((a, b) => a.detectedAt - b.detectedAt);
+
+  const totalMatchingOutcomes = matchingClosed.length;
+  if (totalMatchingOutcomes === 0) {
+    return {
+      totalMatchingOutcomes: 0,
+      oosSampleCount: 0,
+      isOutOfSampleCalibrated: false,
+      calibrationStatus: 'NOT_CALIBRATED',
+      modelVersionMatched: targetModel,
+      timeframeMatched: targetTf,
+      historicalStrategyWinRatePct: null,
+      calibratedWinProbabilityPct: null,
+      oosBrierScore: null,
+      oosLogLoss: null,
+      oosEcePct: null,
+      calibrationNotice: `NOT CALIBRATED — chưa có dữ liệu đóng lệnh Out-of-Sample khớp khung ${targetTf ?? 'ALL'} (${targetModel ?? 'ANY'}).`,
+    };
+  }
+
+  const winsTotal = matchingClosed.filter((s) => s.status !== 'SL đạt').length;
+  const historicalStrategyWinRatePct = Number(((winsTotal / totalMatchingOutcomes) * 100).toFixed(1));
+
+  if (totalMatchingOutcomes < minPrefixTrain + minOosOutcomes) {
+    return {
+      totalMatchingOutcomes,
+      oosSampleCount: Math.max(0, totalMatchingOutcomes - minPrefixTrain),
+      isOutOfSampleCalibrated: false,
+      calibrationStatus: 'NOT_CALIBRATED',
+      modelVersionMatched: targetModel,
+      timeframeMatched: targetTf,
+      historicalStrategyWinRatePct,
+      calibratedWinProbabilityPct: null,
+      oosBrierScore: null,
+      oosLogLoss: null,
+      oosEcePct: null,
+      calibrationNotice: `NOT CALIBRATED — mới có ${totalMatchingOutcomes}/${minPrefixTrain + minOosOutcomes} mẫu đóng khớp ${targetTf ?? 'khung'} (${targetModel ?? 'model'}) cho kiểm định Out-of-Sample theo trình tự thời gian.`,
+    };
+  }
+
+  const binSpecs = [
+    { min: 0, max: 45 },
+    { min: 45, max: 58 },
+    { min: 58, max: 70 },
+    { min: 70, max: 82 },
+    { min: 82, max: 101 },
+  ];
+  const getBinIdx = (probPct: number) => {
+    const idx = binSpecs.findIndex((b) => probPct >= b.min && probPct < b.max);
+    return idx >= 0 ? idx : binSpecs.length - 1;
+  };
+  const getRawScore = (s: TradingSignal) => {
+    const raw = s.forecastProbabilityPct ?? s.estimatedProbabilityPct ?? s.confidenceScore;
+    return Math.max(5, Math.min(95, Number.isFinite(raw) ? raw : 50));
+  };
+
+  // Strict expanding-window chronological OOS evaluation:
+  // outcome i is predicted using ONLY outcomes [0..i-1] (Bayesian Beta-smoothed bin calibration)
+  let oosBrierSum = 0;
+  let oosLogLossSum = 0;
+  let oosCount = 0;
+  const oosBuckets = binSpecs.map(() => ({ count: 0, predSum: 0, winSum: 0 }));
+
+  const trainCounts = new Array<number>(binSpecs.length).fill(0);
+  const trainWins = new Array<number>(binSpecs.length).fill(0);
+  let totalTrainWins = 0;
+
+  for (let i = 0; i < matchingClosed.length; i++) {
+    const sig = matchingClosed[i];
+    const y = sig.status === 'SL đạt' ? 0 : 1;
+    const rawPct = getRawScore(sig);
+    const bIdx = getBinIdx(rawPct);
+
+    if (i >= minPrefixTrain) {
+      const priorWeight = 8;
+      const globalPrior = (totalTrainWins + 2) / (i + 4);
+      const binWinRate =
+        (trainWins[bIdx] + priorWeight * globalPrior) / (trainCounts[bIdx] + priorWeight);
+      const pCal = Math.max(0.05, Math.min(0.95, binWinRate));
+
+      oosBrierSum += Math.pow(pCal - y, 2);
+      oosLogLossSum += -(y * Math.log(pCal) + (1 - y) * Math.log(1 - pCal));
+      oosCount++;
+
+      const pPct = pCal * 100;
+      const oosBin = getBinIdx(pPct);
+      oosBuckets[oosBin].count += 1;
+      oosBuckets[oosBin].predSum += pPct;
+      oosBuckets[oosBin].winSum += y * 100;
+    }
+
+    trainCounts[bIdx] += 1;
+    trainWins[bIdx] += y;
+    totalTrainWins += y;
+  }
+
+  let oosEceAccum = 0;
+  for (const bucket of oosBuckets) {
+    if (bucket.count === 0) continue;
+    const avgPred = bucket.predSum / bucket.count;
+    const actualWin = bucket.winSum / bucket.count;
+    oosEceAccum += (bucket.count / Math.max(1, oosCount)) * Math.abs(actualWin - avgPred);
+  }
+
+  const oosBrierScore = Number((oosBrierSum / Math.max(1, oosCount)).toFixed(4));
+  const oosLogLoss = Number((oosLogLossSum / Math.max(1, oosCount)).toFixed(4));
+  const oosEcePct = Number(oosEceAccum.toFixed(2));
+
+  // Require sufficient OOS count and bounded reliability error (ECE <= 18% and Brier <= 0.28)
+  const passesReliability = oosCount >= minOosOutcomes && oosEcePct <= 18 && oosBrierScore <= 0.28;
+
+  let calibratedWinProbabilityPct: number | null = null;
+  if (passesReliability) {
+    const queryProb = Math.max(
+      5,
+      Math.min(95, Number.isFinite(opts?.candidateProbabilityPct) ? opts!.candidateProbabilityPct! : 55)
+    );
+    const qBin = getBinIdx(queryProb);
+    const globalPrior = (totalTrainWins + 2) / (matchingClosed.length + 4);
+    const priorWeight = 8;
+    const mapped =
+      (trainWins[qBin] + priorWeight * globalPrior) / (trainCounts[qBin] + priorWeight);
+    calibratedWinProbabilityPct = Number(Math.max(5, Math.min(95, mapped * 100)).toFixed(1));
+  }
+
+  return {
+    totalMatchingOutcomes,
+    oosSampleCount: oosCount,
+    isOutOfSampleCalibrated: passesReliability,
+    calibrationStatus: passesReliability ? 'CALIBRATED_OOS' : 'NOT_CALIBRATED',
+    modelVersionMatched: targetModel,
+    timeframeMatched: targetTf,
+    historicalStrategyWinRatePct,
+    calibratedWinProbabilityPct,
+    oosBrierScore,
+    oosLogLoss,
+    oosEcePct,
+    calibrationNotice: passesReliability
+      ? `Đã hiệu chuẩn Out-of-Sample theo thời gian (${oosCount} mẫu OOS khớp ${targetTf ?? 'khung'}, ECE ${oosEcePct}%, Brier ${oosBrierScore}).`
+      : `NOT CALIBRATED — sai số OOS chưa đạt ngưỡng tin cậy (OOS n=${oosCount}, ECE=${oosEcePct}%, Brier=${oosBrierScore}).`,
+  };
+}
+
 export function computeCalibrationMetrics(signals: TradingSignal[]): {
   sampleCount: number;
-  calibrationStatus: 'READY' | 'INSUFFICIENT_SAMPLE';
+  oosSampleCount: number;
+  calibrationStatus: 'READY' | 'NOT_CALIBRATED' | 'INSUFFICIENT_SAMPLE';
+  isOutOfSampleCalibrated: boolean;
+  calibratedWinProbabilityPct: number | null;
+  calibrationNotice: string;
   brierScore: number | null;
   logLoss: number | null;
   ecePct: number | null;
@@ -582,7 +774,11 @@ export function computeCalibrationMetrics(signals: TradingSignal[]): {
   if (sampleCount === 0) {
     return {
       sampleCount: 0,
+      oosSampleCount: 0,
       calibrationStatus: 'INSUFFICIENT_SAMPLE',
+      isOutOfSampleCalibrated: false,
+      calibratedWinProbabilityPct: null,
+      calibrationNotice: 'NOT CALIBRATED — chưa có tín hiệu đã đóng để kiểm định.',
       brierScore: null,
       logLoss: null,
       ecePct: null,
@@ -610,13 +806,12 @@ export function computeCalibrationMetrics(signals: TradingSignal[]): {
   let maxDdR = 0;
 
   const binBuckets = binSpecs.map(() => ({ count: 0, predSum: 0, winSum: 0 }));
-
   const chronological = [...closedDirectional].sort((a, b) => a.detectedAt - b.detectedAt);
 
   for (const s of chronological) {
     const isWin = s.status !== 'SL đạt';
     const y = isWin ? 1 : 0;
-    const rawProb = s.calibratedWinProbabilityPct ?? s.estimatedProbabilityPct ?? s.confidenceScore;
+    const rawProb = s.calibratedWinProbabilityPct ?? s.forecastProbabilityPct ?? s.estimatedProbabilityPct ?? s.confidenceScore;
     const p = Math.max(0.01, Math.min(0.99, (Number.isFinite(rawProb) ? rawProb : 50) / 100));
 
     brierSum += Math.pow(p - y, 2);
@@ -672,12 +867,21 @@ export function computeCalibrationMetrics(signals: TradingSignal[]): {
     };
   });
 
+  const oosCheck = computeChronologicalOosCalibration(chronological);
   const profitFactor = grossLossR > 0 ? Number((grossWinR / grossLossR).toFixed(2)) : grossWinR > 0 ? 99 : 0;
   const recoveryFactor = maxDdR > 0 ? Number((totalR / maxDdR).toFixed(2)) : totalR > 0 ? 99 : 0;
 
   return {
     sampleCount,
-    calibrationStatus: sampleCount >= 10 ? 'READY' : 'INSUFFICIENT_SAMPLE',
+    oosSampleCount: oosCheck.oosSampleCount,
+    calibrationStatus: oosCheck.isOutOfSampleCalibrated
+      ? 'READY'
+      : sampleCount >= 10
+      ? 'NOT_CALIBRATED'
+      : 'INSUFFICIENT_SAMPLE',
+    isOutOfSampleCalibrated: oosCheck.isOutOfSampleCalibrated,
+    calibratedWinProbabilityPct: oosCheck.calibratedWinProbabilityPct,
+    calibrationNotice: oosCheck.calibrationNotice,
     brierScore: Number((brierSum / sampleCount).toFixed(4)),
     logLoss: Number((logLossSum / sampleCount).toFixed(4)),
     ecePct: Number(eceAccum.toFixed(2)),

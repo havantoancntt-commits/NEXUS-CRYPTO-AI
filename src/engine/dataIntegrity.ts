@@ -38,18 +38,28 @@ export function getFreshnessPolicy(timeframe?: Timeframe): FreshnessPolicy {
   };
 }
 
+export type IntegrityClassification =
+  | 'CLEAN'
+  | 'VERIFIED_VOLATILITY'
+  | 'CORRUPT_DATA'
+  | 'CROSS_EXCHANGE_ANOMALY'
+  | 'MISSING_OR_DELAYED';
+
 export function classifyDataStatus(params: {
   freshnessSec: number;
   completenessPct: number;
   timeframe?: Timeframe;
   hasMissingValues?: boolean;
   hasOutliers?: boolean;
+  corruptBarsRemoved?: number;
+  crossExchangeSpreadBps?: number;
   offline?: boolean;
   invalid?: boolean;
 }): {
   statusLevel: DataStatusLevel;
   legacyStatus: 'LIVE' | 'STALE' | 'ERROR';
   isStale: boolean;
+  isIntegrityVerified: boolean;
   policy: FreshnessPolicy;
 } {
   const policy = getFreshnessPolicy(params.timeframe);
@@ -57,21 +67,25 @@ export function classifyDataStatus(params: {
   const completenessPct = Number.isFinite(params.completenessPct)
     ? Math.max(0, Math.min(100, params.completenessPct))
     : 0;
+  const spreadBps = Number.isFinite(params.crossExchangeSpreadBps) ? params.crossExchangeSpreadBps! : 0;
+  const crossExchangeAnomaly = spreadBps > 150;
 
   if (params.offline || completenessPct <= 0) {
     return {
       statusLevel: 'OFFLINE',
       legacyStatus: 'ERROR',
       isStale: true,
+      isIntegrityVerified: false,
       policy,
     };
   }
 
-  if (params.invalid || completenessPct < 60) {
+  if (params.invalid || completenessPct < 60 || crossExchangeAnomaly) {
     return {
       statusLevel: 'INVALID',
       legacyStatus: 'ERROR',
       isStale: freshnessSec > policy.staleSec,
+      isIntegrityVerified: false,
       policy,
     };
   }
@@ -81,15 +95,17 @@ export function classifyDataStatus(params: {
       statusLevel: 'STALE',
       legacyStatus: 'STALE',
       isStale: true,
+      isIntegrityVerified: false,
       policy,
     };
   }
 
-  if (params.hasMissingValues || params.hasOutliers || completenessPct < 92) {
+  if (params.hasMissingValues || params.hasOutliers || (params.corruptBarsRemoved ?? 0) > 0 || completenessPct < 92) {
     return {
       statusLevel: 'DEGRADED',
       legacyStatus: 'LIVE',
       isStale: false,
+      isIntegrityVerified: !params.hasOutliers && !crossExchangeAnomaly && completenessPct >= 75,
       policy,
     };
   }
@@ -99,6 +115,7 @@ export function classifyDataStatus(params: {
       statusLevel: 'DELAYED',
       legacyStatus: 'LIVE',
       isStale: false,
+      isIntegrityVerified: true,
       policy,
     };
   }
@@ -107,6 +124,7 @@ export function classifyDataStatus(params: {
     statusLevel: 'LIVE',
     legacyStatus: 'LIVE',
     isStale: false,
+    isIntegrityVerified: true,
     policy,
   };
 }
@@ -116,6 +134,8 @@ export interface OHLCVValidationReport {
   originalCount: number;
   validCount: number;
   invalidBarsRemoved: number;
+  corruptBarsRemoved: number;
+  verifiedHighVolatilityBars: number;
   duplicateTimestampsRemoved: number;
   futureTimestampsRemoved: number;
   gapCount: number;
@@ -124,13 +144,15 @@ export interface OHLCVValidationReport {
   completenessPct: number;
   hasMissingValues: boolean;
   hasOutliers: boolean;
+  integrityClassification: IntegrityClassification;
+  isIntegrityVerified: boolean;
   warnings: string[];
 }
 
 export function validateOHLCVSeries(
   candles: OHLCV[],
   timeframe: Timeframe,
-  opts?: { nowMs?: number; expectedBars?: number }
+  opts?: { nowMs?: number; expectedBars?: number; crossExchangeSpreadBps?: number }
 ): OHLCVValidationReport {
   const nowMs = opts?.nowMs ?? Date.now();
   const intervalMs = TIMEFRAME_MS[timeframe] || TIMEFRAME_MS['15m'];
@@ -142,6 +164,8 @@ export function validateOHLCVSeries(
       originalCount: 0,
       validCount: 0,
       invalidBarsRemoved: 0,
+      corruptBarsRemoved: 0,
+      verifiedHighVolatilityBars: 0,
       duplicateTimestampsRemoved: 0,
       futureTimestampsRemoved: 0,
       gapCount: 0,
@@ -150,6 +174,8 @@ export function validateOHLCVSeries(
       completenessPct: 0,
       hasMissingValues: true,
       hasOutliers: false,
+      integrityClassification: 'MISSING_OR_DELAYED',
+      isIntegrityVerified: false,
       warnings: ['Chuỗi nến OHLCV rỗng.'],
     };
   }
@@ -192,51 +218,119 @@ export function validateOHLCVSeries(
     dedupedMap.set(time, raw);
   }
 
-  const validCandles = Array.from(dedupedMap.values()).sort((a, b) => a.time - b.time);
+  const chronological = Array.from(dedupedMap.values()).sort((a, b) => a.time - b.time);
   const duplicateTimestampsRemoved = Math.max(
     0,
-    candles.length - invalidBarsRemoved - futureTimestampsRemoved - validCandles.length
+    candles.length - invalidBarsRemoved - futureTimestampsRemoved - chronological.length
   );
+
+  // Compute median positive volume to separate verified high volatility from corrupt zero-vol / flash spikes
+  const positiveVols = chronological.map((c) => c.volume).filter((v) => v > 0).sort((a, b) => a - b);
+  const medianVol = positiveVols.length > 0 ? positiveVols[Math.floor(positiveVols.length / 2)] : 0;
+
+  let corruptBarsRemoved = 0;
+  let verifiedHighVolatilityBars = 0;
+  let outlierCount = 0;
+  const cleanedCandles: OHLCV[] = [];
+
+  for (let i = 0; i < chronological.length; i++) {
+    const curr = chronological[i];
+    const prev = cleanedCandles.length > 0 ? cleanedCandles[cleanedCandles.length - 1] : null;
+    const next = i + 1 < chronological.length ? chronological[i + 1] : null;
+
+    if (prev) {
+      const barJumpPct = Math.abs(curr.close - prev.close) / Math.max(prev.close, 1e-12);
+      const wickRangePct = (curr.high - curr.low) / Math.max(curr.close, 1e-12);
+      const hasVolumeSupport =
+        medianVol > 0 ? curr.volume >= medianVol * 0.2 : curr.volume > 0;
+
+      // Single-bar isolated flash glitch: jumps > 35% and reverts >= 80% on the immediately following bar
+      let isIsolatedRevertingGlitch = false;
+      if (next && barJumpPct > 0.35) {
+        const spikeDelta = curr.close - prev.close;
+        const nextReversion = (curr.close - next.close) / spikeDelta;
+        if (Number.isFinite(nextReversion) && nextReversion >= 0.8) {
+          isIsolatedRevertingGlitch = true;
+        }
+      }
+
+      const isUnsupportedExtremeJump = barJumpPct > 0.65 && !hasVolumeSupport;
+      const isZeroVolExtremeWick = wickRangePct > 0.55 && curr.volume <= 0;
+
+      if (isIsolatedRevertingGlitch || isUnsupportedExtremeJump || isZeroVolExtremeWick) {
+        corruptBarsRemoved++;
+        outlierCount++;
+        continue; // Do NOT feed corrupt exchange spikes into indicators or signals
+      }
+
+      if (barJumpPct > 0.15 || wickRangePct > 0.22) {
+        if (hasVolumeSupport) {
+          verifiedHighVolatilityBars++;
+        } else {
+          outlierCount++;
+        }
+      }
+    }
+
+    cleanedCandles.push(curr);
+  }
 
   let gapCount = 0;
   let missingGapBars = 0;
-  let outlierCount = 0;
-
-  for (let i = 1; i < validCandles.length; i++) {
-    const prev = validCandles[i - 1];
-    const curr = validCandles[i];
+  for (let i = 1; i < cleanedCandles.length; i++) {
+    const prev = cleanedCandles[i - 1];
+    const curr = cleanedCandles[i];
     const delta = curr.time - prev.time;
     if (delta > intervalMs * 1.5) {
       gapCount++;
       missingGapBars += Math.max(1, Math.round(delta / intervalMs) - 1);
     }
-
-    const barJumpPct = Math.abs(curr.close - prev.close) / prev.close;
-    const rangePct = (curr.high - curr.low) / Math.max(curr.close, 1e-12);
-    if (barJumpPct > 0.4 || (rangePct > 0.55 && curr.volume <= 0)) {
-      outlierCount++;
-    }
   }
 
   const expectedCount = opts?.expectedBars && opts.expectedBars > 0 ? opts.expectedBars : candles.length;
-  const effectiveDenominator = Math.max(expectedCount, validCandles.length + missingGapBars);
+  const effectiveDenominator = Math.max(expectedCount, cleanedCandles.length + missingGapBars);
   const completenessPct =
-    validCandles.length === 0
+    cleanedCandles.length === 0
       ? 0
       : Math.max(
           0,
-          Math.min(100, Math.round((validCandles.length / Math.max(1, effectiveDenominator)) * 100))
+          Math.min(100, Math.round((cleanedCandles.length / Math.max(1, effectiveDenominator)) * 100))
         );
 
   const hasMissingValues =
     invalidBarsRemoved > 0 ||
     futureTimestampsRemoved > 0 ||
     missingGapBars > 0 ||
-    validCandles.length < Math.min(20, expectedCount);
+    cleanedCandles.length < Math.min(20, expectedCount);
   const hasOutliers = outlierCount > 0;
+  const spreadBps = opts?.crossExchangeSpreadBps ?? 0;
+  const crossExchangeAnomaly = Number.isFinite(spreadBps) && spreadBps > 150;
+
+  let integrityClassification: IntegrityClassification = 'CLEAN';
+  if (crossExchangeAnomaly) integrityClassification = 'CROSS_EXCHANGE_ANOMALY';
+  else if (corruptBarsRemoved > 0 || hasOutliers || invalidBarsRemoved > Math.max(2, candles.length * 0.1)) {
+    integrityClassification = 'CORRUPT_DATA';
+  } else if (missingGapBars > 3 || completenessPct < 75) {
+    integrityClassification = 'MISSING_OR_DELAYED';
+  } else if (verifiedHighVolatilityBars > 0) {
+    integrityClassification = 'VERIFIED_VOLATILITY';
+  }
+
+  const corruptRatio = candles.length > 0 ? (invalidBarsRemoved + corruptBarsRemoved) / candles.length : 1;
+  const isIntegrityVerified =
+    cleanedCandles.length >= 15 &&
+    !crossExchangeAnomaly &&
+    completenessPct >= 60 &&
+    corruptRatio <= 0.15;
 
   if (invalidBarsRemoved > 0) {
     warnings.push(`Đã loại bỏ ${invalidBarsRemoved} nến lỗi OHLC/âm/NaN.`);
+  }
+  if (corruptBarsRemoved > 0) {
+    warnings.push(`Đã lọc bỏ ${corruptBarsRemoved} nến spike nhiễu sàn không có khối lượng xác nhận khỏi chỉ báo.`);
+  }
+  if (verifiedHighVolatilityBars > 0) {
+    warnings.push(`Ghi nhận ${verifiedHighVolatilityBars} nến biến động mạnh được xác nhận bởi khối lượng (giữ nguyên dữ liệu thật).`);
   }
   if (futureTimestampsRemoved > 0) {
     warnings.push(`Đã loại bỏ ${futureTimestampsRemoved} nến có timestamp tương lai.`);
@@ -247,15 +341,19 @@ export function validateOHLCVSeries(
   if (gapCount > 0) {
     warnings.push(`Phát hiện ${gapCount} khoảng trống dữ liệu (${missingGapBars} nến bị thiếu) trên khung ${timeframe}.`);
   }
-  if (outlierCount > 0) {
-    warnings.push(`Phát hiện ${outlierCount} bước nhảy giá bất thường (>40% trong 1 nến).`);
+  if (crossExchangeAnomaly) {
+    warnings.push(`Chênh lệch giá liên sàn bất thường (${spreadBps.toFixed(1)} bps > 150 bps) — chặn phát hành tín hiệu.`);
+  } else if (outlierCount > corruptBarsRemoved) {
+    warnings.push(`Phát hiện ${outlierCount - corruptBarsRemoved} biến động giá thiếu xác nhận thanh khoản.`);
   }
 
   return {
-    validCandles,
+    validCandles: cleanedCandles,
     originalCount: candles.length,
-    validCount: validCandles.length,
+    validCount: cleanedCandles.length,
     invalidBarsRemoved,
+    corruptBarsRemoved,
+    verifiedHighVolatilityBars,
     duplicateTimestampsRemoved,
     futureTimestampsRemoved,
     gapCount,
@@ -264,6 +362,8 @@ export function validateOHLCVSeries(
     completenessPct,
     hasMissingValues,
     hasOutliers,
+    integrityClassification,
+    isIntegrityVerified,
     warnings,
   };
 }

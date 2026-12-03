@@ -41,6 +41,11 @@ import {
   verifyPassword,
   verifySessionToken,
 } from './securityCore';
+import {
+  createPgPoolFromEnv,
+  PersistedSnapshot,
+  PostgresStorageAdapter,
+} from './postgresAdapter';
 
 export interface UserWorkspace {
   portfolio: PortfolioPosition[];
@@ -121,6 +126,10 @@ const DEFAULT_KILL_SWITCH: KillSwitchState = {
 let memoryStore: NexusStore | null = null;
 let lastDiskFlushAt = 0;
 let writeInProgress = false;
+let pgAdapter: PostgresStorageAdapter | null = null;
+let pgLastError: string | null = null;
+let pgFlushChain: Promise<void> = Promise.resolve();
+let pgFlushQueued = false;
 
 function normalizeWorkspace(raw?: Partial<UserWorkspace>): UserWorkspace {
   const base = createEmptyWorkspace();
@@ -214,8 +223,44 @@ function readStore(): NexusStore {
   }
 }
 
+function toPersistedSnapshot(store: NexusStore): PersistedSnapshot {
+  return {
+    signals: store.signals,
+    debates: store.debates,
+    usersById: store.usersById,
+    sessionsById: store.sessionsById,
+    userWorkspaces: store.userWorkspaces,
+    globalAlerts: store.globalAlerts,
+    killSwitch: store.killSwitch,
+    auditLogs: store.auditLogs,
+  };
+}
+
+function schedulePostgresFlush(store: NexusStore) {
+  if (!pgAdapter || !pgAdapter.getStatus().dbConnected) return;
+  const snapshot = toPersistedSnapshot(store);
+  if (pgFlushQueued) return;
+  pgFlushQueued = true;
+  pgFlushChain = pgFlushChain
+    .then(async () => {
+      pgFlushQueued = false;
+      if (!pgAdapter || !pgAdapter.getStatus().dbConnected) return;
+      await pgAdapter.saveFullSnapshot(snapshot);
+      pgLastError = null;
+    })
+    .catch((err) => {
+      pgFlushQueued = false;
+      pgLastError = err instanceof Error ? err.message : 'PostgreSQL write failed';
+      console.error('[Storage] PostgreSQL flush error:', pgLastError);
+    });
+}
+
 function writeStore(store: NexusStore, immediate = true) {
   memoryStore = store;
+  const pgConnected = Boolean(pgAdapter && pgAdapter.getStatus().dbConnected);
+  if (pgConnected) {
+    schedulePostgresFlush(store);
+  }
   const now = Date.now();
   if (!immediate && now - lastDiskFlushAt < 8000) return;
   if (writeInProgress) return;
@@ -263,21 +308,136 @@ function pruneExpiredSessions(store: NexusStore) {
 export function resetInMemoryStoreForTests(customDataDir?: string) {
   memoryStore = null;
   lastDiskFlushAt = 0;
+  pgLastError = null;
   if (customDataDir && fs.existsSync(STORE_PATH)) {
     // Only memory reset; tests can also pass clean objects via storage API
   }
 }
 
+export async function closeStorageAdapterForTests(): Promise<void> {
+  try {
+    await pgFlushChain;
+    if (pgAdapter) {
+      await pgAdapter.close();
+    }
+  } catch {
+    // ignore cleanup error
+  } finally {
+    pgAdapter = null;
+    pgLastError = null;
+  }
+}
+
+export function setPostgresAdapterForTests(adapter: PostgresStorageAdapter | null): void {
+  pgAdapter = adapter;
+  pgLastError = null;
+}
+
+export async function initStorageAdapter(): Promise<ReturnType<typeof getStorageAdapterStatus>> {
+  const dbUrl = process.env.DATABASE_URL?.trim();
+  if (!dbUrl) {
+    if (pgAdapter) {
+      try {
+        await pgAdapter.close();
+      } catch {
+        // ignore
+      }
+      pgAdapter = null;
+    }
+    pgLastError = null;
+    return getStorageAdapterStatus();
+  }
+
+  try {
+    const pool = createPgPoolFromEnv(dbUrl);
+    const adapter = new PostgresStorageAdapter(pool as never, true);
+    const pingOk = await adapter.ping();
+    if (!pingOk) {
+      pgAdapter = adapter;
+      pgLastError = adapter.getStatus().dbError || 'PostgreSQL SELECT 1 ping failed';
+      return getStorageAdapterStatus();
+    }
+
+    await adapter.runMigrations();
+    const isEmpty = await adapter.isDatabaseEmpty();
+    if (isEmpty) {
+      const localStore = readStore();
+      const hasLocalData =
+        Object.keys(localStore.usersById).length > 0 ||
+        localStore.signals.length > 0 ||
+        Object.keys(localStore.userWorkspaces).length > 0;
+      if (hasLocalData) {
+        await adapter.saveFullSnapshot(toPersistedSnapshot(localStore));
+      }
+    } else {
+      const loaded = await adapter.loadFullSnapshot(DEFAULT_KILL_SWITCH);
+      const userWorkspaces: Record<string, UserWorkspace> = {};
+      for (const [uid, ws] of Object.entries(loaded.userWorkspaces)) {
+        userWorkspaces[uid] = normalizeWorkspace(ws as Partial<UserWorkspace>);
+      }
+      memoryStore = {
+        signals: loaded.signals,
+        debates: loaded.debates,
+        usersById: loaded.usersById,
+        sessionsById: loaded.sessionsById,
+        userWorkspaces,
+        globalAlerts: loaded.globalAlerts,
+        killSwitch: loaded.killSwitch,
+        auditLogs: loaded.auditLogs,
+      };
+    }
+
+    pgAdapter = adapter;
+    pgLastError = null;
+    console.log('[Storage] PostgreSQL connected, schema migrations verified.');
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : 'Failed to initialize PostgreSQL adapter';
+    console.error('[Storage] PostgreSQL unavailable — falling back to filesystem store:', pgLastError);
+  }
+  return getStorageAdapterStatus();
+}
+
+export async function verifyStorageAdapterHealth(): Promise<ReturnType<typeof getStorageAdapterStatus>> {
+  const dbUrl = process.env.DATABASE_URL?.trim();
+  if (!dbUrl) {
+    pgLastError = null;
+    return getStorageAdapterStatus();
+  }
+  if (!pgAdapter) {
+    return initStorageAdapter();
+  }
+  const ok = await pgAdapter.ping();
+  if (!ok) {
+    pgLastError = pgAdapter.getStatus().dbError || 'PostgreSQL SELECT 1 ping failed';
+  }
+  return getStorageAdapterStatus();
+}
+
 export function getStorageAdapterStatus() {
   const hasDatabaseUrl = Boolean(process.env.DATABASE_URL?.trim());
+  const pgStatus = pgAdapter?.getStatus();
+  const isConnected = Boolean(hasDatabaseUrl && pgStatus?.dbConnected);
+  const errorDetail = pgLastError || pgStatus?.dbError || null;
+
   return {
-    adapterMode: hasDatabaseUrl ? 'POSTGRES_CONFIGURED_ADAPTER' : 'FILESYSTEM_EPHEMERAL',
-    isDurableProductionDb: hasDatabaseUrl,
-    schemaFile: 'db/schema.sql',
-    storeFile: hasDatabaseUrl ? null : 'data/nexus-store.json',
-    warning: hasDatabaseUrl
+    adapterMode: isConnected ? 'POSTGRES_CONNECTED' : 'FILESYSTEM_EPHEMERAL',
+    isDurableProductionDb: isConnected,
+    dbConfigured: hasDatabaseUrl,
+    dbConnected: isConnected,
+    lastVerifiedAt: pgStatus?.lastVerifiedAt ?? null,
+    dbError: isConnected
       ? null
-      : 'Running on local ephemeral JSON store (data/nexus-store.json). Configure DATABASE_URL for durable PostgreSQL/Supabase persistence across cloud restarts.',
+      : hasDatabaseUrl
+        ? errorDetail || 'PostgreSQL connection not yet verified via SELECT 1.'
+        : null,
+    migrationsApplied: pgStatus?.migrationsApplied ?? [],
+    schemaFile: 'db/schema.sql',
+    storeFile: isConnected ? null : 'data/nexus-store.json',
+    warning: isConnected
+      ? null
+      : hasDatabaseUrl
+        ? `DATABASE_URL is configured but PostgreSQL connectivity is NOT verified (${errorDetail || 'connection unverified'}). Using local ephemeral JSON store.`
+        : 'Running on local ephemeral JSON store (data/nexus-store.json). Configure DATABASE_URL for durable PostgreSQL persistence across cloud restarts.',
   };
 }
 

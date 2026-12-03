@@ -36,6 +36,15 @@ export interface SignalBuildInput {
   candleCloseTime?: number;
   verifiedBacktestSample?: number;
   verifiedBacktestWinRate?: number;
+  oosCalibration?: {
+    isOutOfSampleCalibrated: boolean;
+    oosSampleCount: number;
+    modelVersionMatched?: string | null;
+    timeframeMatched?: Timeframe | null;
+    historicalStrategyWinRatePct?: number | null;
+    calibratedWinProbabilityPct: number | null;
+    calibrationNotice?: string;
+  } | null;
   aiDirectionOverride?: SignalDirection;
   aiMainThesis?: string;
   aiContrarianThesis?: string;
@@ -55,16 +64,25 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     liquidity,
     dataQuality,
     fearGreedValue,
-    verifiedBacktestSample = 0,
   } = input;
 
   const price = ticker.price || primaryTech.currentPrice;
   const now = Date.now();
+  const modelVersion = 'NEXUS-QUANT-2.0';
   const signalId = `SIG-${ticker.baseAsset}-${timeframe.toUpperCase()}-${now.toString(36).toUpperCase()}`;
   const candleConfirmationStatus = dataQuality.candleConfirmationStatus ?? 'PREVIEW_ONLY';
+  const integrityUnverified =
+    dataQuality.status === 'ERROR' ||
+    dataQuality.statusLevel === 'INVALID' ||
+    dataQuality.statusLevel === 'OFFLINE' ||
+    dataQuality.isStale ||
+    price <= 0 ||
+    dataQuality.completenessPct < 60 ||
+    dataQuality.isIntegrityVerified === false ||
+    (typeof dataQuality.crossExchangeSpreadBps === 'number' && dataQuality.crossExchangeSpreadBps > 150);
 
-  // Fail-safe on bad or stale data
-  if (dataQuality.status === 'ERROR' || dataQuality.isStale || price <= 0 || dataQuality.completenessPct < 60) {
+  // Fail-safe on bad, stale, corrupt, or cross-exchange-divergent data
+  if (integrityUnverified) {
     return {
       signalId,
       strategyId: 'STR-FAILSAFE',
@@ -87,6 +105,9 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
       estimatedCostPct: 0,
       riskLevel: 'RẤT CAO',
       estimatedProbabilityPct: 0,
+      trendContinuationFreqPct: 0,
+      historicalWinRatePct: null,
+      forecastProbabilityPct: null,
       calibratedWinProbabilityPct: null,
       confidenceScore: 0,
       confidenceBreakdown: {
@@ -102,16 +123,17 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
       },
       qualityTier: 'S0',
       isModelCalibrated: false,
-      calibrationNotice: 'CHƯA ĐƯỢC KIỂM ĐỊNH — DỮ LIỆU KHÔNG ĐỦ HOẶC BỊ TRỄ',
+      calibrationStatus: 'NOT_CALIBRATED',
+      calibrationNotice: 'NOT CALIBRATED / CHƯA ĐƯỢC KIỂM ĐỊNH — DỮ LIỆU KHÔNG ĐỦ HOẶC BỊ LỖI TOÀN VẸN',
       sampleSize: quant.sampleSize,
       agreeingAgents: 0,
       opposingAgents: 15,
-      mainThesis: 'Dữ liệu thị trường đang thiếu hoặc quá hạn. Hệ thống dừng phát hành tín hiệu theo quy tắc an toàn.',
-      contrarianThesis: 'Không thể giao dịch khi nguồn dữ liệu chưa được xác minh độ tươi mới.',
-      confirmationConditions: ['Khôi phục kết nối API sàn với độ trễ < 30 giây'],
-      invalidationConditions: ['Dữ liệu tiếp tục gián đoạn'],
+      mainThesis: 'Dữ liệu thị trường đang thiếu, trễ hoặc chưa xác minh được tính toàn vẹn liên sàn. Hệ thống chặn phát hành tín hiệu.',
+      contrarianThesis: 'Không thể giao dịch khi tính toàn vẹn dữ liệu chưa được xác minh.',
+      confirmationConditions: ['Khôi phục kết nối API sàn với độ trễ < 30 giây và không có bất thường giá'],
+      invalidationConditions: ['Dữ liệu tiếp tục gián đoạn hoặc sai lệch liên sàn'],
       riskGateVerdict: 'TẠM DỪNG PHÂN TÍCH',
-      riskGateNotes: dataQuality.warnings.join('; ') || 'Chất lượng dữ liệu dưới ngưỡng tối thiểu 60%.',
+      riskGateNotes: dataQuality.warnings.join('; ') || 'Chất lượng dữ liệu hoặc tính toàn vẹn không đạt ngưỡng an toàn.',
       status: 'Không đủ dữ liệu',
       dataFreshnessSec: dataQuality.freshnessSec,
       dataCompletenessPct: dataQuality.completenessPct,
@@ -119,7 +141,7 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
       maePct: 0,
       lastCheckedPrice: price,
       lastCheckedAt: now,
-      modelVersion: 'NEXUS-QUANT-2.0',
+      modelVersion,
       strategyVersion: 'STR-2.0',
       marketRegime: input.marketRegime,
       candleConfirmationStatus,
@@ -401,6 +423,19 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     riskGateNotes = `Giá lệch xa Kalman Fair Value (${adv.kalmanZScore.toFixed(2)}σ) — rủi ro kéo hồi về cân bằng, ưu tiên chờ pullback.`;
   }
 
+  // Priority 2: A signal with candleConfirmationStatus = PREVIEW_ONLY must NEVER be
+  // generated or published as an actionable LONG or SHORT signal. Keep preview analytics visible.
+  let previewDirection: SignalDirection | undefined;
+  if (candleConfirmationStatus === 'PREVIEW_ONLY' && (finalDirection === 'LONG' || finalDirection === 'SHORT')) {
+    previewDirection = finalDirection;
+    finalDirection = 'WAIT';
+    if (riskGateVerdict === 'CHẤP NHẬN TÍN HIỆU' || riskGateVerdict === 'HẠ CẤP TÍN HIỆU') {
+      riskGateVerdict = 'CẦN XÁC NHẬN THÊM';
+    }
+    riskGateAdjustment = Math.min(riskGateAdjustment, -10);
+    riskGateNotes = `[PREVIEW_ONLY · KHÔNG GIAO DỊCH] Nến ${timeframe} đang chạy chưa đóng — chặn phát hành lệnh ${previewDirection}. ${riskGateNotes}`;
+  }
+
   const rawConfidence =
     dataQualityPts +
     multiTimeframePts +
@@ -414,16 +449,34 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
 
   const confidenceScore = Math.max(0, Math.min(95, rawConfidence));
 
-  const isModelCalibrated = verifiedBacktestSample >= 30;
+  // Priority 4: Strict chronological OOS calibration matching modelVersion & timeframe
+  const oos = input.oosCalibration;
+  const oosModelOk = !oos?.modelVersionMatched || oos.modelVersionMatched === modelVersion;
+  const oosTfOk = !oos?.timeframeMatched || oos.timeframeMatched === timeframe;
+  const isModelCalibrated = Boolean(
+    oos?.isOutOfSampleCalibrated &&
+      oos.oosSampleCount >= 30 &&
+      oosModelOk &&
+      oosTfOk &&
+      typeof oos.calibratedWinProbabilityPct === 'number' &&
+      Number.isFinite(oos.calibratedWinProbabilityPct)
+  );
   const calibratedWinProbabilityPct =
-    isModelCalibrated && typeof input.verifiedBacktestWinRate === 'number' && Number.isFinite(input.verifiedBacktestWinRate)
-      ? Number(Math.max(5, Math.min(95, input.verifiedBacktestWinRate)).toFixed(1))
+    isModelCalibrated && oos?.calibratedWinProbabilityPct != null
+      ? Number(Math.max(5, Math.min(95, oos.calibratedWinProbabilityPct)).toFixed(1))
+      : null;
+  const historicalWinRatePct =
+    typeof oos?.historicalStrategyWinRatePct === 'number' && Number.isFinite(oos.historicalStrategyWinRatePct)
+      ? oos.historicalStrategyWinRatePct
+      : typeof input.verifiedBacktestWinRate === 'number' && Number.isFinite(input.verifiedBacktestWinRate)
+      ? Number(input.verifiedBacktestWinRate.toFixed(1))
       : null;
 
   let qualityTier: SignalQualityTier = 'S1';
   if (dataQuality.completenessPct < 60) qualityTier = 'S0';
   else if (finalDirection === 'NO TRADE' || confidenceScore < 42) qualityTier = 'S1';
   else if (
+    candleConfirmationStatus === 'PREVIEW_ONLY' ||
     coinQuality?.isJunk ||
     finalDirection === 'HIGH RISK' ||
     finalDirection === 'WAIT' ||
@@ -447,9 +500,15 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
       ? 'TRUNG BÌNH'
       : 'CAO';
 
+  const calibrationStatus: TradingSignal['calibrationStatus'] = isModelCalibrated
+    ? 'CALIBRATED_OOS'
+    : 'NOT_CALIBRATED';
+
   const calibrationNotice = isModelCalibrated
-    ? `Đã đối chiếu trên ${verifiedBacktestSample} mẫu backtest (${input.verifiedBacktestWinRate?.toFixed(1)}% win rate lịch sử)`
-    : 'CHƯA ĐƯỢC KIỂM ĐỊNH — XÁC SUẤT CHỈ LÀ ƯỚC TÍNH MÔ HÌNH';
+    ? oos?.calibrationNotice ||
+      `Đã kiểm định Out-of-Sample theo thời gian (${oos?.oosSampleCount} mẫu OOS khớp ${timeframe}, xác suất hiệu chuẩn ${calibratedWinProbabilityPct}%).`
+    : oos?.calibrationNotice ||
+      'NOT CALIBRATED / CHƯA ĐƯỢC KIỂM ĐỊNH — Tần suất tiếp diễn xu hướng chỉ là tham khảo mô hình, chưa đủ chuẩn Out-of-Sample theo khung & phiên bản.';
 
   const strategyName =
     quant.volatilityRegime === 'NÉN BIẾN ĐỘNG'
@@ -467,7 +526,7 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
   const isFinalLong = finalDirection === 'LONG';
   const isFinalShort = finalDirection === 'SHORT';
   const baseDirectionalThesis = isLong
-    ? `Cấu trúc ${primaryTech.structure} trên khung ${timeframe}, giá (${price.toFixed(2)}) giữ trên VWAP (${primaryTech.vwap.toFixed(2)}), RSI14=${primaryTech.rsi14.toFixed(1)}, xác suất tiếp diễn mẫu hình lịch sử ${quantProb}%.${advSuffix}`
+    ? `Cấu trúc ${primaryTech.structure} trên khung ${timeframe}, giá (${price.toFixed(2)}) giữ trên VWAP (${primaryTech.vwap.toFixed(2)}), RSI14=${primaryTech.rsi14.toFixed(1)}, tần suất tiếp diễn mẫu hình lịch sử ${quantProb}%.${advSuffix}`
     : isShort
     ? `Áp lực cung tại vùng ${primaryTech.structure}, MACD Histogram âm (${primaryTech.macdHistogram.toFixed(4)}), xu hướng ngắn hạn nghiêng về điều chỉnh giảm.${advSuffix}`
     : `Thị trường chưa có sự đồng thuận rõ ràng giữa khung ${timeframe} (Điểm xu hướng: ${techBias}) và cấu trúc thanh khoản. Ưu tiên đứng ngoài quan sát.${advSuffix}`;
@@ -479,6 +538,8 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     }`;
   } else if (finalDirection === 'HIGH RISK') {
     mainThesis = `⚠️ CẢNH BÁO BIẾN ĐỘNG CAO (${primaryTech.atrPct.toFixed(2)}%): ${riskGateNotes} ${mainThesis}`;
+  } else if (candleConfirmationStatus === 'PREVIEW_ONLY' && previewDirection) {
+    mainThesis = `⏳ [PREVIEW_ONLY · KHÔNG GIAO DỊCH] Xu hướng tham khảo nến mở: ${previewDirection}. ${mainThesis}`;
   } else if (finalDirection === 'WAIT' && !input.aiMainThesis) {
     mainThesis = `Thị trường chưa có sự đồng thuận rõ ràng giữa khung ${timeframe} (Điểm xu hướng: ${techBias}) và cấu trúc thanh khoản. Ưu tiên đứng ngoài quan sát.${advSuffix}`;
   }
@@ -539,6 +600,9 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     estimatedCostPct,
     riskLevel,
     estimatedProbabilityPct: quantProb,
+    trendContinuationFreqPct: quantProb,
+    historicalWinRatePct,
+    forecastProbabilityPct: quantProb,
     calibratedWinProbabilityPct,
     confidenceScore,
     confidenceBreakdown: {
@@ -554,6 +618,7 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     },
     qualityTier,
     isModelCalibrated,
+    calibrationStatus,
     calibrationNotice,
     sampleSize: quant.sampleSize,
     agreeingAgents: normalizedVotes.agreeingAgents,
@@ -578,10 +643,11 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     maePct: 0,
     lastCheckedPrice: price,
     lastCheckedAt: now,
-    modelVersion: 'NEXUS-QUANT-2.0',
+    modelVersion,
     strategyVersion: 'STR-2.0',
     marketRegime: input.marketRegime,
     candleConfirmationStatus,
+    previewDirection,
     candleCloseTime: input.candleCloseTime,
     dataTimestamp: dataQuality.fetchedAt,
     mtfRoles: {

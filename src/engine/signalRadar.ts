@@ -38,10 +38,12 @@ export function scoreAndRankRadarCandidate(
     : null;
   const macroScore = opts?.macro?.dataAvailable ? opts.macro.macroScore : null;
 
-  const isActionable = signal.direction === 'LONG' || signal.direction === 'SHORT';
+  const isClosedBar = signal.candleConfirmationStatus === 'CLOSED_CANDLE';
+  const isActionable = isClosedBar && (signal.direction === 'LONG' || signal.direction === 'SHORT');
   let rank = signal.confidenceScore;
 
   if (isActionable) rank += 30;
+  else if (!isClosedBar) rank -= 15;
   else if (signal.direction === 'WAIT') rank += 5;
   else if (signal.direction === 'HIGH RISK') rank -= 10;
   else rank -= 30;
@@ -71,7 +73,9 @@ export function scoreAndRankRadarCandidate(
   }
 
   let setupTagVi = 'Chờ xác nhận đa khung';
-  if (signal.direction === 'NO TRADE') {
+  if (!isClosedBar || signal.candleConfirmationStatus === 'PREVIEW_ONLY') {
+    setupTagVi = 'Nến chưa đóng (PREVIEW_ONLY · Không giao dịch)';
+  } else if (signal.direction === 'NO TRADE') {
     setupTagVi = 'Risk Gate phủ quyết';
   } else if (signal.direction === 'HIGH RISK') {
     setupTagVi = 'Biến động cao · Thận trọng';
@@ -169,8 +173,10 @@ export function selectNewSignalsToPublish(
     if (chosen.length >= maxPublish) break;
     const sig = item.signal;
     if (sig.coinQuality?.isJunk) continue;
+    // Priority 2: Never publish PREVIEW_ONLY / unconfirmed open-candle signals
+    if (sig.candleConfirmationStatus !== 'CLOSED_CANDLE') continue;
     if (sig.direction !== 'LONG' && sig.direction !== 'SHORT') continue;
-    if (sig.riskGateVerdict === 'KHÔNG GIAO DỊCH') continue;
+    if (sig.riskGateVerdict === 'KHÔNG GIAO DỊCH' || sig.riskGateVerdict === 'TẠM DỪNG PHÂN TÍCH') continue;
 
     const tierEligible =
       sig.qualityTier === 'S4' ||
