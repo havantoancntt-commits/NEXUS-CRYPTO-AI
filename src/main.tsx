@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { bindSWUpdater, notifySWNeedRefresh, notifySWOfflineReady } from './hooks/usePWAInstall';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { LocaleProvider } from './i18n/LocaleContext';
 import './index.css';
 
@@ -23,7 +24,9 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 }
 
 createRoot(document.getElementById('root')!).render(
-  <LocaleProvider>
-    <App />
-  </LocaleProvider>
+  <ErrorBoundary>
+    <LocaleProvider>
+      <App />
+    </LocaleProvider>
+  </ErrorBoundary>
 );

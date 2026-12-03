@@ -137,6 +137,21 @@ export interface TechnicalMetrics {
   resistanceLevels: number[];
   candlestickPattern: string;
   trendScore: number; // -100 to +100
+  ichimoku?: {
+    tenkan: number;
+    kijun: number;
+    senkouA: number;
+    senkouB: number;
+    cloudBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  };
+  fibonacci?: {
+    swingHigh: number;
+    swingLow: number;
+    fib382: number;
+    fib500: number;
+    fib618: number;
+    fib786: number;
+  };
 }
 
 export interface LiquidityMetrics {
@@ -353,6 +368,8 @@ export interface TradingSignal {
   lastCheckedPrice: number;
   lastCheckedAt: number;
   coinQuality?: CoinQualityAssessment;
+  liquiditySweepEvent?: LiquiditySweepDetection | null;
+  wallPersistenceStatus?: string | null;
 }
 
 export type AnalysisMode = 'quick_scan' | 'deep_analysis' | 'full_debate' | 'market_wide';
@@ -462,6 +479,25 @@ export interface BacktestResult {
   auditWarnings: string[];
   walkForward?: WalkForwardValidation;
   monteCarlo?: MonteCarloRiskSummary;
+  riskOfRuinPct?: number;
+  avgHoldingHours?: number;
+  parameterSensitivity?: Array<{
+    stopLossAtrMult: number;
+    takeProfitRR: number;
+    totalReturnPct: number;
+    profitFactor: number;
+    maxDrawdownPct: number;
+    totalTrades: number;
+  }>;
+  strategyComparison?: Array<{
+    strategy: BacktestStrategyType;
+    totalTrades: number;
+    winRatePct: number;
+    totalReturnPct: number;
+    profitFactor: number;
+    maxDrawdownPct: number;
+    sharpeRatio: number;
+  }>;
 }
 
 export interface PortfolioPosition {
@@ -1106,6 +1142,133 @@ export interface LiveSignalRadarResponse {
   macroScore: number | null;
   macroRegime: string | null;
   candidates: RadarSignalCandidate[];
+  dataQuality?: DataQualityReport;
 }
+
+export type OrderBookWallClassification =
+  | 'REAL_ABSORPTION'
+  | 'PERSISTENT_WALL'
+  | 'SPOOFING_SUSPECT'
+  | 'FRESH_WALL';
+
+export interface PersistedLiquidityWall {
+  side: 'BID' | 'ASK';
+  price: number;
+  notionalUsd: number;
+  peakNotionalUsd: number;
+  distancePct: number;
+  concentrationRatio: number;
+  persistencePct: number;
+  seenCount: number;
+  totalSnapshots: number;
+  classification: OrderBookWallClassification;
+  priceTouched: boolean;
+  statusNoteVi: string;
+}
+
+export interface OrderBookWallPersistenceReport {
+  available: boolean;
+  snapshotCount: number;
+  observationSpanSec: number;
+  absorptionScore: number; // 0..100
+  spoofingRiskScore: number; // 0..100
+  dominantVerdict:
+    | 'HẤP THỤ THẬT'
+    | 'TƯỜNG BỀN VỮNG'
+    | 'NGHI VẤN SPOOFING'
+    | 'ĐANG QUAN SÁT L2';
+  spoofAlertVi: string;
+  trackedBidWalls: PersistedLiquidityWall[];
+  trackedAskWalls: PersistedLiquidityWall[];
+  spoofingEventsCount: number;
+}
+
+export interface LiquiditySweepDetection {
+  detected: boolean;
+  direction: 'BULLISH_REVERSAL' | 'BEARISH_REVERSAL' | 'NONE';
+  strengthScore: number; // 0..100
+  sweptLevelPrice: number;
+  wickExtremePrice: number;
+  wickRecoveryPct: number;
+  candleTime: number;
+  barsAgo: number;
+  oiClusterMatched: string | null;
+  cvdConfirmed: boolean;
+  l2AbsorptionConfirmed: boolean;
+  spoofingConflict: boolean;
+  invalidationPrice: number;
+  verdictVi: string;
+}
+
+export interface PortfolioAssetExposureBreakdown {
+  symbol: string;
+  baseAsset: string;
+  side: 'LONG' | 'SHORT';
+  source: 'PORTFOLIO' | 'PAPER';
+  notionalUsd: number;
+  signedNotionalUsd: number;
+  btcBeta: number;
+  betaSource: 'OLS_KLINE' | 'SCANNER_PROXY';
+  btcEquivalentUsd: number;
+  assetDailyVolPct: number;
+}
+
+export interface PortfolioStressScenario {
+  id: string;
+  labelVi: string;
+  labelEn: string;
+  btcShockPct: number;
+  estimatedPortfolioPnlUsd: number;
+  estimatedPortfolioPctOfEquity: number;
+  postHedgePnlUsd: number;
+}
+
+export interface HedgeOrderRecommendation {
+  needed: boolean;
+  hedgeSymbol: string;
+  side: 'LONG' | 'SHORT';
+  hedgeRatioPct: number;
+  leverage: number;
+  hedgeNotionalUsd: number;
+  hedgeQuantity: number;
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit1: number;
+  takeProfit2: number;
+  requiredMarginUsd: number;
+  macroRationaleVi: string;
+  macroRationaleEn: string;
+  projectedNetBetaAfterUsd: number;
+  projectedVar95AfterUsd: number;
+  projectedVarReductionPct: number;
+}
+
+export interface PortfolioVarHedgeAnalysis {
+  accountEquityUsd: number;
+  portfolioLegsCount: number;
+  paperLegsCount: number;
+  grossNotionalUsd: number;
+  netDirectionalNotionalUsd: number;
+  btcBetaNetExposureUsd: number;
+  btcBetaLeverageRatio: number;
+  dailyVar95Usd: number;
+  dailyVar95Pct: number;
+  dailyVar99Usd: number;
+  dailyVar99Pct: number;
+  dailyCvar95Usd: number;
+  dailyCvar95Pct: number;
+  portfolioAnnualizedVolPct: number;
+  varMethod: 'HISTORICAL_EMPIRICAL' | 'PARAMETRIC_VARIANCE';
+  sampleBarsCount: number;
+  tailRiskStatus: 'AN TOÀN' | 'CẦN PHÒNG HỘ' | 'RỦI RO ĐUÔI CAO';
+  btcPriceUsd: number;
+  macroScore: number | null;
+  macroRegime: string | null;
+  assetBreakdown: PortfolioAssetExposureBreakdown[];
+  stressScenarios: PortfolioStressScenario[];
+  recommendation: HedgeOrderRecommendation;
+  generatedAt: number;
+}
+
 
 

@@ -336,6 +336,106 @@ export const BacktestView: React.FC = () => {
             </div>
           )}
 
+          {(result.riskOfRuinPct !== undefined || result.avgHoldingHours !== undefined) && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+              <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3">
+                <div className="text-stone-400 font-sans">{t('Xác suất Cháy / Suy giảm 50% (RoR)', 'Risk of Ruin (50% DD)')}</div>
+                <div className={`mt-1 text-base font-bold ${(result.riskOfRuinPct ?? 0) > 15 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                  {result.riskOfRuinPct ?? 0}%
+                </div>
+              </div>
+              <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3">
+                <div className="text-stone-400 font-sans">{t('Thời gian giữ lệnh TB', 'Avg Holding Duration')}</div>
+                <div className="mt-1 text-base font-bold text-stone-100">
+                  {result.avgHoldingHours ?? 0} {t('giờ', 'hrs')}
+                </div>
+              </div>
+              <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3">
+                <div className="text-stone-400 font-sans">Sortino Ratio</div>
+                <div className="mt-1 text-base font-bold text-amber-300">{result.sortinoRatio}</div>
+              </div>
+              <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3">
+                <div className="text-stone-400 font-sans">{t('Thua liên tiếp tối đa', 'Max Consecutive Losses')}</div>
+                <div className="mt-1 text-base font-bold text-rose-300">{result.maxConsecutiveLosses}</div>
+              </div>
+            </div>
+          )}
+
+          {(result.parameterSensitivity?.length || result.strategyComparison?.length) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+              {result.parameterSensitivity && result.parameterSensitivity.length > 0 && (
+                <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-2.5">
+                  <div className="font-semibold text-stone-100 border-b border-stone-800/80 pb-2">
+                    {t('Ma trận Độ nhạy Tham số (SL ATR × Target R:R)', 'Parameter Sensitivity Matrix (SL ATR × Target R:R)')}
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left font-mono text-[11px] tabular-nums">
+                      <thead className="border-b border-stone-800 text-stone-400">
+                        <tr>
+                          <th className="py-1.5 px-2">SL ATR</th>
+                          <th className="py-1.5 px-2">R:R</th>
+                          <th className="py-1.5 px-2 text-right">{t('Lãi (%)', 'Return')}</th>
+                          <th className="py-1.5 px-2 text-right">PF</th>
+                          <th className="py-1.5 px-2 text-right">Max DD</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-stone-800/60">
+                        {result.parameterSensitivity.map((row, idx) => (
+                          <tr key={idx}>
+                            <td className="py-1.5 px-2 text-stone-300">{row.stopLossAtrMult}x</td>
+                            <td className="py-1.5 px-2 text-amber-300">{row.takeProfitRR}R</td>
+                            <td className={`py-1.5 px-2 text-right font-semibold ${row.totalReturnPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {row.totalReturnPct >= 0 ? '+' : ''}{row.totalReturnPct}%
+                            </td>
+                            <td className="py-1.5 px-2 text-right text-stone-200">{row.profitFactor}</td>
+                            <td className="py-1.5 px-2 text-right text-rose-300">-{row.maxDrawdownPct}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {result.strategyComparison && result.strategyComparison.length > 0 && (
+                <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-2.5">
+                  <div className="font-semibold text-stone-100 border-b border-stone-800/80 pb-2">
+                    {t('Đối chiếu Đa chiến lược (Cùng dữ liệu nến)', 'Cross-Strategy Benchmark (Same Candle Stream)')}
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left font-mono text-[11px] tabular-nums">
+                      <thead className="border-b border-stone-800 text-stone-400">
+                        <tr>
+                          <th className="py-1.5 px-2 font-sans">{t('Chiến lược', 'Strategy')}</th>
+                          <th className="py-1.5 px-2 text-right">WR</th>
+                          <th className="py-1.5 px-2 text-right">{t('Lãi (%)', 'Return')}</th>
+                          <th className="py-1.5 px-2 text-right">PF</th>
+                          <th className="py-1.5 px-2 text-right">Sharpe</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-stone-800/60">
+                        {result.strategyComparison.map((row) => (
+                          <tr
+                            key={row.strategy}
+                            className={row.strategy === result.config.strategy ? 'bg-amber-500/10' : ''}
+                          >
+                            <td className="py-1.5 px-2 font-sans text-stone-200 font-medium">{row.strategy}</td>
+                            <td className="py-1.5 px-2 text-right text-stone-300">{row.winRatePct}%</td>
+                            <td className={`py-1.5 px-2 text-right font-semibold ${row.totalReturnPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {row.totalReturnPct >= 0 ? '+' : ''}{row.totalReturnPct}%
+                            </td>
+                            <td className="py-1.5 px-2 text-right text-amber-300">{row.profitFactor}</td>
+                            <td className="py-1.5 px-2 text-right text-stone-300">{row.sharpeRatio}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-stone-400">
               <div className="space-y-0.5">

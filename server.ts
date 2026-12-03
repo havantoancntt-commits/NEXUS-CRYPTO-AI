@@ -1,12 +1,29 @@
 import 'dotenv/config';
-import express from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { runBacktest } from './src/engine/backtest';
 import { applyLiveTickToCandles } from './src/engine/candlestick';
+import { computeCvdAndLiquidationMap } from './src/engine/cvdLiquidation';
+import { computePaperAccountSummary } from './src/engine/paperTrading';
 import { analyzePortfolioRisk } from './src/engine/portfolio';
+import { analyzeLiquidityAndSMC } from './src/engine/quant';
+import { selectNewSignalsToPublish } from './src/engine/signalRadar';
 import { AnalysisMode, BacktestConfig, PortfolioPosition, Timeframe } from './src/engine/types';
 import { runMultiAgentAnalysis } from './server/agentsOrchestrator';
+import { computeTopCoinsCorrelationMatrix } from './server/correlationService';
+import {
+  evaluateExecutionPreview,
+  ExecutionStage,
+  getExecutionReadinessStatus,
+} from './server/exchangeExecutionService';
+import { formatGeminiErrorVi } from './server/geminiHelper';
+import {
+  getAllLiveTicks,
+  startLiveMarketStream,
+  subscribeMarketTicks,
+} from './server/liveStream';
+import { fetchMacroContext } from './server/macroService';
 import {
   buildCoinDeepDive,
   buildCvdLiquidationForSymbol,
@@ -14,33 +31,38 @@ import {
   fetchAllTickers,
   fetchCryptoNews,
   fetchKlines,
+  fetchOrderBookAndDerivatives,
+  fetchPerpKlines,
   fetchTop50HeatmapCoins,
   getAllSourcesHealth,
 } from './server/marketService';
-import { fetchMacroContext } from './server/macroService';
-import {
-  getAllLiveTicks,
-  startLiveMarketStream,
-  subscribeMarketTicks,
-} from './server/liveStream';
-import {
-  computeTopCoinsVolatility24h,
-  generateVolatilityForecast24h,
-} from './server/volatilityService';
-import { computeTopCoinsCorrelationMatrix } from './server/correlationService';
+import { evaluateSymbolMicrostructure } from './server/microstructureService';
+import { generateAiNewsDigest } from './server/newsDigestService';
 import { fetchLiveOnChainFlow } from './server/onChainFlowService';
+import { buildPortfolioRiskAndHedgeReport } from './server/portfolioHedgeService';
 import { generateShortTermPriceForecast } from './server/priceForecastService';
 import { generateLongTermRegressionForecast } from './server/longTermForecastService';
+import {
+  AuthenticatedRequest,
+  IdempotencyCache,
+  SlidingWindowRateLimiter,
+  UserRole,
+  corsAllowlistMiddleware,
+  extractBearerToken,
+  getClientIp,
+  sanitizeRequestBodyMiddleware,
+  sanitizeSymbol,
+  sanitizeText,
+  securityHeadersMiddleware,
+} from './server/securityCore';
 import { generateAiMarketSentiment } from './server/sentimentService';
-import { generateAiNewsDigest } from './server/newsDigestService';
-import { formatGeminiErrorVi } from './server/geminiHelper';
-import { selectNewSignalsToPublish } from './src/engine/signalRadar';
 import { buildLiveSignalRadar } from './server/signalRadarService';
-import { computePaperAccountSummary } from './src/engine/paperTrading';
 import {
   acknowledgeAlerts,
   addPortfolioPosition,
+  appendAuditLog,
   cancelSignalById,
+  claimAdminAccount,
   clearReadAlerts,
   closeOrCancelPaperOrderRecord,
   createPriceAlertRuleRecord,
@@ -48,40 +70,140 @@ import {
   deletePriceAlertRuleRecord,
   evaluatePriceAlertRulesWithLivePrices,
   getAlerts,
+  getAuditLogsForUser,
+  getAuthBootstrapStatus,
+  getBacktestResultHistory,
   getDebateSessions,
+  getKillSwitchState,
   getPaperAccountState,
   getPortfolioState,
   getPriceAlertRules,
   getSignals,
+  getStorageAdapterStatus,
+  loginAccount,
   modifyPaperOrderProtection,
   placePaperOrderRecord,
   pushAlertWithCooldown,
+  registerTraderAccount,
   removePortfolioPosition,
   resetPaperAccountRecord,
+  resolveAuthenticatedSession,
+  revokeSession,
+  saveBacktestResultSummary,
   saveBatchSignals,
   saveSignalRecord,
+  setKillSwitchState,
   updateAccountEquity,
   updatePaperOrdersWithLivePrices,
   updatePriceAlertRuleRecord,
   updateSignalsWithLivePrices,
 } from './server/storage';
-import { fetchOrderBookAndDerivatives } from './server/marketService';
+import {
+  computeTopCoinsVolatility24h,
+  generateVolatilityForecast24h,
+} from './server/volatilityService';
 
 const PORT = Number(process.env.PORT) || 3000;
+const ALLOWED_TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
+
+function normalizeTimeframe(raw: unknown, fallback: Timeframe = '1h'): Timeframe {
+  const tf = String(raw || fallback) as Timeframe;
+  return ALLOWED_TIMEFRAMES.includes(tf) ? tf : fallback;
+}
+
+function getValidatedSymbolParam(raw: unknown): string | null {
+  const cleaned = sanitizeSymbol(raw);
+  if (!cleaned) return null;
+  return cleaned;
+}
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(securityHeadersMiddleware);
+  app.use(corsAllowlistMiddleware);
   app.use(express.json({ limit: '1mb' }));
+  app.use(sanitizeRequestBodyMiddleware);
 
-  // Simple in-memory rate limiter for AI endpoints
-  const aiCallsByIp = new Map<string, number[]>();
-  function checkAiRateLimit(ip: string): boolean {
-    const now = Date.now();
-    const list = (aiCallsByIp.get(ip) || []).filter((t) => now - t < 60_000);
-    if (list.length >= 12) return false;
-    list.push(now);
-    aiCallsByIp.set(ip, list);
-    return true;
+  const authLimiter = new SlidingWindowRateLimiter(15, 60_000);
+  const aiLimiter = new SlidingWindowRateLimiter(12, 60_000);
+  const mutationLimiter = new SlidingWindowRateLimiter(60, 60_000);
+  const idempotencyCache = new IdempotencyCache(5 * 60_000);
+
+  // Attach authenticated user if a valid Bearer session token is presented
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      const resolved = resolveAuthenticatedSession(token);
+      if (resolved) {
+        const authReq = req as AuthenticatedRequest;
+        authReq.user = resolved.user;
+        authReq.sessionId = resolved.sessionId;
+      }
+    }
+    next();
+  });
+
+  function requireAuth(req: Request, res: Response, next: NextFunction) {
+    const authReq = req as AuthenticatedRequest;
+    if (!authReq.user) {
+      res.status(401).json({
+        error: 'Authentication required. Please sign in or claim your first-run admin account.',
+        code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+    next();
+  }
+
+  function requireRole(role: UserRole) {
+    return (req: Request, res: Response, next: NextFunction) => {
+      const authReq = req as AuthenticatedRequest;
+      if (!authReq.user) {
+        res.status(401).json({ error: 'Authentication required.', code: 'AUTH_REQUIRED' });
+        return;
+      }
+      if (authReq.user.role !== role) {
+        appendAuditLog({
+          actorUserId: authReq.user.id,
+          actorEmail: authReq.user.email,
+          actorRole: authReq.user.role,
+          action: req.path,
+          resourceType: 'RBAC',
+          outcome: 'DENIED',
+          ipAddress: getClientIp(req),
+          details: `Required role ${role}`,
+        });
+        res.status(403).json({ error: `Forbidden: ${role} role required.` });
+        return;
+      }
+      next();
+    };
+  }
+
+  function requireKillSwitchOff(req: Request, res: Response, next: NextFunction) {
+    const ks = getKillSwitchState();
+    if (ks.enabled) {
+      const authReq = req as AuthenticatedRequest;
+      appendAuditLog({
+        actorUserId: authReq.user?.id ?? null,
+        actorEmail: authReq.user?.email ?? null,
+        actorRole: authReq.user?.role ?? 'ANONYMOUS',
+        action: req.path,
+        resourceType: 'KILL_SWITCH',
+        outcome: 'DENIED',
+        ipAddress: getClientIp(req),
+        details: ks.reason || 'Global kill switch active',
+      });
+      res.status(423).json({
+        error: `Global Emergency Kill Switch is active: ${ks.reason || 'Trading & risk mutations halted.'}`,
+        code: 'KILL_SWITCH_ACTIVE',
+        killSwitch: ks,
+      });
+      return;
+    }
+    next();
   }
 
   function computeSignalStats(signals: ReturnType<typeof getDebateSessions>[number]['finalSignal'][]) {
@@ -115,17 +237,341 @@ async function startServer() {
     };
   }
 
+  // ==================== AUTHENTICATION & SECURITY CORE ROUTES ====================
+
+  app.get('/api/auth/status', (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    res.json({
+      authenticated: Boolean(authReq.user),
+      user: authReq.user ?? null,
+      ...getAuthBootstrapStatus(),
+      killSwitch: getKillSwitchState(),
+      execution: getExecutionReadinessStatus(getKillSwitchState()),
+    });
+  });
+
+  app.post('/api/auth/claim-admin', authLimiter.middleware('auth'), (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const result = claimAdminAccount({
+      email: String(body.email || ''),
+      displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
+      password: String(body.password || ''),
+      passcode: typeof body.passcode === 'string' ? body.passcode : undefined,
+    });
+    if (result.error || !result.user || !result.token) {
+      appendAuditLog({
+        actorUserId: null,
+        actorEmail: typeof body.email === 'string' ? body.email.slice(0, 80) : null,
+        actorRole: 'ANONYMOUS',
+        action: 'AUTH_CLAIM_ADMIN',
+        resourceType: 'AUTH',
+        outcome: 'DENIED',
+        ipAddress: getClientIp(req),
+        details: result.error,
+      });
+      res.status(result.statusCode || 400).json({ error: result.error || 'Admin claim failed' });
+      return;
+    }
+    appendAuditLog({
+      actorUserId: result.user.id,
+      actorEmail: result.user.email,
+      actorRole: result.user.role,
+      action: 'AUTH_CLAIM_ADMIN',
+      resourceType: 'AUTH',
+      resourceId: result.user.id,
+      outcome: 'ALLOWED',
+      ipAddress: getClientIp(req),
+      details: 'First-run administrator account provisioned',
+    });
+    res.json({
+      user: result.user,
+      token: result.token,
+      expiresAt: result.expiresAt,
+      ...getAuthBootstrapStatus(),
+    });
+  });
+
+  app.post('/api/auth/register', authLimiter.middleware('auth'), (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const result = registerTraderAccount({
+      email: String(body.email || ''),
+      displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
+      password: String(body.password || ''),
+      requestedRole: typeof body.role === 'string' ? body.role : undefined,
+    });
+    if (result.error || !result.user || !result.token) {
+      res.status(result.statusCode || 400).json({ error: result.error || 'Registration failed' });
+      return;
+    }
+    appendAuditLog({
+      actorUserId: result.user.id,
+      actorEmail: result.user.email,
+      actorRole: result.user.role,
+      action: 'AUTH_REGISTER',
+      resourceType: 'AUTH',
+      resourceId: result.user.id,
+      outcome: 'ALLOWED',
+      ipAddress: getClientIp(req),
+      details: 'Registered least-privilege TRADER account',
+    });
+    res.status(201).json({
+      user: result.user,
+      token: result.token,
+      expiresAt: result.expiresAt,
+      ...getAuthBootstrapStatus(),
+    });
+  });
+
+  app.post('/api/auth/login', authLimiter.middleware('auth'), (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const result = loginAccount({
+      email: String(body.email || ''),
+      password: String(body.password || ''),
+    });
+    if (result.error || !result.user || !result.token) {
+      appendAuditLog({
+        actorUserId: null,
+        actorEmail: typeof body.email === 'string' ? body.email.slice(0, 80) : null,
+        actorRole: 'ANONYMOUS',
+        action: 'AUTH_LOGIN',
+        resourceType: 'AUTH',
+        outcome: 'DENIED',
+        ipAddress: getClientIp(req),
+        details: result.error,
+      });
+      res.status(result.statusCode || 401).json({ error: result.error || 'Login failed' });
+      return;
+    }
+    appendAuditLog({
+      actorUserId: result.user.id,
+      actorEmail: result.user.email,
+      actorRole: result.user.role,
+      action: 'AUTH_LOGIN',
+      resourceType: 'AUTH',
+      resourceId: result.user.id,
+      outcome: 'ALLOWED',
+      ipAddress: getClientIp(req),
+    });
+    res.json({
+      user: result.user,
+      token: result.token,
+      expiresAt: result.expiresAt,
+      ...getAuthBootstrapStatus(),
+    });
+  });
+
+  app.post('/api/auth/logout', requireAuth, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    if (authReq.sessionId) {
+      revokeSession(authReq.sessionId);
+    }
+    if (authReq.user) {
+      appendAuditLog({
+        actorUserId: authReq.user.id,
+        actorEmail: authReq.user.email,
+        actorRole: authReq.user.role,
+        action: 'AUTH_LOGOUT',
+        resourceType: 'AUTH',
+        outcome: 'ALLOWED',
+        ipAddress: getClientIp(req),
+      });
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    res.json({
+      user: authReq.user,
+      storage: getStorageAdapterStatus(),
+      killSwitch: getKillSwitchState(),
+      execution: getExecutionReadinessStatus(getKillSwitchState()),
+    });
+  });
+
+  app.get('/api/storage/status', (_req, res) => {
+    res.json(getStorageAdapterStatus());
+  });
+
+  app.get('/api/risk/kill-switch', (_req, res) => {
+    res.json({ killSwitch: getKillSwitchState() });
+  });
+
+  app.post(
+    '/api/risk/kill-switch',
+    requireAuth,
+    requireRole('ADMIN'),
+    mutationLimiter.middleware('killswitch'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const body = req.body as Record<string, unknown>;
+      const updated = setKillSwitchState(
+        {
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+          reason: typeof body.reason === 'string' ? body.reason : undefined,
+          maxDailyLossPct:
+            body.maxDailyLossPct !== undefined ? Number(body.maxDailyLossPct) : undefined,
+          maxPortfolioDrawdownPct:
+            body.maxPortfolioDrawdownPct !== undefined
+              ? Number(body.maxPortfolioDrawdownPct)
+              : undefined,
+          maxTotalExposureRatio:
+            body.maxTotalExposureRatio !== undefined
+              ? Number(body.maxTotalExposureRatio)
+              : undefined,
+        },
+        authReq.user!
+      );
+      appendAuditLog({
+        actorUserId: authReq.user!.id,
+        actorEmail: authReq.user!.email,
+        actorRole: authReq.user!.role,
+        action: updated.enabled ? 'KILL_SWITCH_ENGAGED' : 'KILL_SWITCH_RELEASED',
+        resourceType: 'RISK_CONTROL',
+        outcome: 'ALLOWED',
+        ipAddress: getClientIp(req),
+        details: updated.reason || 'Risk threshold configuration updated',
+      });
+      res.json({ killSwitch: updated, execution: getExecutionReadinessStatus(updated) });
+    }
+  );
+
+  app.get('/api/security/audit-logs', requireAuth, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const limit = Number(req.query.limit || 50);
+    res.json({
+      logs: getAuditLogsForUser(authReq.user!, limit),
+      scope: authReq.user!.role === 'ADMIN' ? 'ALL_USERS' : 'SELF_ONLY',
+    });
+  });
+
+  app.get('/api/execution/status', (_req, res) => {
+    const ks = getKillSwitchState();
+    res.json(getExecutionReadinessStatus(ks));
+  });
+
+  app.post(
+    '/api/execution/preview',
+    requireAuth,
+    mutationLimiter.middleware('exec'),
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const userId = authReq.user!.id;
+        const idempKey = req.headers['idempotency-key'];
+        if (typeof idempKey === 'string' && idempKey.trim()) {
+          const cached = idempotencyCache.get(`${userId}:exec`, idempKey.trim());
+          if (cached) {
+            res.status(cached.status).json(cached.body);
+            return;
+          }
+        }
+
+        const body = req.body as Record<string, unknown>;
+        const symbol = getValidatedSymbolParam(body.symbol || 'BTCUSDT');
+        if (!symbol) {
+          res.status(400).json({ error: 'Invalid symbol format.' });
+          return;
+        }
+        const exchange =
+          body.exchange === 'BYBIT' || body.exchange === 'OKX' ? body.exchange : 'BINANCE';
+        const side = body.side === 'SHORT' ? 'SHORT' : 'LONG';
+        const orderType = body.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET';
+        const requestedStage: ExecutionStage =
+          body.requestedStage === 'EXCHANGE_TESTNET_DRY_RUN' ||
+          body.requestedStage === 'LIVE_EXECUTION_LOCKED'
+            ? body.requestedStage
+            : 'PAPER_SIMULATION';
+
+        const entryPrice = Number(body.entryPrice);
+        const stopLoss = Number(body.stopLoss);
+        const takeProfit = Number(body.takeProfit);
+        const marginUsd = Number(body.marginUsd);
+        const leverage = Math.min(50, Math.max(1, Math.round(Number(body.leverage) || 1)));
+
+        if (
+          !Number.isFinite(entryPrice) ||
+          entryPrice <= 0 ||
+          !Number.isFinite(stopLoss) ||
+          stopLoss <= 0 ||
+          !Number.isFinite(takeProfit) ||
+          takeProfit <= 0 ||
+          !Number.isFinite(marginUsd) ||
+          marginUsd <= 0
+        ) {
+          res.status(400).json({ error: 'Invalid numeric parameters for execution preview.' });
+          return;
+        }
+
+        const paper = getPaperAccountState(userId);
+        const summary = computePaperAccountSummary(paper);
+        const openExposure = paper.orders
+          .filter((o) => o.status === 'OPEN' || o.status === 'PARTIAL_TP1')
+          .reduce((acc, o) => acc + o.remainingQuantity * (o.markPrice || o.entryPrice), 0);
+        const equity = Math.max(100, summary.totalEquityUsd || paper.initialBalanceUsd || 10000);
+        const dailyLossPct = summary.realizedPnlUsd < 0 ? (Math.abs(summary.realizedPnlUsd) / equity) * 100 : 0;
+
+        const result = evaluateExecutionPreview(
+          {
+            userId,
+            exchange,
+            symbol,
+            side,
+            orderType,
+            entryPrice,
+            stopLoss,
+            takeProfit,
+            marginUsd,
+            leverage,
+            accountEquityUsd: equity,
+            currentOpenExposureUsd: openExposure,
+            dailyRealizedLossPct: dailyLossPct,
+            requestedStage,
+          },
+          getKillSwitchState()
+        );
+
+        appendAuditLog({
+          actorUserId: userId,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: `EXECUTION_PREVIEW_${requestedStage}`,
+          resourceType: 'EXECUTION',
+          resourceId: result.payloadDigest,
+          outcome: result.approved ? 'ALLOWED' : 'DENIED',
+          ipAddress: getClientIp(req),
+          details: `${exchange} ${symbol} ${side} ${leverage}x (${result.approved ? 'APPROVED' : result.rejectionReason})`,
+        });
+
+        if (typeof idempKey === 'string' && idempKey.trim()) {
+          idempotencyCache.set(`${userId}:exec`, idempKey.trim(), 200, result);
+        }
+        res.json(result);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Execution preview verification failed.',
+        });
+      }
+    }
+  );
+
+  // ==================== PUBLIC MARKET INTELLIGENCE & BOOTSTRAP ====================
+
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
       timestamp: Date.now(),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
       sourcesHealth: getAllSourcesHealth(),
+      storage: getStorageAdapterStatus(),
+      killSwitch: getKillSwitchState(),
     });
   });
 
-  app.get('/api/bootstrap', async (_req, res) => {
+  app.get('/api/bootstrap', async (req, res) => {
     try {
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.user?.id;
       const [overview, news, macro] = await Promise.all([
         buildScannerAndOverview(),
         fetchCryptoNews(),
@@ -142,11 +588,24 @@ async function startServer() {
       }
 
       const { signals } = updateSignalsWithLivePrices(priceMap);
-      const { paperAccount } = updatePaperOrdersWithLivePrices(priceMap);
-      const priceAlertEval = evaluatePriceAlertRulesWithLivePrices(priceMap);
+      updatePaperOrdersWithLivePrices(priceMap);
+      evaluatePriceAlertRulesWithLivePrices(priceMap);
       const stats = computeSignalStats(signals);
-      const { positions, accountEquityUsd } = getPortfolioState();
-      const riskSummary = analyzePortfolioRisk(positions, priceMap, accountEquityUsd);
+
+      // Strictly isolate private workspace data: only return user's portfolio/paper/rules when authenticated
+      const portfolioState = userId
+        ? getPortfolioState(userId)
+        : { positions: [] as PortfolioPosition[], accountEquityUsd: 10000 };
+      const paperAccount = userId
+        ? getPaperAccountState(userId)
+        : { balanceUsd: 10000, initialBalanceUsd: 10000, orders: [] };
+      const priceAlertRules = userId ? getPriceAlertRules(userId) : [];
+      const alerts = getAlerts(userId);
+      const riskSummary = analyzePortfolioRisk(
+        portfolioState.positions,
+        priceMap,
+        portfolioState.accountEquityUsd
+      );
 
       res.json({
         overview,
@@ -155,14 +614,25 @@ async function startServer() {
         debates: getDebateSessions(),
         news,
         macro,
-        portfolio: { positions, accountEquityUsd, priceMap, riskSummary },
+        portfolio: {
+          positions: portfolioState.positions,
+          accountEquityUsd: portfolioState.accountEquityUsd,
+          priceMap,
+          riskSummary,
+        },
         paperTrading: {
           account: paperAccount,
           summary: computePaperAccountSummary(paperAccount),
         },
-        priceAlertRules: priceAlertEval.rules,
-        alerts: getAlerts(),
+        priceAlertRules,
+        alerts,
         sourcesHealth: getAllSourcesHealth(),
+        authStatus: {
+          authenticated: Boolean(authReq.user),
+          user: authReq.user ?? null,
+          ...getAuthBootstrapStatus(),
+          killSwitch: getKillSwitchState(),
+        },
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi đồng bộ dữ liệu tổng hợp' });
@@ -187,11 +657,7 @@ async function startServer() {
       const sigEval = updateSignalsWithLivePrices(priceMap);
       const paperEval = updatePaperOrdersWithLivePrices(priceMap);
       const priceAlertEval = evaluatePriceAlertRulesWithLivePrices(priceMap);
-      const newAlerts = [
-        ...sigEval.newlyTriggeredAlerts,
-        ...paperEval.newlyTriggeredAlerts,
-        ...priceAlertEval.newlyTriggeredAlerts,
-      ];
+
       const compactTicks: Record<string, { price: number; priceChange24hPct: number; volumeQuote: number }> = {};
       for (const [sym, t] of Object.entries(ticks)) {
         compactTicks[sym] = {
@@ -200,21 +666,14 @@ async function startServer() {
           volumeQuote: t.volumeQuote,
         };
       }
+      // Only stream public market ticks, streamHealth, and public signals to unauthenticated SSE subscribers
       const eventPayload = {
         ts: Date.now(),
         streamHealth,
         ticks: compactTicks,
         signals: sigEval.changed ? sigEval.signals : undefined,
         stats: sigEval.changed ? computeSignalStats(sigEval.signals) : undefined,
-        paperTrading: paperEval.changed
-          ? {
-              account: paperEval.paperAccount,
-              summary: computePaperAccountSummary(paperEval.paperAccount),
-            }
-          : undefined,
-        priceAlertRules: priceAlertEval.changed ? priceAlertEval.rules : undefined,
-        alerts: newAlerts.length > 0 ? getAlerts() : undefined,
-        newAlerts: newAlerts.length > 0 ? newAlerts : undefined,
+        privateStateDirty: paperEval.changed || priceAlertEval.changed,
       };
       res.write(`data: ${JSON.stringify(eventPayload)}\n\n`);
     });
@@ -228,7 +687,6 @@ async function startServer() {
   app.get('/api/market/overview', async (_req, res) => {
     try {
       const overview = await buildScannerAndOverview();
-      // Trigger automatic threshold alerts on real conditions with cooldown
       if (overview.dataQuality.status === 'ERROR') {
         pushAlertWithCooldown({
           id: `ALT-DATA-${Date.now()}`,
@@ -288,8 +746,12 @@ async function startServer() {
 
   app.get('/api/market/coin/:symbol', async (req, res) => {
     try {
-      const symbol = req.params.symbol;
-      const timeframe = (req.query.timeframe as Timeframe) || '1h';
+      const symbol = getValidatedSymbolParam(req.params.symbol);
+      if (!symbol) {
+        res.status(400).json({ error: 'Invalid asset symbol format.' });
+        return;
+      }
+      const timeframe = normalizeTimeframe(req.query.timeframe, '1h');
       const data = await buildCoinDeepDive(symbol, timeframe);
       res.json(data);
     } catch (err) {
@@ -299,19 +761,21 @@ async function startServer() {
 
   app.get('/api/market/klines/:symbol', async (req, res) => {
     try {
-      const rawSymbol = String(req.params.symbol || 'BTCUSDT').toUpperCase().trim();
-      const allowedTf: Timeframe[] = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
-      const requestedTf = String(req.query.timeframe || '15m') as Timeframe;
-      const timeframe: Timeframe = allowedTf.includes(requestedTf) ? requestedTf : '15m';
+      const symbol = getValidatedSymbolParam(req.params.symbol);
+      if (!symbol) {
+        res.status(400).json({ error: 'Invalid asset symbol format.' });
+        return;
+      }
+      const timeframe = normalizeTimeframe(req.query.timeframe, '15m');
       const rawLimit = Number(req.query.limit || 84);
       const limit = Number.isFinite(rawLimit) ? Math.min(120, Math.max(20, Math.round(rawLimit))) : 84;
 
-      const { candles, quality } = await fetchKlines(rawSymbol, timeframe, limit);
-      const liveTick = getAllLiveTicks().get(rawSymbol);
+      const { candles, quality } = await fetchKlines(symbol, timeframe, limit);
+      const liveTick = getAllLiveTicks().get(symbol);
       const liveCandles = applyLiveTickToCandles(candles, liveTick?.price, timeframe);
 
       res.json({
-        symbol: rawSymbol,
+        symbol,
         timeframe,
         candles: liveCandles,
         quality,
@@ -325,7 +789,11 @@ async function startServer() {
 
   app.get('/api/market/volatility-forecast/:symbol', async (req, res) => {
     try {
-      const symbol = req.params.symbol || 'BTCUSDT';
+      const symbol = getValidatedSymbolParam(req.params.symbol || 'BTCUSDT');
+      if (!symbol) {
+        res.status(400).json({ error: 'Invalid asset symbol format.' });
+        return;
+      }
       const forceRefresh = req.query.refresh === '1';
       const forecast = await generateVolatilityForecast24h(symbol, forceRefresh);
       res.json(forecast);
@@ -339,7 +807,8 @@ async function startServer() {
   app.get('/api/market/volatility-analysis-24h', async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1';
-      const limit = Number(req.query.limit || 10);
+      const rawLimit = Number(req.query.limit || 10);
+      const limit = Number.isFinite(rawLimit) ? Math.min(30, Math.max(3, Math.round(rawLimit))) : 10;
       const summary = await computeTopCoinsVolatility24h(limit, forceRefresh);
       res.json(summary);
     } catch (err) {
@@ -352,15 +821,11 @@ async function startServer() {
   app.get('/api/market/correlation-matrix', async (req, res) => {
     try {
       const windowParam = req.query.window;
-      const window =
-        windowParam === '24h' || windowParam === '30d' ? windowParam : '7d';
-      const limit = Number(req.query.limit || 8);
+      const window = windowParam === '24h' || windowParam === '30d' ? windowParam : '7d';
+      const rawLimit = Number(req.query.limit || 8);
+      const limit = Number.isFinite(rawLimit) ? Math.min(15, Math.max(3, Math.round(rawLimit))) : 8;
       const forceRefresh = req.query.refresh === '1';
-      const matrix = await computeTopCoinsCorrelationMatrix(
-        window,
-        limit,
-        forceRefresh
-      );
+      const matrix = await computeTopCoinsCorrelationMatrix(window, limit, forceRefresh);
       res.json(matrix);
     } catch (err) {
       res.status(500).json({
@@ -395,8 +860,12 @@ async function startServer() {
 
   app.get('/api/market/cvd-liquidation/:symbol', async (req, res) => {
     try {
-      const symbol = req.params.symbol || 'BTCUSDT';
-      const timeframe = (req.query.timeframe as Timeframe) || '1h';
+      const symbol = getValidatedSymbolParam(req.params.symbol || 'BTCUSDT');
+      if (!symbol) {
+        res.status(400).json({ error: 'Invalid asset symbol format.' });
+        return;
+      }
+      const timeframe = normalizeTimeframe(req.query.timeframe, '1h');
       const summary = await buildCvdLiquidationForSymbol(symbol, timeframe);
       res.json(summary);
     } catch (err) {
@@ -406,10 +875,80 @@ async function startServer() {
     }
   });
 
+  app.get('/api/market/microstructure/:symbol', async (req, res) => {
+    try {
+      const cleaned = getValidatedSymbolParam(req.params.symbol || 'BTCUSDT');
+      if (!cleaned) {
+        res.status(400).json({ error: 'Invalid asset symbol format.' });
+        return;
+      }
+      const safeSym = cleaned.endsWith('USDT') ? cleaned : `${cleaned}USDT`;
+      const timeframe = normalizeTimeframe(req.query.timeframe, '1h');
+
+      const [{ tickers }, klinesRes, perpRes] = await Promise.all([
+        fetchAllTickers(),
+        fetchKlines(safeSym, timeframe, 96),
+        fetchPerpKlines(safeSym, timeframe, 64).catch(() => ({ candles: [], source: 'Không có Perp' })),
+      ]);
+
+      const ticker = tickers.find((t) => t.symbol === safeSym);
+      const liveTick = getAllLiveTicks().get(safeSym);
+      const currentPrice =
+        liveTick?.price || ticker?.price || klinesRes.candles[klinesRes.candles.length - 1]?.close || 0;
+
+      const deriv = await fetchOrderBookAndDerivatives(safeSym, currentPrice, 4_000);
+      const syncedCandles =
+        currentPrice > 0 && klinesRes.candles.length > 0
+          ? applyLiveTickToCandles(klinesRes.candles, currentPrice, timeframe)
+          : klinesRes.candles;
+
+      const liquidity = analyzeLiquidityAndSMC(syncedCandles);
+      const cvdLiquidation = computeCvdAndLiquidationMap({
+        spotCandles: syncedCandles,
+        perpCandles: perpRes.candles,
+        liquidity,
+        currentPrice,
+        openInterestUsd: deriv.openInterestUsd ?? ticker?.openInterestUsd,
+        longShortRatio: deriv.longShortRatio ?? ticker?.longShortRatio,
+        fundingRate: ticker?.fundingRate,
+        spotSource: klinesRes.quality.source,
+        perpSource: perpRes.source,
+      });
+
+      const evaluated = evaluateSymbolMicrostructure({
+        symbol: safeSym,
+        orderBook: deriv.orderBook,
+        currentPrice,
+        candles: syncedCandles,
+        liquidity,
+        cvdLiquidation,
+      });
+
+      res.json({
+        symbol: safeSym,
+        timeframe,
+        currentPrice,
+        orderBook: deriv.orderBook,
+        microstructure: evaluated.microstructure,
+        wallPersistence: evaluated.wallPersistence,
+        liquiditySweep: evaluated.liquiditySweep,
+        timestamp: Date.now(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Lỗi kiểm định vi cấu trúc sổ lệnh L2 & Liquidity Sweep',
+      });
+    }
+  });
+
   app.get('/api/market/price-forecast/:symbol', async (req, res) => {
     try {
-      const symbol = req.params.symbol || 'BTCUSDT';
-      const timeframe = (req.query.timeframe as Timeframe) || '1h';
+      const symbol = getValidatedSymbolParam(req.params.symbol || 'BTCUSDT');
+      if (!symbol) {
+        res.status(400).json({ error: 'Invalid asset symbol format.' });
+        return;
+      }
+      const timeframe = normalizeTimeframe(req.query.timeframe, '1h');
       const horizonSteps = Number(req.query.horizon) === 24 ? 24 : 12;
       const forceRefresh = req.query.refresh === '1';
       const forecast = await generateShortTermPriceForecast({
@@ -428,7 +967,11 @@ async function startServer() {
 
   app.get('/api/market/long-term-forecast/:symbol', async (req, res) => {
     try {
-      const symbol = req.params.symbol || 'BTCUSDT';
+      const symbol = getValidatedSymbolParam(req.params.symbol || 'BTCUSDT');
+      if (!symbol) {
+        res.status(400).json({ error: 'Invalid asset symbol format.' });
+        return;
+      }
       const modeParam = String(req.query.mode || 'MONTHLY').toUpperCase();
       const mode = modeParam === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
       const forceRefresh = req.query.refresh === '1';
@@ -478,22 +1021,48 @@ async function startServer() {
     }
   });
 
-  app.post('/api/agents/analyze', async (req, res) => {
-    const ip = req.ip || 'local';
-    if (!checkAiRateLimit(ip)) {
-      res.status(429).json({ error: 'Vượt giới hạn tần suất phân tích AI (tối đa 12 lượt/phút). Vui lòng chờ giây lát.' });
-      return;
+  // ==================== PROTECTED AI, SIGNALS & BACKTEST MUTATIONS ====================
+
+  app.post(
+    '/api/agents/analyze',
+    requireAuth,
+    aiLimiter.middleware('ai'),
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const symbol = getValidatedSymbolParam(req.body?.symbol || 'BTCUSDT');
+        if (!symbol) {
+          res.status(400).json({ error: 'Invalid asset symbol format.' });
+          return;
+        }
+        const timeframe = normalizeTimeframe(req.body?.timeframe, '1h');
+        const rawMode = String(req.body?.mode || 'full_debate');
+        const mode: AnalysisMode =
+          rawMode === 'quick_scan' ||
+          rawMode === 'deep_analysis' ||
+          rawMode === 'full_debate' ||
+          rawMode === 'market_wide'
+            ? rawMode
+            : 'full_debate';
+
+        const session = await runMultiAgentAnalysis({ symbol, timeframe, mode });
+        appendAuditLog({
+          actorUserId: authReq.user!.id,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'MULTI_AGENT_ANALYZE',
+          resourceType: 'AGENT_SESSION',
+          resourceId: session.sessionId,
+          outcome: 'ALLOWED',
+          ipAddress: getClientIp(req),
+          details: `${symbol} ${timeframe} (${mode})`,
+        });
+        res.json(session);
+      } catch (err) {
+        res.status(500).json({ error: formatGeminiErrorVi(err) || 'Lỗi điều phối Multi-Agent' });
+      }
     }
-    try {
-      const symbol = String(req.body?.symbol || 'BTCUSDT').toUpperCase();
-      const timeframe = (req.body?.timeframe as Timeframe) || '1h';
-      const mode = (req.body?.mode as AnalysisMode) || 'full_debate';
-      const session = await runMultiAgentAnalysis({ symbol, timeframe, mode });
-      res.json(session);
-    } catch (err) {
-      res.status(500).json({ error: formatGeminiErrorVi(err) || 'Lỗi điều phối Multi-Agent' });
-    }
-  });
+  );
 
   app.get('/api/debates', (_req, res) => {
     res.json({ debates: getDebateSessions() });
@@ -518,7 +1087,7 @@ async function startServer() {
 
   app.get('/api/signals/live-radar', async (req, res) => {
     try {
-      const tfParam = String(req.query.timeframe || '1h') as Timeframe;
+      const tfParam = normalizeTimeframe(req.query.timeframe, '1h');
       const forceRefresh = req.query.refresh === '1';
       const radar = await buildLiveSignalRadar(tfParam, forceRefresh);
       res.json(radar);
@@ -529,124 +1098,224 @@ async function startServer() {
     }
   });
 
-  app.post('/api/signals/scan', async (req, res) => {
-    try {
-      const tfParam = String(req.body?.timeframe || '1h') as Timeframe;
-      const maxPublish = Math.min(5, Math.max(1, Number(req.body?.maxPublish) || 3));
-      const radar = await buildLiveSignalRadar(tfParam, true);
-      const existing = getSignals();
-      const chosen = selectNewSignalsToPublish(radar.candidates, existing, {
-        maxPublish,
-      });
-      const { added, signals } = saveBatchSignals(chosen);
-      for (const sig of added) {
-        if (sig.qualityTier === 'S3' || sig.qualityTier === 'S4') {
-          pushAlertWithCooldown(
-            {
-              id: `ALT-SIG-${sig.signalId}`,
-              type: 'SIGNAL_CONFIRMATION',
-              priority: sig.qualityTier === 'S4' ? 'KHẨN CẤP' : 'CAO',
-              symbol: sig.symbol,
-              title: `Tín hiệu Radar mới: ${sig.symbol} ${sig.direction} (${sig.qualityTier})`,
-              message: `Khung ${sig.timeframe.toUpperCase()} · Entry ${sig.entryZone.min}–${sig.entryZone.max} · R:R 1:${sig.riskReward} · Conf ${sig.confidenceScore}/100`,
-              timestamp: Date.now(),
-              acknowledged: false,
-              suggestedSide: sig.direction === 'SHORT' ? 'SHORT' : 'LONG',
-            },
-            60_000
-          );
+  app.post(
+    '/api/signals/scan',
+    requireAuth,
+    requireKillSwitchOff,
+    mutationLimiter.middleware('signals'),
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const tfParam = normalizeTimeframe(req.body?.timeframe, '1h');
+        const maxPublish = Math.min(5, Math.max(1, Number(req.body?.maxPublish) || 3));
+        const radar = await buildLiveSignalRadar(tfParam, true);
+
+        // Mandatory Market Data Freshness Gate before signal issuance
+        if (radar.dataQuality?.status === 'ERROR' || radar.dataQuality?.status === 'STALE') {
+          appendAuditLog({
+            actorUserId: authReq.user!.id,
+            actorEmail: authReq.user!.email,
+            actorRole: authReq.user!.role,
+            action: 'SIGNAL_SCAN_PUBLISH',
+            resourceType: 'SIGNAL',
+            outcome: 'DENIED',
+            ipAddress: getClientIp(req),
+            details: `Rejected because market data status is ${radar.dataQuality.status}`,
+          });
+          res.status(422).json({
+            error: `Market data quality is ${radar.dataQuality.status} — refusing to issue new signals until feed recovers.`,
+            dataQuality: radar.dataQuality,
+          });
+          return;
         }
-      }
-      const stats = computeSignalStats(signals);
-      res.json({ added, signals, stats, radar, alerts: getAlerts() });
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Lỗi quét và phát hành tín hiệu mới',
-      });
-    }
-  });
 
-  app.post('/api/signals/lock', async (req, res) => {
-    try {
-      const symbol = String(req.body?.symbol || '').toUpperCase().trim();
-      const tfParam = String(req.body?.timeframe || '1h') as Timeframe;
-      if (!symbol) {
-        res.status(400).json({ error: 'Thiếu mã tài sản (symbol).' });
-        return;
-      }
-      const deep = await buildCoinDeepDive(symbol, tfParam);
-      const verifiedSig = deep.preliminarySignal;
-      const existing = getSignals();
-      const recentDup = existing.find(
-        (ex) =>
-          ex.symbol === verifiedSig.symbol &&
-          ex.timeframe === verifiedSig.timeframe &&
-          ex.direction === verifiedSig.direction &&
-          Date.now() - ex.detectedAt < 900_000
-      );
-      if (recentDup) {
-        const stats = computeSignalStats(existing);
-        res.json({ signal: recentDup, alreadyExists: true, signals: existing, stats });
-        return;
-      }
-      saveSignalRecord(verifiedSig);
-      const signals = getSignals();
-      const stats = computeSignalStats(signals);
-      res.json({ signal: verifiedSig, alreadyExists: false, signals, stats });
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Lỗi khóa tín hiệu vào sổ cái',
-      });
-    }
-  });
-
-  app.post('/api/signals/:id/cancel', (req, res) => {
-    const updated = cancelSignalById(req.params.id);
-    if (!updated) {
-      res.status(404).json({ error: 'Không tìm thấy tín hiệu' });
-      return;
-    }
-    res.json({ signal: updated });
-  });
-
-  app.post('/api/backtest', async (req, res) => {
-    try {
-      const cfg = req.body as Partial<BacktestConfig>;
-      const symbol = String(cfg.symbol || 'BTCUSDT').toUpperCase();
-      const timeframe = (cfg.timeframe as Timeframe) || '1h';
-      const { candles, quality } = await fetchKlines(symbol, timeframe, 500);
-      if (candles.length < 40 || quality.status === 'ERROR') {
-        res.status(400).json({
-          error: 'Không đủ dữ liệu nến lịch sử thực tế từ sàn để chạy Backtest.',
-          warnings: quality.warnings,
+        const existing = getSignals();
+        const chosen = selectNewSignalsToPublish(radar.candidates, existing, {
+          maxPublish,
         });
+        const { added, signals } = saveBatchSignals(chosen);
+        for (const sig of added) {
+          if (sig.qualityTier === 'S3' || sig.qualityTier === 'S4') {
+            pushAlertWithCooldown(
+              {
+                id: `ALT-SIG-${sig.signalId}`,
+                type: 'SIGNAL_CONFIRMATION',
+                priority: sig.qualityTier === 'S4' ? 'KHẨN CẤP' : 'CAO',
+                symbol: sig.symbol,
+                title: `Tín hiệu Radar mới: ${sig.symbol} ${sig.direction} (${sig.qualityTier})`,
+                message: `Khung ${sig.timeframe.toUpperCase()} · Entry ${sig.entryZone.min}–${sig.entryZone.max} · R:R 1:${sig.riskReward} · Conf ${sig.confidenceScore}/100`,
+                timestamp: Date.now(),
+                acknowledged: false,
+                suggestedSide: sig.direction === 'SHORT' ? 'SHORT' : 'LONG',
+              },
+              60_000
+            );
+          }
+        }
+        appendAuditLog({
+          actorUserId: authReq.user!.id,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'SIGNAL_SCAN_PUBLISH',
+          resourceType: 'SIGNAL',
+          outcome: 'ALLOWED',
+          ipAddress: getClientIp(req),
+          details: `Published ${added.length} signals (${tfParam})`,
+        });
+        const stats = computeSignalStats(signals);
+        res.json({ added, signals, stats, radar, alerts: getAlerts(authReq.user!.id) });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Lỗi quét và phát hành tín hiệu mới',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/signals/lock',
+    requireAuth,
+    requireKillSwitchOff,
+    mutationLimiter.middleware('signals'),
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const symbol = getValidatedSymbolParam(req.body?.symbol);
+        const tfParam = normalizeTimeframe(req.body?.timeframe, '1h');
+        if (!symbol) {
+          res.status(400).json({ error: 'Invalid or missing asset symbol.' });
+          return;
+        }
+        const deep = await buildCoinDeepDive(symbol, tfParam);
+        if (deep.dataQuality?.status === 'ERROR' || deep.dataQuality?.status === 'STALE') {
+          res.status(422).json({
+            error: `Market data quality for ${symbol} is ${deep.dataQuality.status} — signal publication refused.`,
+            dataQuality: deep.dataQuality,
+          });
+          return;
+        }
+
+        const verifiedSig = deep.preliminarySignal;
+        const existing = getSignals();
+        const recentDup = existing.find(
+          (ex) =>
+            ex.symbol === verifiedSig.symbol &&
+            ex.timeframe === verifiedSig.timeframe &&
+            ex.direction === verifiedSig.direction &&
+            Date.now() - ex.detectedAt < 900_000
+        );
+        if (recentDup) {
+          const stats = computeSignalStats(existing);
+          res.json({ signal: recentDup, alreadyExists: true, signals: existing, stats });
+          return;
+        }
+        saveSignalRecord(verifiedSig);
+        appendAuditLog({
+          actorUserId: authReq.user!.id,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'SIGNAL_LOCK',
+          resourceType: 'SIGNAL',
+          resourceId: verifiedSig.signalId,
+          outcome: 'ALLOWED',
+          ipAddress: getClientIp(req),
+          details: `${verifiedSig.symbol} ${verifiedSig.direction} (${verifiedSig.timeframe})`,
+        });
+        const signals = getSignals();
+        const stats = computeSignalStats(signals);
+        res.json({ signal: verifiedSig, alreadyExists: false, signals, stats });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Lỗi khóa tín hiệu vào sổ cái',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/signals/:id/cancel',
+    requireAuth,
+    mutationLimiter.middleware('signals'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const signalId = sanitizeText(req.params.id, 80);
+      const updated = cancelSignalById(signalId);
+      if (!updated) {
+        res.status(404).json({ error: 'Không tìm thấy tín hiệu' });
         return;
       }
-
-      const config: BacktestConfig = {
-        symbol,
-        strategy: cfg.strategy || 'Trend Following',
-        timeframe,
-        initialCapital: Math.max(100, Number(cfg.initialCapital) || 10000),
-        feePct: Math.max(0, Number(cfg.feePct ?? 0.05)),
-        slippageBps: Math.max(0, Number(cfg.slippageBps ?? 5)),
-        fundingRatePer8hPct: Number(cfg.fundingRatePer8hPct ?? 0.01),
-        riskPerTradePct: Math.min(10, Math.max(0.2, Number(cfg.riskPerTradePct ?? 1.5))),
-        stopLossAtrMult: Math.max(0.5, Number(cfg.stopLossAtrMult ?? 1.8)),
-        takeProfitRR: Math.max(1.0, Number(cfg.takeProfitRR ?? 2.2)),
-        allowShort: cfg.allowShort !== false,
-      };
-
-      const result = runBacktest(candles, config);
-      res.json({ result, dataQuality: quality });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi chạy Backtest' });
+      appendAuditLog({
+        actorUserId: authReq.user!.id,
+        actorEmail: authReq.user!.email,
+        actorRole: authReq.user!.role,
+        action: 'SIGNAL_CANCEL',
+        resourceType: 'SIGNAL',
+        resourceId: signalId,
+        outcome: 'ALLOWED',
+        ipAddress: getClientIp(req),
+      });
+      res.json({ signal: updated });
     }
+  );
+
+  app.post(
+    '/api/backtest',
+    requireAuth,
+    mutationLimiter.middleware('backtest'),
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const cfg = req.body as Partial<BacktestConfig>;
+        const symbol = getValidatedSymbolParam(cfg.symbol || 'BTCUSDT');
+        if (!symbol) {
+          res.status(400).json({ error: 'Invalid asset symbol format.' });
+          return;
+        }
+        const timeframe = normalizeTimeframe(cfg.timeframe, '1h');
+        const { candles, quality } = await fetchKlines(symbol, timeframe, 500);
+        if (candles.length < 40 || quality.status === 'ERROR') {
+          res.status(400).json({
+            error: 'Không đủ dữ liệu nến lịch sử thực tế từ sàn để chạy Backtest.',
+            warnings: quality.warnings,
+          });
+          return;
+        }
+
+        const config: BacktestConfig = {
+          symbol,
+          strategy: cfg.strategy || 'Trend Following',
+          timeframe,
+          initialCapital: Math.min(10_000_000, Math.max(100, Number(cfg.initialCapital) || 10000)),
+          feePct: Math.min(2, Math.max(0, Number(cfg.feePct ?? 0.05))),
+          slippageBps: Math.min(200, Math.max(0, Number(cfg.slippageBps ?? 5))),
+          fundingRatePer8hPct: Math.min(1, Math.max(-1, Number(cfg.fundingRatePer8hPct ?? 0.01))),
+          riskPerTradePct: Math.min(10, Math.max(0.2, Number(cfg.riskPerTradePct ?? 1.5))),
+          stopLossAtrMult: Math.min(6, Math.max(0.5, Number(cfg.stopLossAtrMult ?? 1.8))),
+          takeProfitRR: Math.min(10, Math.max(1.0, Number(cfg.takeProfitRR ?? 2.2))),
+          allowShort: cfg.allowShort !== false,
+        };
+
+        const result = runBacktest(candles, config);
+        const history = saveBacktestResultSummary(authReq.user!.id, result);
+        res.json({ result, dataQuality: quality, history });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi chạy Backtest' });
+      }
+    }
+  );
+
+  app.get('/api/backtest/history', requireAuth, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    res.json({ history: getBacktestResultHistory(authReq.user!.id) });
   });
 
-  app.get('/api/portfolio', async (_req, res) => {
+  // ==================== USER-ISOLATED PORTFOLIO & RISK ====================
+
+  app.get('/api/portfolio', requireAuth, async (req, res) => {
     try {
-      const { positions, accountEquityUsd } = getPortfolioState();
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.user!.id;
+      const { positions, accountEquityUsd } = getPortfolioState(userId);
       const { tickers } = await fetchAllTickers();
       const priceMap: Record<string, number> = {};
       for (const t of tickers) priceMap[t.symbol] = t.price;
@@ -660,214 +1329,353 @@ async function startServer() {
     }
   });
 
-  app.post('/api/portfolio', (req, res) => {
-    const body = req.body as Partial<PortfolioPosition> & { accountEquityUsd?: number; onlyEquity?: boolean };
-    if (body.onlyEquity) {
-      const eq = Number(body.accountEquityUsd);
-      if (!Number.isFinite(eq) || eq <= 0) {
-        res.status(400).json({ error: 'Vốn tài khoản (accountEquityUsd) phải lớn hơn 0.' });
-        return;
-      }
-      const updated = updateAccountEquity(eq);
-      res.json(updated);
-      return;
-    }
-
-    const symbol = String(body.symbol || '').toUpperCase().trim();
-    const side: 'LONG' | 'SHORT' = body.side === 'SHORT' ? 'SHORT' : 'LONG';
-    const entryPrice = Number(body.entryPrice);
-    const quantity = Number(body.quantity);
-    const stopLoss = Number(body.stopLoss);
-    const rawLeverage = body.leverage !== undefined ? Number(body.leverage) : 1;
-
-    if (
-      !symbol ||
-      !Number.isFinite(entryPrice) ||
-      entryPrice <= 0 ||
-      !Number.isFinite(quantity) ||
-      quantity <= 0 ||
-      !Number.isFinite(stopLoss) ||
-      stopLoss <= 0
-    ) {
-      res.status(400).json({
-        error: 'Thông tin vị thế bắt buộc không hợp lệ (Mã, Giá vào > 0, Khối lượng > 0, Stop Loss > 0).',
-      });
-      return;
-    }
-
-    if (!Number.isFinite(rawLeverage) || rawLeverage < 1 || rawLeverage > 50) {
-      res.status(400).json({ error: 'Đòn bẩy danh mục phải nằm trong khoảng 1x – 50x.' });
-      return;
-    }
-
-    const takeProfit =
-      body.takeProfit !== undefined
-        ? Number(body.takeProfit)
-        : side === 'SHORT'
-        ? entryPrice * 0.95
-        : entryPrice * 1.05;
-
-    if (!Number.isFinite(takeProfit) || takeProfit <= 0) {
-      res.status(400).json({ error: 'Take Profit phải lớn hơn 0.' });
-      return;
-    }
-
-    if (side === 'LONG') {
-      if (stopLoss >= entryPrice || takeProfit <= entryPrice) {
-        res.status(400).json({
-          error: 'Vị thế LONG yêu cầu Stop Loss < Giá vào < Take Profit.',
-        });
-        return;
-      }
-    } else {
-      if (stopLoss <= entryPrice || takeProfit >= entryPrice) {
-        res.status(400).json({
-          error: 'Vị thế SHORT yêu cầu Take Profit < Giá vào < Stop Loss.',
-        });
-        return;
-      }
-    }
-
-    const safeEquity =
-      body.accountEquityUsd !== undefined &&
-      Number.isFinite(Number(body.accountEquityUsd)) &&
-      Number(body.accountEquityUsd) > 0
-        ? Number(body.accountEquityUsd)
-        : undefined;
-
-    const pos: PortfolioPosition = {
-      id: `POS-${Date.now().toString(36).toUpperCase()}`,
-      symbol,
-      side,
-      entryPrice,
-      quantity,
-      leverage: Math.round(rawLeverage),
-      stopLoss,
-      takeProfit,
-      openedAt:
-        Number.isFinite(Number(body.openedAt)) && Number(body.openedAt) > 0
-          ? Number(body.openedAt)
-          : Date.now(),
-    };
-    const updated = addPortfolioPosition(pos, safeEquity);
-    res.json(updated);
-  });
-
-  app.delete('/api/portfolio/:id', (req, res) => {
-    const updated = removePortfolioPosition(req.params.id);
-    res.json(updated);
-  });
-
-  app.get('/api/alerts', (_req, res) => {
-    res.json({ alerts: getAlerts(), rules: getPriceAlertRules() });
-  });
-
-  app.post('/api/alerts/ack', (req, res) => {
-    const alerts = acknowledgeAlerts(req.body?.id);
-    res.json({ alerts });
-  });
-
-  app.post('/api/alerts/clear-read', (_req, res) => {
-    const alerts = clearReadAlerts();
-    res.json({ alerts });
-  });
-
-  app.delete('/api/alerts/:id', (req, res) => {
-    const alerts = deleteAlertById(req.params.id);
-    res.json({ alerts });
-  });
-
-  // Custom Price Threshold Rules APIs
-  app.get('/api/price-alerts', (_req, res) => {
-    res.json({ rules: getPriceAlertRules(), alerts: getAlerts() });
-  });
-
-  app.post('/api/price-alerts', async (req, res) => {
+  app.get('/api/portfolio/risk-hedge', requireAuth, async (req, res) => {
     try {
-      const body = req.body as Record<string, unknown>;
-      const symbol = String(body.symbol || 'BTCUSDT').toUpperCase().trim();
-      let liveMarketPrice = getAllLiveTicks().get(symbol)?.price || 0;
-      if (!liveMarketPrice) {
-        const { tickers } = await fetchAllTickers();
-        liveMarketPrice = tickers.find((t) => t.symbol === symbol)?.price || 0;
-      }
-      if (!liveMarketPrice || liveMarketPrice <= 0) {
-        res.status(400).json({ error: `Không lấy được giá thị trường trực tiếp cho ${symbol}.` });
+      const authReq = req as AuthenticatedRequest;
+      const rawRatio = req.query.hedgeRatioPct !== undefined ? Number(req.query.hedgeRatioPct) : undefined;
+      const hedgeRatioPct =
+        rawRatio !== undefined && Number.isFinite(rawRatio) ? rawRatio : undefined;
+      const includePaperOrders =
+        req.query.includePaper !== '0' && req.query.includePaper !== 'false';
+      const report = await buildPortfolioRiskAndHedgeReport({
+        userId: authReq.user!.id,
+        hedgeRatioPct,
+        includePaperOrders,
+      });
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Lỗi tính VaR/CVaR & phòng hộ Beta danh mục',
+      });
+    }
+  });
+
+  app.post(
+    '/api/portfolio',
+    requireAuth,
+    requireKillSwitchOff,
+    mutationLimiter.middleware('portfolio'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.user!.id;
+      const body = req.body as Partial<PortfolioPosition> & { accountEquityUsd?: number; onlyEquity?: boolean };
+
+      if (body.onlyEquity) {
+        const eq = Number(body.accountEquityUsd);
+        if (!Number.isFinite(eq) || eq <= 0 || eq > 1_000_000_000) {
+          res.status(400).json({ error: 'Vốn tài khoản (accountEquityUsd) phải lớn hơn 0.' });
+          return;
+        }
+        const updated = updateAccountEquity(eq, userId);
+        appendAuditLog({
+          actorUserId: userId,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'PORTFOLIO_EQUITY_UPDATE',
+          resourceType: 'PORTFOLIO',
+          outcome: 'ALLOWED',
+          ipAddress: getClientIp(req),
+          details: `Equity updated to $${eq}`,
+        });
+        res.json(updated);
         return;
       }
 
-      const condition =
-        body.condition === 'ABOVE' || body.condition === 'BELOW' || body.condition === 'CROSS_ENTRY_ZONE'
-          ? body.condition
-          : 'ABOVE';
+      const idempKey = req.headers['idempotency-key'];
+      if (typeof idempKey === 'string' && idempKey.trim()) {
+        const cached = idempotencyCache.get(`${userId}:portfolio`, idempKey.trim());
+        if (cached) {
+          res.status(cached.status).json(cached.body);
+          return;
+        }
+      }
 
-      const result = createPriceAlertRuleRecord(
+      const symbol = getValidatedSymbolParam(body.symbol);
+      const side: 'LONG' | 'SHORT' = body.side === 'SHORT' ? 'SHORT' : 'LONG';
+      const entryPrice = Number(body.entryPrice);
+      const quantity = Number(body.quantity);
+      const stopLoss = Number(body.stopLoss);
+      const rawLeverage = body.leverage !== undefined ? Number(body.leverage) : 1;
+
+      if (
+        !symbol ||
+        !Number.isFinite(entryPrice) ||
+        entryPrice <= 0 ||
+        !Number.isFinite(quantity) ||
+        quantity <= 0 ||
+        !Number.isFinite(stopLoss) ||
+        stopLoss <= 0
+      ) {
+        res.status(400).json({
+          error: 'Thông tin vị thế bắt buộc không hợp lệ (Mã, Giá vào > 0, Khối lượng > 0, Stop Loss > 0).',
+        });
+        return;
+      }
+
+      if (!Number.isFinite(rawLeverage) || rawLeverage < 1 || rawLeverage > 50) {
+        res.status(400).json({ error: 'Đòn bẩy danh mục phải nằm trong khoảng 1x – 50x.' });
+        return;
+      }
+
+      const takeProfit =
+        body.takeProfit !== undefined
+          ? Number(body.takeProfit)
+          : side === 'SHORT'
+          ? entryPrice * 0.95
+          : entryPrice * 1.05;
+
+      if (!Number.isFinite(takeProfit) || takeProfit <= 0) {
+        res.status(400).json({ error: 'Take Profit phải lớn hơn 0.' });
+        return;
+      }
+
+      if (side === 'LONG') {
+        if (stopLoss >= entryPrice || takeProfit <= entryPrice) {
+          res.status(400).json({
+            error: 'Vị thế LONG yêu cầu Stop Loss < Giá vào < Take Profit.',
+          });
+          return;
+        }
+      } else {
+        if (stopLoss <= entryPrice || takeProfit >= entryPrice) {
+          res.status(400).json({
+            error: 'Vị thế SHORT yêu cầu Take Profit < Giá vào < Stop Loss.',
+          });
+          return;
+        }
+      }
+
+      const safeEquity =
+        body.accountEquityUsd !== undefined &&
+        Number.isFinite(Number(body.accountEquityUsd)) &&
+        Number(body.accountEquityUsd) > 0
+          ? Number(body.accountEquityUsd)
+          : undefined;
+
+      const pos: PortfolioPosition = {
+        id: `POS-${Date.now().toString(36).toUpperCase()}`,
+        symbol,
+        side,
+        entryPrice,
+        quantity,
+        leverage: Math.round(rawLeverage),
+        stopLoss,
+        takeProfit,
+        openedAt:
+          Number.isFinite(Number(body.openedAt)) && Number(body.openedAt) > 0
+            ? Number(body.openedAt)
+            : Date.now(),
+      };
+      const updated = addPortfolioPosition(pos, safeEquity, userId);
+      appendAuditLog({
+        actorUserId: userId,
+        actorEmail: authReq.user!.email,
+        actorRole: authReq.user!.role,
+        action: 'PORTFOLIO_ADD_POSITION',
+        resourceType: 'PORTFOLIO',
+        resourceId: pos.id,
+        outcome: 'ALLOWED',
+        ipAddress: getClientIp(req),
+        details: `${pos.symbol} ${pos.side} qty=${pos.quantity}`,
+      });
+      if (typeof idempKey === 'string' && idempKey.trim()) {
+        idempotencyCache.set(`${userId}:portfolio`, idempKey.trim(), 200, updated);
+      }
+      res.json(updated);
+    }
+  );
+
+  app.delete(
+    '/api/portfolio/:id',
+    requireAuth,
+    mutationLimiter.middleware('portfolio'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const posId = sanitizeText(req.params.id, 80);
+      const updated = removePortfolioPosition(posId, authReq.user!.id);
+      appendAuditLog({
+        actorUserId: authReq.user!.id,
+        actorEmail: authReq.user!.email,
+        actorRole: authReq.user!.role,
+        action: 'PORTFOLIO_REMOVE_POSITION',
+        resourceType: 'PORTFOLIO',
+        resourceId: posId,
+        outcome: 'ALLOWED',
+        ipAddress: getClientIp(req),
+      });
+      res.json(updated);
+    }
+  );
+
+  // ==================== USER-ISOLATED ALERTS & PRICE RULES ====================
+
+  app.get('/api/alerts', (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const userId = authReq.user?.id;
+    res.json({
+      alerts: getAlerts(userId),
+      rules: userId ? getPriceAlertRules(userId) : [],
+    });
+  });
+
+  app.post(
+    '/api/alerts/ack',
+    requireAuth,
+    mutationLimiter.middleware('alerts'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const alertId = req.body?.id ? sanitizeText(req.body.id, 80) : undefined;
+      const alerts = acknowledgeAlerts(alertId, authReq.user!.id);
+      res.json({ alerts });
+    }
+  );
+
+  app.post(
+    '/api/alerts/clear-read',
+    requireAuth,
+    mutationLimiter.middleware('alerts'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const alerts = clearReadAlerts(authReq.user!.id);
+      res.json({ alerts });
+    }
+  );
+
+  app.delete(
+    '/api/alerts/:id',
+    requireAuth,
+    mutationLimiter.middleware('alerts'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const alerts = deleteAlertById(sanitizeText(req.params.id, 80), authReq.user!.id);
+      res.json({ alerts });
+    }
+  );
+
+  app.get('/api/price-alerts', requireAuth, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const userId = authReq.user!.id;
+    res.json({ rules: getPriceAlertRules(userId), alerts: getAlerts(userId) });
+  });
+
+  app.post(
+    '/api/price-alerts',
+    requireAuth,
+    mutationLimiter.middleware('alerts'),
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const userId = authReq.user!.id;
+        const body = req.body as Record<string, unknown>;
+        const symbol = getValidatedSymbolParam(body.symbol || 'BTCUSDT');
+        if (!symbol) {
+          res.status(400).json({ error: 'Invalid asset symbol format.' });
+          return;
+        }
+        let liveMarketPrice = getAllLiveTicks().get(symbol)?.price || 0;
+        if (!liveMarketPrice) {
+          const { tickers } = await fetchAllTickers();
+          liveMarketPrice = tickers.find((t) => t.symbol === symbol)?.price || 0;
+        }
+        if (!liveMarketPrice || liveMarketPrice <= 0) {
+          res.status(400).json({ error: `Không lấy được giá thị trường trực tiếp cho ${symbol}.` });
+          return;
+        }
+
+        const condition =
+          body.condition === 'ABOVE' || body.condition === 'BELOW' || body.condition === 'CROSS_ENTRY_ZONE'
+            ? body.condition
+            : 'ABOVE';
+
+        const result = createPriceAlertRuleRecord(
+          {
+            symbol,
+            condition,
+            targetPrice: body.targetPrice !== undefined ? Number(body.targetPrice) : undefined,
+            zoneMin: body.zoneMin !== undefined ? Number(body.zoneMin) : undefined,
+            zoneMax: body.zoneMax !== undefined ? Number(body.zoneMax) : undefined,
+            note: typeof body.note === 'string' ? sanitizeText(body.note, 180) : undefined,
+            suggestedSide:
+              body.suggestedSide === 'LONG' || body.suggestedSide === 'SHORT'
+                ? body.suggestedSide
+                : undefined,
+            repeatMode: body.repeatMode === 'RECURRING' ? 'RECURRING' : 'ONCE',
+            pushEnabled: typeof body.pushEnabled === 'boolean' ? body.pushEnabled : true,
+          },
+          liveMarketPrice,
+          userId
+        );
+
+        if (result.error) {
+          res.status(400).json({ error: result.error });
+          return;
+        }
+
+        res.json({
+          rule: result.rule,
+          rules: result.rules,
+          alerts: result.alerts,
+          newlyTriggeredAlerts: result.newlyTriggeredAlerts,
+        });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi tạo ngưỡng cảnh báo giá' });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/price-alerts/:id',
+    requireAuth,
+    mutationLimiter.middleware('alerts'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const body = req.body as Record<string, unknown>;
+      const result = updatePriceAlertRuleRecord(
+        sanitizeText(req.params.id, 80),
         {
-          symbol,
-          condition,
+          status: body.status === 'ACTIVE' || body.status === 'PAUSED' ? body.status : undefined,
+          pushEnabled: typeof body.pushEnabled === 'boolean' ? body.pushEnabled : undefined,
+          note: typeof body.note === 'string' ? sanitizeText(body.note, 180) : undefined,
+          repeatMode: body.repeatMode === 'ONCE' || body.repeatMode === 'RECURRING' ? body.repeatMode : undefined,
           targetPrice: body.targetPrice !== undefined ? Number(body.targetPrice) : undefined,
           zoneMin: body.zoneMin !== undefined ? Number(body.zoneMin) : undefined,
           zoneMax: body.zoneMax !== undefined ? Number(body.zoneMax) : undefined,
-          note: typeof body.note === 'string' ? body.note : undefined,
-          suggestedSide:
-            body.suggestedSide === 'LONG' || body.suggestedSide === 'SHORT'
-              ? body.suggestedSide
-              : undefined,
-          repeatMode: body.repeatMode === 'RECURRING' ? 'RECURRING' : 'ONCE',
-          pushEnabled: typeof body.pushEnabled === 'boolean' ? body.pushEnabled : true,
         },
-        liveMarketPrice
+        authReq.user!.id
       );
-
       if (result.error) {
-        res.status(400).json({ error: result.error });
+        res.status(404).json({ error: result.error });
         return;
       }
-
-      res.json({
-        rule: result.rule,
-        rules: result.rules,
-        alerts: result.alerts,
-        newlyTriggeredAlerts: result.newlyTriggeredAlerts,
-      });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi tạo ngưỡng cảnh báo giá' });
+      res.json({ rule: result.rule, rules: result.rules });
     }
-  });
+  );
 
-  app.patch('/api/price-alerts/:id', (req, res) => {
-    const body = req.body as Record<string, unknown>;
-    const result = updatePriceAlertRuleRecord(req.params.id, {
-      status: body.status === 'ACTIVE' || body.status === 'PAUSED' ? body.status : undefined,
-      pushEnabled: typeof body.pushEnabled === 'boolean' ? body.pushEnabled : undefined,
-      note: typeof body.note === 'string' ? body.note : undefined,
-      repeatMode: body.repeatMode === 'ONCE' || body.repeatMode === 'RECURRING' ? body.repeatMode : undefined,
-      targetPrice: body.targetPrice !== undefined ? Number(body.targetPrice) : undefined,
-      zoneMin: body.zoneMin !== undefined ? Number(body.zoneMin) : undefined,
-      zoneMax: body.zoneMax !== undefined ? Number(body.zoneMax) : undefined,
-    });
-    if (result.error) {
-      res.status(404).json({ error: result.error });
-      return;
+  app.delete(
+    '/api/price-alerts/:id',
+    requireAuth,
+    mutationLimiter.middleware('alerts'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const rules = deletePriceAlertRuleRecord(sanitizeText(req.params.id, 80), authReq.user!.id);
+      res.json({ rules });
     }
-    res.json({ rule: result.rule, rules: result.rules });
-  });
+  );
 
-  app.delete('/api/price-alerts/:id', (req, res) => {
-    const rules = deletePriceAlertRuleRecord(req.params.id);
-    res.json({ rules });
-  });
+  // ==================== USER-ISOLATED PAPER TRADING ====================
 
-  // Paper Trading Simulation & Smart Order Tracking APIs
-  app.get('/api/paper-trading', async (_req, res) => {
+  app.get('/api/paper-trading', requireAuth, async (req, res) => {
     try {
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.user!.id;
       const { tickers } = await fetchAllTickers();
       const priceMap: Record<string, number> = {};
       for (const t of tickers) priceMap[t.symbol] = t.price;
       for (const [sym, tick] of getAllLiveTicks().entries()) {
         priceMap[sym] = tick.price;
       }
-      const { paperAccount } = updatePaperOrdersWithLivePrices(priceMap);
+      updatePaperOrdersWithLivePrices(priceMap);
+      const paperAccount = getPaperAccountState(userId);
       res.json({
         account: paperAccount,
         summary: computePaperAccountSummary(paperAccount),
@@ -877,88 +1685,112 @@ async function startServer() {
     }
   });
 
-  app.post('/api/paper-trading/order', async (req, res) => {
-    try {
-      const body = req.body as Record<string, unknown>;
-      const symbol = String(body.symbol || 'BTCUSDT').toUpperCase().trim();
-      const liveTick = getAllLiveTicks().get(symbol);
-      const { tickers } = await fetchAllTickers();
-      const ticker = tickers.find((t) => t.symbol === symbol);
-      const liveMarketPrice = liveTick?.price || ticker?.price || 0;
+  app.post(
+    '/api/paper-trading/order',
+    requireAuth,
+    requireKillSwitchOff,
+    mutationLimiter.middleware('paper'),
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const userId = authReq.user!.id;
+        const idempKey = req.headers['idempotency-key'];
+        if (typeof idempKey === 'string' && idempKey.trim()) {
+          const cached = idempotencyCache.get(`${userId}:paper`, idempKey.trim());
+          if (cached) {
+            res.status(cached.status).json(cached.body);
+            return;
+          }
+        }
 
-      if (!liveMarketPrice || liveMarketPrice <= 0) {
-        res.status(400).json({ error: `Không lấy được giá thị trường trực tiếp cho ${symbol}.` });
-        return;
-      }
-
-      const deriv = await fetchOrderBookAndDerivatives(symbol, liveMarketPrice);
-      const result = placePaperOrderRecord({
-        symbol,
-        side: body.side === 'SHORT' ? 'SHORT' : 'LONG',
-        orderType: body.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET',
-        leverage: Number(body.leverage) || 1,
-        quantity: Number(body.quantity),
-        liveMarketPrice,
-        bestBid: deriv.orderBook?.bestBid,
-        bestAsk: deriv.orderBook?.bestAsk,
-        limitPrice: body.limitPrice ? Number(body.limitPrice) : undefined,
-        stopLoss: Number(body.stopLoss),
-        takeProfit1: body.takeProfit1 ? Number(body.takeProfit1) : undefined,
-        takeProfit2: Number(body.takeProfit2),
-        trailingStopPct: body.trailingStopPct ? Number(body.trailingStopPct) : undefined,
-        autoBreakeven: Boolean(body.autoBreakeven),
-        signalId: body.signalId ? String(body.signalId) : undefined,
-      });
-
-      if (result.error) {
-        res.status(400).json({ error: result.error });
-        return;
-      }
-
-      res.json({
-        order: result.order,
-        account: result.paperAccount,
-        summary: computePaperAccountSummary(result.paperAccount),
-      });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi đặt lệnh mô phỏng' });
-    }
-  });
-
-  app.patch('/api/paper-trading/order/:id', (req, res) => {
-    const body = req.body as Record<string, unknown>;
-    const result = modifyPaperOrderProtection(req.params.id, {
-      stopLoss: body.stopLoss !== undefined ? Number(body.stopLoss) : undefined,
-      takeProfit1: body.takeProfit1 !== undefined ? Number(body.takeProfit1) : undefined,
-      takeProfit2: body.takeProfit2 !== undefined ? Number(body.takeProfit2) : undefined,
-      trailingStopPct: body.trailingStopPct !== undefined ? Number(body.trailingStopPct) : undefined,
-      autoBreakeven: typeof body.autoBreakeven === 'boolean' ? body.autoBreakeven : undefined,
-    });
-    if (result.error) {
-      res.status(400).json({ error: result.error });
-      return;
-    }
-    res.json({
-      order: result.order,
-      account: result.paperAccount,
-      summary: computePaperAccountSummary(result.paperAccount),
-    });
-  });
-
-  app.post('/api/paper-trading/order/:id/close', async (req, res) => {
-    try {
-      const account = getPaperAccountState();
-      const target = account.orders.find((o) => o.orderId === req.params.id);
-      if (!target) {
-        res.status(404).json({ error: 'Không tìm thấy lệnh mô phỏng.' });
-        return;
-      }
-      let livePrice = getAllLiveTicks().get(target.symbol)?.price;
-      if (!livePrice) {
+        const body = req.body as Record<string, unknown>;
+        const symbol = getValidatedSymbolParam(body.symbol || 'BTCUSDT');
+        if (!symbol) {
+          res.status(400).json({ error: 'Invalid asset symbol format.' });
+          return;
+        }
+        const liveTick = getAllLiveTicks().get(symbol);
         const { tickers } = await fetchAllTickers();
-        livePrice = tickers.find((t) => t.symbol === target.symbol)?.price;
+        const ticker = tickers.find((t) => t.symbol === symbol);
+        const liveMarketPrice = liveTick?.price || ticker?.price || 0;
+
+        if (!liveMarketPrice || liveMarketPrice <= 0) {
+          res.status(400).json({ error: `Không lấy được giá thị trường trực tiếp cho ${symbol}.` });
+          return;
+        }
+
+        const deriv = await fetchOrderBookAndDerivatives(symbol, liveMarketPrice);
+        const result = placePaperOrderRecord(
+          {
+            symbol,
+            side: body.side === 'SHORT' ? 'SHORT' : 'LONG',
+            orderType: body.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET',
+            leverage: Number(body.leverage) || 1,
+            quantity: Number(body.quantity),
+            liveMarketPrice,
+            bestBid: deriv.orderBook?.bestBid,
+            bestAsk: deriv.orderBook?.bestAsk,
+            limitPrice: body.limitPrice ? Number(body.limitPrice) : undefined,
+            stopLoss: Number(body.stopLoss),
+            takeProfit1: body.takeProfit1 ? Number(body.takeProfit1) : undefined,
+            takeProfit2: Number(body.takeProfit2),
+            trailingStopPct: body.trailingStopPct ? Number(body.trailingStopPct) : undefined,
+            autoBreakeven: Boolean(body.autoBreakeven),
+            signalId: body.signalId ? sanitizeText(body.signalId, 80) : undefined,
+          },
+          userId
+        );
+
+        if (result.error) {
+          res.status(400).json({ error: result.error });
+          return;
+        }
+
+        appendAuditLog({
+          actorUserId: userId,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'PAPER_ORDER_PLACE',
+          resourceType: 'PAPER_ORDER',
+          resourceId: result.order?.orderId,
+          outcome: 'ALLOWED',
+          ipAddress: getClientIp(req),
+          details: `${symbol} ${result.order?.side} ${result.order?.leverage}x`,
+        });
+
+        const payload = {
+          order: result.order,
+          account: result.paperAccount,
+          summary: computePaperAccountSummary(result.paperAccount),
+        };
+        if (typeof idempKey === 'string' && idempKey.trim()) {
+          idempotencyCache.set(`${userId}:paper`, idempKey.trim(), 200, payload);
+        }
+        res.json(payload);
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi đặt lệnh mô phỏng' });
       }
-      const result = closeOrCancelPaperOrderRecord(req.params.id, livePrice);
+    }
+  );
+
+  app.patch(
+    '/api/paper-trading/order/:id',
+    requireAuth,
+    mutationLimiter.middleware('paper'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const body = req.body as Record<string, unknown>;
+      const result = modifyPaperOrderProtection(
+        sanitizeText(req.params.id, 80),
+        {
+          stopLoss: body.stopLoss !== undefined ? Number(body.stopLoss) : undefined,
+          takeProfit1: body.takeProfit1 !== undefined ? Number(body.takeProfit1) : undefined,
+          takeProfit2: body.takeProfit2 !== undefined ? Number(body.takeProfit2) : undefined,
+          trailingStopPct: body.trailingStopPct !== undefined ? Number(body.trailingStopPct) : undefined,
+          autoBreakeven: typeof body.autoBreakeven === 'boolean' ? body.autoBreakeven : undefined,
+        },
+        authReq.user!.id
+      );
       if (result.error) {
         res.status(400).json({ error: result.error });
         return;
@@ -968,34 +1800,93 @@ async function startServer() {
         account: result.paperAccount,
         summary: computePaperAccountSummary(result.paperAccount),
       });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi đóng lệnh mô phỏng' });
     }
-  });
+  );
 
-  app.post('/api/paper-trading/reset', (req, res) => {
-    const rawBalance = req.body?.initialBalanceUsd;
-    let initialBalanceUsd = 10000;
-    if (rawBalance !== undefined) {
-      const parsed = Number(rawBalance);
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        res.status(400).json({ error: 'Số dư khởi tạo tài khoản mô phỏng phải lớn hơn 0.' });
-        return;
+  app.post(
+    '/api/paper-trading/order/:id/close',
+    requireAuth,
+    mutationLimiter.middleware('paper'),
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const userId = authReq.user!.id;
+        const orderId = sanitizeText(req.params.id, 80);
+        const account = getPaperAccountState(userId);
+        const target = account.orders.find((o) => o.orderId === orderId);
+        if (!target) {
+          res.status(404).json({ error: 'Không tìm thấy lệnh mô phỏng.' });
+          return;
+        }
+        let livePrice = getAllLiveTicks().get(target.symbol)?.price;
+        if (!livePrice) {
+          const { tickers } = await fetchAllTickers();
+          livePrice = tickers.find((t) => t.symbol === target.symbol)?.price;
+        }
+        const result = closeOrCancelPaperOrderRecord(orderId, livePrice, userId);
+        if (result.error) {
+          res.status(400).json({ error: result.error });
+          return;
+        }
+        appendAuditLog({
+          actorUserId: userId,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'PAPER_ORDER_CLOSE',
+          resourceType: 'PAPER_ORDER',
+          resourceId: orderId,
+          outcome: 'ALLOWED',
+          ipAddress: getClientIp(req),
+        });
+        res.json({
+          order: result.order,
+          account: result.paperAccount,
+          summary: computePaperAccountSummary(result.paperAccount),
+        });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi đóng lệnh mô phỏng' });
       }
-      initialBalanceUsd = parsed;
     }
-    const account = resetPaperAccountRecord(initialBalanceUsd);
-    res.json({
-      account,
-      summary: computePaperAccountSummary(account),
-    });
-  });
+  );
+
+  app.post(
+    '/api/paper-trading/reset',
+    requireAuth,
+    mutationLimiter.middleware('paper'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const rawBalance = req.body?.initialBalanceUsd;
+      let initialBalanceUsd = 10000;
+      if (rawBalance !== undefined) {
+        const parsed = Number(rawBalance);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          res.status(400).json({ error: 'Số dư khởi tạo tài khoản mô phỏng phải lớn hơn 0.' });
+          return;
+        }
+        initialBalanceUsd = parsed;
+      }
+      const account = resetPaperAccountRecord(initialBalanceUsd, authReq.user!.id);
+      appendAuditLog({
+        actorUserId: authReq.user!.id,
+        actorEmail: authReq.user!.email,
+        actorRole: authReq.user!.role,
+        action: 'PAPER_ACCOUNT_RESET',
+        resourceType: 'PAPER_ACCOUNT',
+        outcome: 'ALLOWED',
+        ipAddress: getClientIp(req),
+        details: `Reset balance to $${account.initialBalanceUsd}`,
+      });
+      res.json({
+        account,
+        summary: computePaperAccountSummary(account),
+      });
+    }
+  );
 
   app.use('/api', (req, res) => {
     res.status(404).json({ error: `API endpoint không tồn tại: ${req.originalUrl}` });
   });
 
-  // Vite dev middleware or static production assets
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: {

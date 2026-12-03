@@ -25,6 +25,7 @@ import {
 } from '../src/engine/types';
 import { getAllLiveTicks } from './liveStream';
 import { fetchMacroContext } from './macroService';
+import { evaluateSymbolMicrostructure } from './microstructureService';
 import {
   fetchAllTickers,
   fetchGlobalOverview,
@@ -33,7 +34,7 @@ import {
   fetchOrderBookAndDerivatives,
   fetchPerpKlines,
 } from './marketService';
-import { getSignalCalibrationStats } from './storage';
+import { getSignalCalibrationStats, pushAlertWithCooldown } from './storage';
 
 const CORE_RADAR_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'];
 
@@ -232,6 +233,35 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
         perpSource: perpRes.source,
       });
 
+      const { microstructure, liquiditySweep } = evaluateSymbolMicrostructure({
+        symbol: sym,
+        orderBook: deriv.orderBook,
+        currentPrice: livePrice,
+        candles: syncedCandles,
+        liquidity,
+        cvdLiquidation: cvdOverview,
+      });
+
+      if (liquiditySweep.detected && liquiditySweep.strengthScore >= 68) {
+        pushAlertWithCooldown(
+          {
+            id: `ALT-SWEEP-${sym}-${liquiditySweep.direction}-${Date.now().toString(36)}`,
+            type: 'LIQUIDITY_SWEEP',
+            priority: liquiditySweep.strengthScore >= 78 ? 'KHẨN CẤP' : 'CAO',
+            symbol: sym,
+            title:
+              liquiditySweep.direction === 'BULLISH_REVERSAL'
+                ? `Quét Thanh khoản Đáy (${sym} Stop-Hunt LONG)`
+                : `Quét Thanh khoản Đỉnh (${sym} Stop-Hunt SHORT)`,
+            message: liquiditySweep.verdictVi,
+            timestamp: Date.now(),
+            acknowledged: false,
+            suggestedSide: liquiditySweep.direction === 'BULLISH_REVERSAL' ? 'LONG' : 'SHORT',
+          },
+          180_000
+        );
+      }
+
       const combinedQuality = {
         ...klinesRes.quality,
         completenessPct: Math.min(klinesRes.quality.completenessPct, tickerQuality.completenessPct),
@@ -252,6 +282,8 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
         macroContext,
         cvdLiquidation: cvdOverview,
         coinQuality: fullCoinQuality,
+        microstructure,
+        sweepSignal: liquiditySweep,
         verifiedBacktestSample: calStats.sampleSize,
         verifiedBacktestWinRate: calStats.winRatePct,
       });
@@ -271,14 +303,17 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
   }
 
   const dedupedJunk = [...new Set(junkFilteredSymbols)];
-  const summary = buildLiveRadarSummary(
-    timeframe,
-    candidates,
-    Date.now() - t0,
-    macroContext,
-    Date.now(),
-    { count: dedupedJunk.length, symbols: dedupedJunk.slice(0, 10) }
-  );
+  const summary: LiveSignalRadarResponse = {
+    ...buildLiveRadarSummary(
+      timeframe,
+      candidates,
+      Date.now() - t0,
+      macroContext,
+      Date.now(),
+      { count: dedupedJunk.length, symbols: dedupedJunk.slice(0, 10) }
+    ),
+    dataQuality: tickerQuality,
+  };
   radarCache.set(timeframe, summary);
   return summary;
 }

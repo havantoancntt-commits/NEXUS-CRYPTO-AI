@@ -5,10 +5,7 @@ import {
 } from '../src/engine/agentReconciliation';
 import { AGENTS_CATALOG } from '../src/engine/agentsCatalog';
 import { analyzeNewsHeadlinesSentiment } from '../src/engine/newsSentiment';
-import {
-  analyzeOrderBookMicrostructure,
-  OrderBookMicrostructureAnalysis,
-} from '../src/engine/orderbookDepth';
+import { OrderBookMicrostructureAnalysis } from '../src/engine/orderbookDepth';
 import { buildDeterministicSignal } from '../src/engine/signals';
 import {
   AgentId,
@@ -29,6 +26,7 @@ import {
   Timeframe,
 } from '../src/engine/types';
 import { buildCoinDeepDive } from './marketService';
+import { evaluateSymbolMicrostructure } from './microstructureService';
 import { fetchLiveOnChainFlow } from './onChainFlowService';
 import {
   getSignalCalibrationStats,
@@ -41,6 +39,9 @@ import {
   formatGeminiErrorVi,
   generateContentWithRetryFallback,
   getGeminiClient,
+  safeParseAiJson,
+  sanitizeAiString,
+  sanitizeAiStringArray,
 } from './geminiHelper';
 
 function buildDeterministicAgentReports(params: {
@@ -162,48 +163,76 @@ function buildDeterministicAgentReports(params: {
       invalidationCondition: 'Biến động vượt 2.5 độ lệch chuẩn làm lệch phân phối lợi suất.',
       dataAvailable: quant.sampleSize >= 15,
     },
-    {
-      agentId: 'AGENT_04_SMART_MONEY',
-      agentCode: 'AG-04',
-      agentName: mapDef('AGENT_04_SMART_MONEY').nameVi,
-      stance:
+    (() => {
+      const wp = microstructure.wallPersistence;
+      const sweep = microstructure.liquiditySweep;
+      let ag04Stance: AgentReport['stance'] =
         liquidity.liquiditySweep === 'SWEEP_LOW_BULLISH' ||
         (microstructure.available && microstructure.obiFullPct >= 60 && microstructure.micropriceSkewBps > 0.2)
           ? 'LONG'
           : liquidity.liquiditySweep === 'SWEEP_HIGH_BEARISH' ||
             (microstructure.available && microstructure.obiFullPct <= 40 && microstructure.micropriceSkewBps < -0.2)
           ? 'SHORT'
-          : 'WAIT',
-      confidence: microstructure.available ? 74 : 62,
-      thesis: microstructure.available
-        ? `Quét thanh khoản: ${liquidity.liquiditySweep} · Rủi ro bẫy: ${liquidity.trapRisk}. Sổ lệnh L2: ${microstructure.pressureLabel} (OBI ${microstructure.obiFullPct}%, Microprice skew ${microstructure.micropriceSkewBps >= 0 ? '+' : ''}${microstructure.micropriceSkewBps} bps).${
-            liqSummary?.available ? ` ${liqSummary.magnetSummaryVi}` : ''
-          }`
-        : `Quét thanh khoản: ${liquidity.liquiditySweep}. Rủi ro bẫy: ${liquidity.trapRisk}.${
-            liqSummary?.available ? ` ${liqSummary.magnetSummaryVi}` : ''
-          }`,
-      evidence: [
-        `Buy-side Pools: ${liquidity.buySidePools.map((v) => v.toFixed(2)).join(', ') || 'Chưa rõ'}`,
-        `Sell-side Pools: ${liquidity.sellSidePools.map((v) => v.toFixed(2)).join(', ') || 'Chưa rõ'}`,
-        ...(liqSummary?.nearestShortCluster || liqSummary?.nearestLongCluster
-          ? [
-              `Nam châm Thanh lý: Short ~${liqSummary.nearestShortCluster?.price ?? '—'} (${liqSummary.nearestShortCluster?.leverageTier ?? ''}) | Long ~${liqSummary.nearestLongCluster?.price ?? '—'} (${liqSummary.nearestLongCluster?.leverageTier ?? ''})`,
-            ]
-          : []),
-        ...(microstructure.available && microstructure.topBidWalls[0]
-          ? [
-              `Tường Bid L2: $${Math.round(microstructure.topBidWalls[0].notionalUsd / 1000)}K tại ${microstructure.topBidWalls[0].price} | Ask: $${Math.round((microstructure.topAskWalls[0]?.notionalUsd ?? 0) / 1000)}K tại ${microstructure.topAskWalls[0]?.price ?? '—'}`,
-            ]
-          : []),
-      ],
-      counterEvidence: [
-        microstructure.available
-          ? 'Tường lệnh Limit lớn có thể bị rút (Spoofing) khi giá tiến sát vùng thanh khoản.'
-          : 'Không suy diễn giao dịch tổ chức nếu không có dữ liệu Order Flow sâu hơn.',
-      ],
-      invalidationCondition: 'Giá đóng nến ngoài vùng Order Block hoặc tường thanh khoản L2 bị hấp thụ hoàn toàn.',
-      dataAvailable: true,
-    },
+          : 'WAIT';
+      if (sweep?.detected && sweep.strengthScore >= 65) {
+        ag04Stance = sweep.direction === 'BULLISH_REVERSAL' ? 'LONG' : 'SHORT';
+      }
+      if (wp?.available && wp.spoofingRiskScore >= 72) {
+        ag04Stance = 'WAIT';
+      }
+      const ag04Conf = Math.min(
+        88,
+        (microstructure.available ? 74 : 62) +
+          (sweep?.detected ? 8 : 0) +
+          (wp?.available && wp.dominantVerdict === 'HẤP THỤ THẬT' ? 5 : 0) -
+          (wp?.available && wp.spoofingRiskScore >= 65 ? 12 : 0)
+      );
+      return {
+        agentId: 'AGENT_04_SMART_MONEY' as const,
+        agentCode: 'AG-04',
+        agentName: mapDef('AGENT_04_SMART_MONEY').nameVi,
+        stance: ag04Stance,
+        confidence: Math.max(40, ag04Conf),
+        thesis: microstructure.available
+          ? `Quét thanh khoản: ${sweep?.detected ? sweep.verdictVi : liquidity.liquiditySweep} · Rủi ro bẫy: ${liquidity.trapRisk}. Sổ lệnh L2: ${microstructure.pressureLabel} (OBI ${microstructure.obiFullPct}%, Microprice skew ${microstructure.micropriceSkewBps >= 0 ? '+' : ''}${microstructure.micropriceSkewBps} bps).${
+              wp?.available ? ` Kiểm định L2: ${wp.dominantVerdict} (Hấp thụ ${wp.absorptionScore}/100 · Spoof ${wp.spoofingRiskScore}/100).` : ''
+            }${liqSummary?.available ? ` ${liqSummary.magnetSummaryVi}` : ''}`
+          : `Quét thanh khoản: ${liquidity.liquiditySweep}. Rủi ro bẫy: ${liquidity.trapRisk}.${
+              liqSummary?.available ? ` ${liqSummary.magnetSummaryVi}` : ''
+            }`,
+        evidence: [
+          `Buy-side Pools: ${liquidity.buySidePools.map((v) => v.toFixed(2)).join(', ') || 'Chưa rõ'}`,
+          `Sell-side Pools: ${liquidity.sellSidePools.map((v) => v.toFixed(2)).join(', ') || 'Chưa rõ'}`,
+          ...(sweep?.detected
+            ? [
+                `Stop-Hunt Sweep: ${sweep.direction} tại ${sweep.sweptLevelPrice} (Lực ${sweep.strengthScore}/100, Râu ${sweep.wickRecoveryPct}%)`,
+              ]
+            : []),
+          ...(wp?.available ? [wp.spoofAlertVi] : []),
+          ...(liqSummary?.nearestShortCluster || liqSummary?.nearestLongCluster
+            ? [
+                `Nam châm Thanh lý: Short ~${liqSummary.nearestShortCluster?.price ?? '—'} (${liqSummary.nearestShortCluster?.leverageTier ?? ''}) | Long ~${liqSummary.nearestLongCluster?.price ?? '—'} (${liqSummary.nearestLongCluster?.leverageTier ?? ''})`,
+              ]
+            : []),
+          ...(microstructure.available && microstructure.topBidWalls[0]
+            ? [
+                `Tường Bid L2: $${Math.round(microstructure.topBidWalls[0].notionalUsd / 1000)}K tại ${microstructure.topBidWalls[0].price} | Ask: $${Math.round((microstructure.topAskWalls[0]?.notionalUsd ?? 0) / 1000)}K tại ${microstructure.topAskWalls[0]?.price ?? '—'}`,
+              ]
+            : []),
+        ],
+        counterEvidence: [
+          wp?.available && wp.spoofingRiskScore >= 55
+            ? wp.spoofAlertVi
+            : microstructure.available
+            ? 'Tường lệnh Limit lớn có thể bị rút (Spoofing) khi giá tiến sát vùng thanh khoản.'
+            : 'Không suy diễn giao dịch tổ chức nếu không có dữ liệu Order Flow sâu hơn.',
+        ],
+        invalidationCondition: sweep?.detected
+          ? `Giá đóng nến vượt mức vô hiệu Stop-Hunt (${sweep.invalidationPrice}) hoặc tường hấp thụ bị xuyên thủng.`
+          : 'Giá đóng nến ngoài vùng Order Block hoặc tường thanh khoản L2 bị hấp thụ hoàn toàn.',
+        dataAvailable: true,
+      };
+    })(),
     {
       agentId: 'AGENT_05_DERIVATIVES',
       agentCode: 'AG-05',
@@ -418,14 +447,25 @@ function buildDeterministicAgentReports(params: {
       agentCode: 'AG-12',
       agentName: mapDef('AGENT_12_CONTRARIAN').nameVi,
       stance: techStance === 'LONG' ? 'SHORT' : techStance === 'SHORT' ? 'LONG' : 'WAIT',
-      confidence: 64,
+      confidence:
+        microstructure.wallPersistence?.spoofingRiskScore && microstructure.wallPersistence.spoofingRiskScore >= 60
+          ? 74
+          : 64,
       thesis:
-        techStance === 'LONG'
+        microstructure.wallPersistence?.spoofingRiskScore && microstructure.wallPersistence.spoofingRiskScore >= 60
+          ? `Cảnh báo tường ảo L2 Spoofing (${microstructure.wallPersistence.spoofingRiskScore}/100): ${microstructure.wallPersistence.spoofAlertVi}`
+          : techStance === 'LONG'
           ? `Phản biện kịch bản LONG: giá đối mặt vùng thanh khoản bán ${liquidity.buySidePools[0]?.toFixed(2) ?? 'kháng cự'}, nguy cơ ${liquidity.trapRisk}.`
           : techStance === 'SHORT'
           ? `Phản biện kịch bản SHORT: vùng cầu ${liquidity.sellSidePools[0]?.toFixed(2) ?? 'hỗ trợ'} có thể kích hoạt Short Squeeze.`
           : 'Thị trường nhiễu; đứng ngoài bảo toàn vốn là lựa chọn hợp lý nhất.',
-      evidence: [`ATR%: ${primaryTech.atrPct.toFixed(2)}%`, `Mean Reversion Z-Score: ${quant.meanReversionZScore}`],
+      evidence: [
+        `ATR%: ${primaryTech.atrPct.toFixed(2)}%`,
+        `Mean Reversion Z-Score: ${quant.meanReversionZScore}`,
+        ...(microstructure.liquiditySweep?.detected
+          ? [`Sweep detector: ${microstructure.liquiditySweep.direction} (${microstructure.liquiditySweep.strengthScore}/100)`]
+          : []),
+      ],
       counterEvidence: ['Nếu động lượng vượt trội kèm khối lượng lớn, phe phản biện phải nhượng bộ.'],
       invalidationCondition: 'Giá vượt vùng thanh khoản đối nghịch với volume đột biến.',
       dataAvailable: true,
@@ -470,7 +510,13 @@ function buildDeterministicAgentReports(params: {
       stance: riskGateVerdict === 'KHÔNG GIAO DỊCH' || riskGateVerdict === 'TẠM DỪNG PHÂN TÍCH' ? 'VETO' : 'WAIT',
       confidence: 82,
       thesis: `Phán quyết Risk Gate: ${riskGateVerdict}. ${riskGateNotes}`,
-      evidence: [`ATR%: ${primaryTech.atrPct.toFixed(2)}%`, `Trạng thái dữ liệu: ${ticker.price > 0 ? 'Hợp lệ' : 'Lỗi'}`],
+      evidence: [
+        `ATR%: ${primaryTech.atrPct.toFixed(2)}%`,
+        `Trạng thái dữ liệu: ${ticker.price > 0 ? 'Hợp lệ' : 'Lỗi'}`,
+        ...(microstructure.wallPersistence?.available
+          ? [`L2 Persistence: ${microstructure.wallPersistence.dominantVerdict} (Spoof ${microstructure.wallPersistence.spoofingRiskScore}/100)`]
+          : []),
+      ],
       counterEvidence: ['Quyền phủ quyết của Risk Gate là tối cao để bảo vệ Drawdown.'],
       invalidationCondition: 'Chỉ mở khóa khi R:R >= 1.5 và biến động trong ngưỡng an toàn.',
       dataAvailable: true,
@@ -515,7 +561,17 @@ export async function runMultiAgentAnalysis(params: {
     relevantNews,
     dataQuality,
   } = deep;
-  const microstructure = analyzeOrderBookMicrostructure(deep.orderBook, ticker.price);
+  const microstructure =
+    deep.microstructure ??
+    evaluateSymbolMicrostructure({
+      symbol: ticker.symbol,
+      orderBook: deep.orderBook,
+      currentPrice: ticker.price,
+      candles: deep.candles,
+      liquidity,
+      cvdLiquidation,
+    }).microstructure;
+  const liquiditySweep = microstructure.liquiditySweep ?? null;
 
   const calibration = getSignalCalibrationStats();
   const baseReports = buildDeterministicAgentReports({
@@ -558,6 +614,8 @@ export async function runMultiAgentAnalysis(params: {
           macroContext,
           cvdLiquidation,
           coinQuality: deep.coinQuality,
+          microstructure,
+          sweepSignal: liquiditySweep,
           verifiedBacktestSample: calibration.sampleSize,
           verifiedBacktestWinRate: calibration.winRatePct,
         })
@@ -652,6 +710,22 @@ export async function runMultiAgentAnalysis(params: {
           topBidWall: microstructure.topBidWalls[0] ?? null,
           topAskWall: microstructure.topAskWalls[0] ?? null,
           pressureLabel: microstructure.pressureLabel,
+          wallPersistence: microstructure.wallPersistence
+            ? {
+                verdict: microstructure.wallPersistence.dominantVerdict,
+                absorptionScore: microstructure.wallPersistence.absorptionScore,
+                spoofingRiskScore: microstructure.wallPersistence.spoofingRiskScore,
+                alert: microstructure.wallPersistence.spoofAlertVi,
+              }
+            : null,
+          liquiditySweep: liquiditySweep?.detected
+            ? {
+                direction: liquiditySweep.direction,
+                strengthScore: liquiditySweep.strengthScore,
+                sweptLevelPrice: liquiditySweep.sweptLevelPrice,
+                verdict: liquiditySweep.verdictVi,
+              }
+            : null,
         }
       : null,
     liveOnChainFlow: onChainFlow
@@ -790,23 +864,30 @@ QUY TẮC BẮT BUỘC:
       thinkingLevelUsed = aiCall.thinkingLevelUsed;
 
       const rawText = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(rawText) as {
-        finalDirection?: SignalDirection;
-        mainThesisVi?: string;
-        contrarianThesisVi?: string;
-        agreeingCount?: number;
-        opposingCount?: number;
-        confirmationConditions?: string[];
-        invalidationConditions?: string[];
-        unresolvedRisks?: string[];
-        rounds?: Array<{
-          roundNumber: number;
-          titleVi: string;
-          summary: string;
-          conflicts?: Array<{ topic: string; sideA: string; sideB: string; severity: 'CAO' | 'TRUNG BÌNH' | 'THẤP' }>;
-          entries?: Array<{ agentCode: string; agentName: string; action: string; argument: string }>;
-        }>;
-      };
+      const rawObj = safeParseAiJson(rawText);
+      if (!rawObj) {
+        throw new Error('Malformed JSON payload from Gemini agent coordinator');
+      }
+
+      const allowedDirs: SignalDirection[] = ['LONG', 'SHORT', 'WAIT', 'NO TRADE'];
+      const candidateDir =
+        typeof rawObj.finalDirection === 'string' &&
+        allowedDirs.includes(rawObj.finalDirection.toUpperCase() as SignalDirection)
+          ? (rawObj.finalDirection.toUpperCase() as SignalDirection)
+          : undefined;
+      const mainThesisVi = sanitizeAiString(rawObj.mainThesisVi, 600);
+      const contrarianThesisVi = sanitizeAiString(rawObj.contrarianThesisVi, 600);
+      const agreeingCount =
+        typeof rawObj.agreeingCount === 'number' && Number.isFinite(rawObj.agreeingCount)
+          ? Math.max(0, Math.min(15, Math.round(rawObj.agreeingCount)))
+          : undefined;
+      const opposingCount =
+        typeof rawObj.opposingCount === 'number' && Number.isFinite(rawObj.opposingCount)
+          ? Math.max(0, Math.min(15, Math.round(rawObj.opposingCount)))
+          : undefined;
+      const confirmationConditions = sanitizeAiStringArray(rawObj.confirmationConditions, 6, 220);
+      const invalidationConditions = sanitizeAiStringArray(rawObj.invalidationConditions, 6, 220);
+      const sanitizedUnresolvedRisks = sanitizeAiStringArray(rawObj.unresolvedRisks, 8, 240);
 
       aiEngine = 'GEMINI_MULTI_AGENT';
       aiStatusMessage = `Đã hoàn tất điều phối Gemini Multi-Agent (${modelUsed}${
@@ -827,38 +908,63 @@ QUY TẮC BẮT BUỘC:
         macroContext,
         cvdLiquidation,
         coinQuality: deep.coinQuality,
+        microstructure,
+        sweepSignal: liquiditySweep,
         verifiedBacktestSample: calibration.sampleSize,
         verifiedBacktestWinRate: calibration.winRatePct,
-        aiDirectionOverride: parsed.finalDirection,
-        aiMainThesis: parsed.mainThesisVi,
-        aiContrarianThesis: parsed.contrarianThesisVi,
-        aiAgreeingAgents: parsed.agreeingCount,
-        aiOpposingAgents: parsed.opposingCount,
-        aiConfirmations: parsed.confirmationConditions,
-        aiInvalidations: parsed.invalidationConditions,
+        aiDirectionOverride: candidateDir,
+        aiMainThesis: mainThesisVi,
+        aiContrarianThesis: contrarianThesisVi,
+        aiAgreeingAgents: agreeingCount,
+        aiOpposingAgents: opposingCount,
+        aiConfirmations: confirmationConditions,
+        aiInvalidations: invalidationConditions,
       });
 
-      unresolvedRisks = parsed.unresolvedRisks ?? [];
-      if (Array.isArray(parsed.rounds) && parsed.rounds.length > 0) {
-        rounds = parsed.rounds.map((r) => ({
-          roundNumber: r.roundNumber,
-          titleVi: r.titleVi,
-          timestamp: Date.now(),
-          participants: (r.entries || []).map((e) => e.agentCode),
-          summary: r.summary,
-          conflicts: (r.conflicts || []).map((c) => ({
-            topic: c.topic,
-            sideA: c.sideA,
-            sideB: c.sideB,
-            severity: c.severity === 'CAO' || c.severity === 'THẤP' ? c.severity : 'TRUNG BÌNH',
-          })),
-          entries: (r.entries || []).map((e) => ({
-            agentCode: e.agentCode,
-            agentName: e.agentName,
-            action: e.action,
-            argument: e.argument,
-          })),
-        }));
+      unresolvedRisks = sanitizedUnresolvedRisks ?? [];
+      if (Array.isArray(rawObj.rounds) && rawObj.rounds.length > 0) {
+        rounds = rawObj.rounds
+          .slice(0, 10)
+          .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+          .map((r, idx) => {
+            const rawEntries = Array.isArray(r.entries) ? r.entries : [];
+            const entries = rawEntries
+              .slice(0, 15)
+              .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+              .map((e) => ({
+                agentCode: sanitizeAiString(e.agentCode, 20) || 'AG',
+                agentName: sanitizeAiString(e.agentName, 80) || 'Agent',
+                action: sanitizeAiString(e.action, 40) || 'WAIT',
+                argument: sanitizeAiString(e.argument, 400) || '',
+              }));
+
+            const rawConflicts = Array.isArray(r.conflicts) ? r.conflicts : [];
+            const conflicts = rawConflicts
+              .slice(0, 6)
+              .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+              .map((c) => {
+                const sev = c.severity === 'CAO' || c.severity === 'THẤP' ? c.severity : 'TRUNG BÌNH';
+                return {
+                  topic: sanitizeAiString(c.topic, 140) || 'Xung đột dữ liệu',
+                  sideA: sanitizeAiString(c.sideA, 220) || '',
+                  sideB: sanitizeAiString(c.sideB, 220) || '',
+                  severity: sev as 'CAO' | 'TRUNG BÌNH' | 'THẤP',
+                };
+              });
+
+            return {
+              roundNumber:
+                typeof r.roundNumber === 'number' && Number.isFinite(r.roundNumber)
+                  ? Math.max(1, Math.min(12, Math.round(r.roundNumber)))
+                  : idx + 1,
+              titleVi: sanitizeAiString(r.titleVi, 120) || `Vòng ${idx + 1}`,
+              timestamp: Date.now(),
+              participants: entries.map((e) => e.agentCode),
+              summary: sanitizeAiString(r.summary, 400) || '',
+              conflicts,
+              entries,
+            };
+          });
       }
     } catch (err) {
       aiEngine = 'LOCAL_QUANT_FALLBACK';

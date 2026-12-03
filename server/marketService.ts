@@ -38,6 +38,7 @@ import {
 } from '../src/engine/types';
 import { getAllLiveTicks, getStreamHealth } from './liveStream';
 import { fetchMacroContext, getMacroServiceTelemetry } from './macroService';
+import { evaluateSymbolMicrostructure } from './microstructureService';
 
 interface CacheEntry<T> {
   data: T;
@@ -894,10 +895,14 @@ export async function fetchPerpKlines(
   }
 }
 
-export async function fetchOrderBookAndDerivatives(symbol: string, currentPrice: number) {
+export async function fetchOrderBookAndDerivatives(
+  symbol: string,
+  currentPrice: number,
+  cacheTtlMs = 15_000
+) {
   const safeSym = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
   const key = `deriv:${safeSym}`;
-  const { entry } = await fetchWithSWR(key, 15_000, 60_000, async () => {
+  const { entry } = await fetchWithSWR(key, cacheTtlMs, 60_000, async () => {
     const t0 = Date.now();
     const [depthRes, bybitBookRes, oiRes, lsRes, takerRes, bybitLinRes] = await Promise.allSettled([
       fetchJsonWithTimeout<{ bids: [string, string][]; asks: [string, string][] }>(
@@ -1601,6 +1606,15 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
     streamMode: tickerQuality.streamMode,
   };
 
+  const { microstructure, liquiditySweep } = evaluateSymbolMicrostructure({
+    symbol: safeSym,
+    orderBook: deriv.orderBook,
+    currentPrice: price,
+    candles: syncedCandles,
+    liquidity,
+    cvdLiquidation,
+  });
+
   const preliminarySignal = buildDeterministicSignal({
     ticker,
     timeframe,
@@ -1613,6 +1627,8 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
     macroContext,
     cvdLiquidation,
     coinQuality,
+    microstructure,
+    sweepSignal: liquiditySweep,
   });
 
   const relevantNews = news
@@ -1627,6 +1643,7 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
     higherTimeframe: higherTf,
     candles: syncedCandles,
     orderBook: deriv.orderBook,
+    microstructure,
     primaryTech,
     higherTech,
     quant,

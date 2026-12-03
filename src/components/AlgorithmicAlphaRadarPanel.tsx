@@ -47,7 +47,7 @@ export const AlgorithmicAlphaRadarPanel: React.FC<AlgorithmicAlphaRadarPanelProp
     <section
       data-testid="algo-alpha-panel"
       aria-label={t('Radar Thuật toán Định lượng Đa tài sản', 'Multi-Asset Quantitative Algorithm Radar')}
-      className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-3"
+      className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-3 min-w-0 max-w-full overflow-hidden"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-3">
         <div>

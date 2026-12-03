@@ -1,5 +1,6 @@
-import fs from 'fs';
-import path from 'path';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   closeOrCancelPaperOrderPure,
   createPaperOrder,
@@ -17,6 +18,7 @@ import {
 } from '../src/engine/signalLifecycle';
 import {
   AlertEvent,
+  BacktestResult,
   DebateSession,
   PaperAccountState,
   PaperOrder,
@@ -24,64 +26,190 @@ import {
   PriceAlertRule,
   TradingSignal,
 } from '../src/engine/types';
+import {
+  AuditLogEntry,
+  AuthUser,
+  constantTimeCompare,
+  getAdminEnvPasscode,
+  hashPassword,
+  KillSwitchState,
+  sanitizeEmail,
+  sanitizeText,
+  signSessionToken,
+  StoredUserRecord,
+  UserRole,
+  verifyPassword,
+  verifySessionToken,
+} from './securityCore';
+
+export interface UserWorkspace {
+  portfolio: PortfolioPosition[];
+  accountEquityUsd: number;
+  paperAccount: PaperAccountState;
+  alerts: AlertEvent[];
+  priceAlertRules: PriceAlertRule[];
+  backtestResults: Array<{
+    id: string;
+    symbol: string;
+    timeframe: string;
+    strategy: string;
+    totalReturnPct: number;
+    sharpeRatio: number;
+    maxDrawdownPct: number;
+    winRatePct: number;
+    totalTrades: number;
+    createdAt: number;
+  }>;
+}
+
+interface SessionRecord {
+  sessionId: string;
+  userId: string;
+  createdAt: number;
+  expiresAt: number;
+  revoked: boolean;
+}
 
 interface NexusStore {
   signals: TradingSignal[];
   debates: DebateSession[];
-  portfolio: PortfolioPosition[];
-  alerts: AlertEvent[];
-  priceAlertRules: PriceAlertRule[];
-  accountEquityUsd: number;
-  paperAccount: PaperAccountState;
+  usersById: Record<string, StoredUserRecord>;
+  sessionsById: Record<string, SessionRecord>;
+  userWorkspaces: Record<string, UserWorkspace>;
+  globalAlerts: AlertEvent[];
+  killSwitch: KillSwitchState;
+  auditLogs: AuditLogEntry[];
+  // Legacy top-level fields kept only for backward migration from pre-2.0 single-tenant JSON
+  portfolio?: PortfolioPosition[];
+  alerts?: AlertEvent[];
+  priceAlertRules?: PriceAlertRule[];
+  accountEquityUsd?: number;
+  paperAccount?: PaperAccountState;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const STORE_PATH = path.join(DATA_DIR, 'nexus-store.json');
+const STORE_PATH = process.env.NEXUS_STORE_PATH?.trim()
+  ? path.resolve(process.env.NEXUS_STORE_PATH.trim())
+  : path.join(path.resolve(process.cwd(), 'data'), 'nexus-store.json');
+const DATA_DIR = path.dirname(STORE_PATH);
+const DEFAULT_WORKSPACE_ID = 'legacy-default';
 
-const DEFAULT_PAPER_ACCOUNT: PaperAccountState = {
-  balanceUsd: 10000,
-  initialBalanceUsd: 10000,
-  orders: [],
-};
+function createEmptyWorkspace(): UserWorkspace {
+  return {
+    portfolio: [],
+    accountEquityUsd: 10000,
+    paperAccount: {
+      balanceUsd: 10000,
+      initialBalanceUsd: 10000,
+      orders: [],
+    },
+    alerts: [],
+    priceAlertRules: [],
+    backtestResults: [],
+  };
+}
 
-const DEFAULT_STORE: NexusStore = {
-  signals: [],
-  debates: [],
-  portfolio: [],
-  alerts: [],
-  priceAlertRules: [],
-  accountEquityUsd: 10000,
-  paperAccount: { ...DEFAULT_PAPER_ACCOUNT },
+const DEFAULT_KILL_SWITCH: KillSwitchState = {
+  enabled: false,
+  reason: '',
+  updatedBy: null,
+  updatedAt: null,
+  maxDailyLossPct: 5,
+  maxPortfolioDrawdownPct: 15,
+  maxTotalExposureRatio: 3,
 };
 
 let memoryStore: NexusStore | null = null;
 let lastDiskFlushAt = 0;
+let writeInProgress = false;
+
+function normalizeWorkspace(raw?: Partial<UserWorkspace>): UserWorkspace {
+  const base = createEmptyWorkspace();
+  if (!raw || typeof raw !== 'object') return base;
+  const rawPaper = raw.paperAccount;
+  return {
+    portfolio: Array.isArray(raw.portfolio) ? raw.portfolio : [],
+    accountEquityUsd:
+      typeof raw.accountEquityUsd === 'number' && Number.isFinite(raw.accountEquityUsd) && raw.accountEquityUsd > 0
+        ? raw.accountEquityUsd
+        : 10000,
+    paperAccount:
+      rawPaper && typeof rawPaper.balanceUsd === 'number' && Array.isArray(rawPaper.orders)
+        ? rawPaper
+        : base.paperAccount,
+    alerts: Array.isArray(raw.alerts) ? raw.alerts : [],
+    priceAlertRules: Array.isArray(raw.priceAlertRules) ? raw.priceAlertRules : [],
+    backtestResults: Array.isArray(raw.backtestResults) ? raw.backtestResults : [],
+  };
+}
 
 function readStore(): NexusStore {
   if (memoryStore) return memoryStore;
   try {
     if (!fs.existsSync(STORE_PATH)) {
-      memoryStore = { ...DEFAULT_STORE, priceAlertRules: [], paperAccount: { ...DEFAULT_PAPER_ACCOUNT, orders: [] } };
+      memoryStore = {
+        signals: [],
+        debates: [],
+        usersById: {},
+        sessionsById: {},
+        userWorkspaces: {},
+        globalAlerts: [],
+        killSwitch: { ...DEFAULT_KILL_SWITCH },
+        auditLogs: [],
+      };
       return memoryStore;
     }
     const raw = fs.readFileSync(STORE_PATH, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<NexusStore>;
-    const rawPaper = parsed.paperAccount;
+
+    const userWorkspaces: Record<string, UserWorkspace> = {};
+    if (parsed.userWorkspaces && typeof parsed.userWorkspaces === 'object') {
+      for (const [uid, ws] of Object.entries(parsed.userWorkspaces)) {
+        userWorkspaces[uid] = normalizeWorkspace(ws);
+      }
+    }
+
+    // One-time safe migration if pre-2.0 store had top-level data
+    const hasLegacyTopLevel =
+      (Array.isArray(parsed.portfolio) && parsed.portfolio.length > 0) ||
+      (Array.isArray(parsed.priceAlertRules) && parsed.priceAlertRules.length > 0) ||
+      (parsed.paperAccount && Array.isArray(parsed.paperAccount.orders) && parsed.paperAccount.orders.length > 0);
+    if (hasLegacyTopLevel && !userWorkspaces[DEFAULT_WORKSPACE_ID]) {
+      userWorkspaces[DEFAULT_WORKSPACE_ID] = normalizeWorkspace({
+        portfolio: parsed.portfolio,
+        accountEquityUsd: parsed.accountEquityUsd,
+        paperAccount: parsed.paperAccount,
+        alerts: parsed.alerts,
+        priceAlertRules: parsed.priceAlertRules,
+      });
+    }
+
     memoryStore = {
       signals: Array.isArray(parsed.signals) ? parsed.signals : [],
       debates: Array.isArray(parsed.debates) ? parsed.debates : [],
-      portfolio: Array.isArray(parsed.portfolio) ? parsed.portfolio : [],
-      alerts: Array.isArray(parsed.alerts) ? parsed.alerts : [],
-      priceAlertRules: Array.isArray(parsed.priceAlertRules) ? parsed.priceAlertRules : [],
-      accountEquityUsd: typeof parsed.accountEquityUsd === 'number' ? parsed.accountEquityUsd : 10000,
-      paperAccount:
-        rawPaper && typeof rawPaper.balanceUsd === 'number' && Array.isArray(rawPaper.orders)
-          ? rawPaper
-          : { ...DEFAULT_PAPER_ACCOUNT, orders: [] },
+      usersById:
+        parsed.usersById && typeof parsed.usersById === 'object' ? parsed.usersById : {},
+      sessionsById:
+        parsed.sessionsById && typeof parsed.sessionsById === 'object' ? parsed.sessionsById : {},
+      userWorkspaces,
+      globalAlerts: Array.isArray(parsed.globalAlerts) ? parsed.globalAlerts : [],
+      killSwitch:
+        parsed.killSwitch && typeof parsed.killSwitch === 'object'
+          ? { ...DEFAULT_KILL_SWITCH, ...parsed.killSwitch }
+          : { ...DEFAULT_KILL_SWITCH },
+      auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
     };
     return memoryStore;
   } catch {
-    memoryStore = { ...DEFAULT_STORE, priceAlertRules: [], paperAccount: { ...DEFAULT_PAPER_ACCOUNT, orders: [] } };
+    memoryStore = {
+      signals: [],
+      debates: [],
+      usersById: {},
+      sessionsById: {},
+      userWorkspaces: {},
+      globalAlerts: [],
+      killSwitch: { ...DEFAULT_KILL_SWITCH },
+      auditLogs: [],
+    };
     return memoryStore;
   }
 }
@@ -90,13 +218,328 @@ function writeStore(store: NexusStore, immediate = true) {
   memoryStore = store;
   const now = Date.now();
   if (!immediate && now - lastDiskFlushAt < 8000) return;
-  lastDiskFlushAt = now;
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (writeInProgress) return;
+  writeInProgress = true;
+  try {
+    lastDiskFlushAt = now;
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmp = `${STORE_PATH}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf-8');
+    fs.renameSync(tmp, STORE_PATH);
+  } finally {
+    writeInProgress = false;
   }
-  const tmp = `${STORE_PATH}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf-8');
-  fs.renameSync(tmp, STORE_PATH);
+}
+
+function getOrCreateWorkspace(store: NexusStore, userId: string): UserWorkspace {
+  const safeId = userId || DEFAULT_WORKSPACE_ID;
+  if (!store.userWorkspaces[safeId]) {
+    store.userWorkspaces[safeId] = createEmptyWorkspace();
+  }
+  return store.userWorkspaces[safeId];
+}
+
+function toPublicUser(record: StoredUserRecord): AuthUser {
+  return {
+    id: record.id,
+    email: record.email,
+    displayName: record.displayName,
+    role: record.role,
+    createdAt: record.createdAt,
+  };
+}
+
+function pruneExpiredSessions(store: NexusStore) {
+  const now = Date.now();
+  for (const [sid, rec] of Object.entries(store.sessionsById)) {
+    if (rec.revoked || rec.expiresAt < now) {
+      delete store.sessionsById[sid];
+    }
+  }
+}
+
+export function resetInMemoryStoreForTests(customDataDir?: string) {
+  memoryStore = null;
+  lastDiskFlushAt = 0;
+  if (customDataDir && fs.existsSync(STORE_PATH)) {
+    // Only memory reset; tests can also pass clean objects via storage API
+  }
+}
+
+export function getStorageAdapterStatus() {
+  const hasDatabaseUrl = Boolean(process.env.DATABASE_URL?.trim());
+  return {
+    adapterMode: hasDatabaseUrl ? 'POSTGRES_CONFIGURED_ADAPTER' : 'FILESYSTEM_EPHEMERAL',
+    isDurableProductionDb: hasDatabaseUrl,
+    schemaFile: 'db/schema.sql',
+    storeFile: hasDatabaseUrl ? null : 'data/nexus-store.json',
+    warning: hasDatabaseUrl
+      ? null
+      : 'Running on local ephemeral JSON store (data/nexus-store.json). Configure DATABASE_URL for durable PostgreSQL/Supabase persistence across cloud restarts.',
+  };
+}
+
+export function getAuthBootstrapStatus() {
+  const store = readStore();
+  const users = Object.values(store.usersById);
+  const adminCount = users.filter((u) => u.role === 'ADMIN' && u.isActive).length;
+  const envPasscodeSet = Boolean(getAdminEnvPasscode());
+  return {
+    adminClaimed: adminCount > 0,
+    envPasscodeConfigured: envPasscodeSet,
+    totalUsers: users.length,
+    storage: getStorageAdapterStatus(),
+  };
+}
+
+export function claimAdminAccount(input: {
+  email: string;
+  displayName?: string;
+  password: string;
+  passcode?: string;
+}): { user?: AuthUser; token?: string; expiresAt?: number; error?: string; statusCode?: number } {
+  const store = readStore();
+  const existingAdmin = Object.values(store.usersById).find((u) => u.role === 'ADMIN' && u.isActive);
+  if (existingAdmin) {
+    return {
+      error: 'Administrator account is already claimed. Please sign in with existing credentials.',
+      statusCode: 403,
+    };
+  }
+
+  const configuredPasscode = getAdminEnvPasscode();
+  if (configuredPasscode) {
+    const provided = typeof input.passcode === 'string' ? input.passcode.trim() : '';
+    if (!provided || !constantTimeCompare(provided, configuredPasscode)) {
+      return { error: 'Invalid server ADMIN_PASSCODE.', statusCode: 403 };
+    }
+  }
+
+  const email = sanitizeEmail(input.email);
+  if (!email) return { error: 'Invalid email address format.', statusCode: 400 };
+  if (typeof input.password !== 'string' || input.password.length < 8 || input.password.length > 128) {
+    return { error: 'Password must be between 8 and 128 characters.', statusCode: 400 };
+  }
+
+  const dup = Object.values(store.usersById).find((u) => u.email === email);
+  if (dup) {
+    return { error: 'Email is already registered.', statusCode: 409 };
+  }
+
+  const id = `usr-${crypto.randomUUID()}`;
+  const displayName = sanitizeText(input.displayName || 'Principal Admin', 48) || 'Principal Admin';
+  const record: StoredUserRecord = {
+    id,
+    email,
+    displayName,
+    passwordHash: hashPassword(input.password),
+    role: 'ADMIN',
+    isActive: true,
+    createdAt: new Date().toISOString(),
+  };
+
+  store.usersById[id] = record;
+  // Inherit pre-2.0 workspace if one existed, otherwise fresh isolated workspace
+  if (store.userWorkspaces[DEFAULT_WORKSPACE_ID] && !store.userWorkspaces[id]) {
+    store.userWorkspaces[id] = store.userWorkspaces[DEFAULT_WORKSPACE_ID];
+    delete store.userWorkspaces[DEFAULT_WORKSPACE_ID];
+  } else {
+    getOrCreateWorkspace(store, id);
+  }
+
+  pruneExpiredSessions(store);
+  const sessionId = `ses-${crypto.randomUUID()}`;
+  const publicUser = toPublicUser(record);
+  const { token, expiresAt } = signSessionToken(publicUser, sessionId);
+  store.sessionsById[sessionId] = {
+    sessionId,
+    userId: id,
+    createdAt: Date.now(),
+    expiresAt,
+    revoked: false,
+  };
+  writeStore(store, true);
+  return { user: publicUser, token, expiresAt };
+}
+
+export function registerTraderAccount(input: {
+  email: string;
+  displayName?: string;
+  password: string;
+  requestedRole?: string; // explicitly ignored to prevent privilege escalation
+}): { user?: AuthUser; token?: string; expiresAt?: number; error?: string; statusCode?: number } {
+  const store = readStore();
+  const email = sanitizeEmail(input.email);
+  if (!email) return { error: 'Invalid email address format.', statusCode: 400 };
+  if (typeof input.password !== 'string' || input.password.length < 8 || input.password.length > 128) {
+    return { error: 'Password must be between 8 and 128 characters.', statusCode: 400 };
+  }
+  const dup = Object.values(store.usersById).find((u) => u.email === email);
+  if (dup) return { error: 'Email is already registered.', statusCode: 409 };
+
+  const id = `usr-${crypto.randomUUID()}`;
+  const displayName = sanitizeText(input.displayName || email.split('@')[0], 48) || 'Trader';
+  // Strictly enforce least-privilege role TRADER regardless of client input
+  const assignedRole: UserRole = 'TRADER';
+  const record: StoredUserRecord = {
+    id,
+    email,
+    displayName,
+    passwordHash: hashPassword(input.password),
+    role: assignedRole,
+    isActive: true,
+    createdAt: new Date().toISOString(),
+  };
+
+  store.usersById[id] = record;
+  getOrCreateWorkspace(store, id);
+  pruneExpiredSessions(store);
+
+  const sessionId = `ses-${crypto.randomUUID()}`;
+  const publicUser = toPublicUser(record);
+  const { token, expiresAt } = signSessionToken(publicUser, sessionId);
+  store.sessionsById[sessionId] = {
+    sessionId,
+    userId: id,
+    createdAt: Date.now(),
+    expiresAt,
+    revoked: false,
+  };
+  writeStore(store, true);
+  return { user: publicUser, token, expiresAt };
+}
+
+export function loginAccount(input: {
+  email: string;
+  password: string;
+}): { user?: AuthUser; token?: string; expiresAt?: number; error?: string; statusCode?: number } {
+  const store = readStore();
+  const email = sanitizeEmail(input.email);
+  if (!email || typeof input.password !== 'string') {
+    return { error: 'Invalid email or password.', statusCode: 401 };
+  }
+  const record = Object.values(store.usersById).find((u) => u.email === email);
+  if (!record || !record.isActive || !verifyPassword(input.password, record.passwordHash)) {
+    return { error: 'Invalid email or password.', statusCode: 401 };
+  }
+
+  getOrCreateWorkspace(store, record.id);
+  pruneExpiredSessions(store);
+  const sessionId = `ses-${crypto.randomUUID()}`;
+  const publicUser = toPublicUser(record);
+  const { token, expiresAt } = signSessionToken(publicUser, sessionId);
+  store.sessionsById[sessionId] = {
+    sessionId,
+    userId: record.id,
+    createdAt: Date.now(),
+    expiresAt,
+    revoked: false,
+  };
+  writeStore(store, true);
+  return { user: publicUser, token, expiresAt };
+}
+
+export function resolveAuthenticatedSession(token: string): { user: AuthUser; sessionId: string } | null {
+  const decoded = verifySessionToken(token);
+  if (!decoded) return null;
+  const store = readStore();
+  const session = store.sessionsById[decoded.sid];
+  if (!session || session.revoked || session.expiresAt < Date.now()) return null;
+  const record = store.usersById[decoded.uid];
+  if (!record || !record.isActive) return null;
+  return { user: toPublicUser(record), sessionId: session.sessionId };
+}
+
+export function revokeSession(sessionId: string): void {
+  const store = readStore();
+  if (store.sessionsById[sessionId]) {
+    store.sessionsById[sessionId].revoked = true;
+    delete store.sessionsById[sessionId];
+    writeStore(store, true);
+  }
+}
+
+export function getKillSwitchState(): KillSwitchState {
+  return { ...readStore().killSwitch };
+}
+
+export function setKillSwitchState(
+  patch: Partial<KillSwitchState>,
+  actor: AuthUser
+): KillSwitchState {
+  const store = readStore();
+  const current = store.killSwitch;
+  const next: KillSwitchState = {
+    enabled: typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
+    reason:
+      patch.reason !== undefined
+        ? sanitizeText(patch.reason, 180)
+        : current.reason,
+    updatedBy: actor.email,
+    updatedAt: new Date().toISOString(),
+    maxDailyLossPct:
+      typeof patch.maxDailyLossPct === 'number' && Number.isFinite(patch.maxDailyLossPct)
+        ? Math.min(50, Math.max(0.5, patch.maxDailyLossPct))
+        : current.maxDailyLossPct,
+    maxPortfolioDrawdownPct:
+      typeof patch.maxPortfolioDrawdownPct === 'number' && Number.isFinite(patch.maxPortfolioDrawdownPct)
+        ? Math.min(80, Math.max(1, patch.maxPortfolioDrawdownPct))
+        : current.maxPortfolioDrawdownPct,
+    maxTotalExposureRatio:
+      typeof patch.maxTotalExposureRatio === 'number' && Number.isFinite(patch.maxTotalExposureRatio)
+        ? Math.min(20, Math.max(0.5, patch.maxTotalExposureRatio))
+        : current.maxTotalExposureRatio,
+  };
+  store.killSwitch = next;
+  writeStore(store, true);
+  return { ...next };
+}
+
+export function appendAuditLog(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): AuditLogEntry {
+  const store = readStore();
+  const full: AuditLogEntry = {
+    id: `AUD-${crypto.randomUUID().slice(0, 12).toUpperCase()}`,
+    timestamp: new Date().toISOString(),
+    ...entry,
+    details: entry.details ? sanitizeText(entry.details, 240) : undefined,
+  };
+  store.auditLogs.unshift(full);
+  store.auditLogs = store.auditLogs.slice(0, 500);
+  writeStore(store, true);
+  return full;
+}
+
+export function getAuditLogsForUser(user: AuthUser, limit = 60): AuditLogEntry[] {
+  const logs = readStore().auditLogs;
+  const filtered = user.role === 'ADMIN' ? logs : logs.filter((l) => l.actorUserId === user.id);
+  return filtered.slice(0, Math.max(1, Math.min(200, limit)));
+}
+
+export function saveBacktestResultSummary(userId: string, result: BacktestResult) {
+  const store = readStore();
+  const ws = getOrCreateWorkspace(store, userId);
+  ws.backtestResults.unshift({
+    id: `BT-${crypto.randomUUID().slice(0, 10).toUpperCase()}`,
+    symbol: result.config.symbol,
+    timeframe: result.config.timeframe,
+    strategy: result.config.strategy,
+    totalReturnPct: result.totalReturnPct,
+    sharpeRatio: result.sharpeRatio,
+    maxDrawdownPct: result.maxDrawdownPct,
+    winRatePct: result.winRatePct,
+    totalTrades: result.totalTrades,
+    createdAt: Date.now(),
+  });
+  ws.backtestResults = ws.backtestResults.slice(0, 50);
+  writeStore(store, true);
+  return ws.backtestResults;
+}
+
+export function getBacktestResultHistory(userId: string) {
+  const store = readStore();
+  return getOrCreateWorkspace(store, userId).backtestResults;
 }
 
 export function getSignals(): TradingSignal[] {
@@ -105,7 +548,6 @@ export function getSignals(): TradingSignal[] {
 
 export function saveSignalRecord(signal: TradingSignal) {
   const store = readStore();
-  // Immutable preservation of past signals; avoid duplicate same signalId
   const exists = store.signals.some((s) => s.signalId === signal.signalId);
   if (!exists) {
     store.signals.unshift(signal);
@@ -174,12 +616,12 @@ export function updateSignalsWithLivePrices(priceMap: Record<string, number>): {
   changed: boolean;
 } {
   const store = readStore();
-  const existingAlertIds = new Set(store.alerts.map((a) => a.id));
+  const existingAlertIds = new Set(store.globalAlerts.map((a) => a.id));
   const evaluated = evaluateSignalsWithPrices(store.signals, priceMap, existingAlertIds);
 
   store.signals = evaluated.signals;
   if (evaluated.newlyTriggeredAlerts.length > 0) {
-    store.alerts = [...evaluated.newlyTriggeredAlerts, ...store.alerts].slice(0, 120);
+    store.globalAlerts = [...evaluated.newlyTriggeredAlerts, ...store.globalAlerts].slice(0, 120);
   }
 
   if (evaluated.changed && (evaluated.shouldPersist || Date.now() % 15_000 < 2000)) {
@@ -201,80 +643,108 @@ export function cancelSignalById(signalId: string): TradingSignal | null {
   return store.signals[idx];
 }
 
-export function getPortfolioState() {
+export function getPortfolioState(userId = DEFAULT_WORKSPACE_ID) {
   const store = readStore();
-  return { positions: store.portfolio, accountEquityUsd: store.accountEquityUsd };
+  const ws = getOrCreateWorkspace(store, userId);
+  return { positions: ws.portfolio, accountEquityUsd: ws.accountEquityUsd };
 }
 
-export function addPortfolioPosition(pos: PortfolioPosition, accountEquityUsd?: number) {
+export function addPortfolioPosition(
+  pos: PortfolioPosition,
+  accountEquityUsd?: number,
+  userId = DEFAULT_WORKSPACE_ID
+) {
   const store = readStore();
-  store.portfolio.unshift(pos);
+  const ws = getOrCreateWorkspace(store, userId);
+  ws.portfolio.unshift(pos);
   if (typeof accountEquityUsd === 'number' && accountEquityUsd > 0) {
-    store.accountEquityUsd = accountEquityUsd;
+    ws.accountEquityUsd = accountEquityUsd;
   }
   writeStore(store);
-  return { positions: store.portfolio, accountEquityUsd: store.accountEquityUsd };
+  return { positions: ws.portfolio, accountEquityUsd: ws.accountEquityUsd };
 }
 
-export function updateAccountEquity(accountEquityUsd: number) {
+export function updateAccountEquity(accountEquityUsd: number, userId = DEFAULT_WORKSPACE_ID) {
   const store = readStore();
-  store.accountEquityUsd = accountEquityUsd;
+  const ws = getOrCreateWorkspace(store, userId);
+  ws.accountEquityUsd = accountEquityUsd;
   writeStore(store);
-  return { positions: store.portfolio, accountEquityUsd: store.accountEquityUsd };
+  return { positions: ws.portfolio, accountEquityUsd: ws.accountEquityUsd };
 }
 
-export function removePortfolioPosition(id: string) {
+export function removePortfolioPosition(id: string, userId = DEFAULT_WORKSPACE_ID) {
   const store = readStore();
-  store.portfolio = store.portfolio.filter((p) => p.id !== id);
+  const ws = getOrCreateWorkspace(store, userId);
+  ws.portfolio = ws.portfolio.filter((p) => p.id !== id);
   writeStore(store);
-  return { positions: store.portfolio, accountEquityUsd: store.accountEquityUsd };
+  return { positions: ws.portfolio, accountEquityUsd: ws.accountEquityUsd };
 }
 
-export function getAlerts(): AlertEvent[] {
-  return readStore().alerts;
-}
-
-export function pushAlertWithCooldown(alert: AlertEvent, cooldownMs = 300_000) {
+export function getAlerts(userId?: string): AlertEvent[] {
   const store = readStore();
-  const recentSame = store.alerts.find(
+  if (!userId) return store.globalAlerts;
+  const ws = getOrCreateWorkspace(store, userId);
+  return [...ws.alerts, ...store.globalAlerts].sort((a, b) => b.timestamp - a.timestamp).slice(0, 120);
+}
+
+export function pushAlertWithCooldown(
+  alert: AlertEvent,
+  cooldownMs = 300_000,
+  userId?: string
+) {
+  const store = readStore();
+  const targetList = userId ? getOrCreateWorkspace(store, userId).alerts : store.globalAlerts;
+  const recentSame = targetList.find(
     (a) => a.type === alert.type && a.symbol === alert.symbol && Date.now() - a.timestamp < cooldownMs
   );
   if (recentSame) return;
-  store.alerts.unshift(alert);
-  store.alerts = store.alerts.slice(0, 100);
+  targetList.unshift(alert);
+  if (userId) {
+    getOrCreateWorkspace(store, userId).alerts = targetList.slice(0, 100);
+  } else {
+    store.globalAlerts = targetList.slice(0, 100);
+  }
   writeStore(store);
 }
 
-export function acknowledgeAlerts(id?: string) {
+export function acknowledgeAlerts(id?: string, userId = DEFAULT_WORKSPACE_ID) {
   const store = readStore();
-  store.alerts = store.alerts.map((a) =>
+  const ws = getOrCreateWorkspace(store, userId);
+  ws.alerts = ws.alerts.map((a) => (!id || a.id === id ? { ...a, acknowledged: true } : a));
+  store.globalAlerts = store.globalAlerts.map((a) =>
     !id || a.id === id ? { ...a, acknowledged: true } : a
   );
   writeStore(store);
-  return store.alerts;
+  return getAlerts(userId);
 }
 
-export function deleteAlertById(id: string): AlertEvent[] {
+export function deleteAlertById(id: string, userId = DEFAULT_WORKSPACE_ID): AlertEvent[] {
   const store = readStore();
-  store.alerts = store.alerts.filter((a) => a.id !== id);
+  const ws = getOrCreateWorkspace(store, userId);
+  ws.alerts = ws.alerts.filter((a) => a.id !== id);
+  store.globalAlerts = store.globalAlerts.filter((a) => a.id !== id);
   writeStore(store);
-  return store.alerts;
+  return getAlerts(userId);
 }
 
-export function clearReadAlerts(): AlertEvent[] {
+export function clearReadAlerts(userId = DEFAULT_WORKSPACE_ID): AlertEvent[] {
   const store = readStore();
-  store.alerts = store.alerts.filter((a) => !a.acknowledged);
+  const ws = getOrCreateWorkspace(store, userId);
+  ws.alerts = ws.alerts.filter((a) => !a.acknowledged);
+  store.globalAlerts = store.globalAlerts.filter((a) => !a.acknowledged);
   writeStore(store);
-  return store.alerts;
+  return getAlerts(userId);
 }
 
-export function getPriceAlertRules(): PriceAlertRule[] {
-  return readStore().priceAlertRules;
+export function getPriceAlertRules(userId = DEFAULT_WORKSPACE_ID): PriceAlertRule[] {
+  const store = readStore();
+  return getOrCreateWorkspace(store, userId).priceAlertRules;
 }
 
 export function createPriceAlertRuleRecord(
   input: CreatePriceAlertInput,
-  liveMarketPrice: number
+  liveMarketPrice: number,
+  userId = DEFAULT_WORKSPACE_ID
 ): {
   rules: PriceAlertRule[];
   rule?: PriceAlertRule;
@@ -283,31 +753,32 @@ export function createPriceAlertRuleRecord(
   error?: string;
 } {
   const store = readStore();
-  const created = createPriceAlertRule(input, liveMarketPrice, store.priceAlertRules);
+  const ws = getOrCreateWorkspace(store, userId);
+  const created = createPriceAlertRule(input, liveMarketPrice, ws.priceAlertRules);
   if (created.error || !created.rule) {
     return {
-      rules: store.priceAlertRules,
-      alerts: store.alerts,
+      rules: ws.priceAlertRules,
+      alerts: getAlerts(userId),
       newlyTriggeredAlerts: [],
       error: created.error || 'Không thể tạo ngưỡng cảnh báo giá.',
     };
   }
 
-  store.priceAlertRules = [created.rule, ...store.priceAlertRules].slice(0, 120);
-  const evalNow = evaluatePriceAlertRules(store.priceAlertRules, {
+  ws.priceAlertRules = [created.rule, ...ws.priceAlertRules].slice(0, 120);
+  const evalNow = evaluatePriceAlertRules(ws.priceAlertRules, {
     [created.rule.symbol]: liveMarketPrice,
   });
-  store.priceAlertRules = evalNow.rules;
+  ws.priceAlertRules = evalNow.rules;
   if (evalNow.triggeredAlerts.length > 0) {
-    store.alerts = [...evalNow.triggeredAlerts, ...store.alerts].slice(0, 120);
+    ws.alerts = [...evalNow.triggeredAlerts, ...ws.alerts].slice(0, 120);
   }
   writeStore(store, true);
 
-  const savedRule = store.priceAlertRules.find((r) => r.id === created.rule!.id) || created.rule;
+  const savedRule = ws.priceAlertRules.find((r) => r.id === created.rule!.id) || created.rule;
   return {
-    rules: store.priceAlertRules,
+    rules: ws.priceAlertRules,
     rule: savedRule,
-    alerts: store.alerts,
+    alerts: getAlerts(userId),
     newlyTriggeredAlerts: evalNow.triggeredAlerts,
   };
 }
@@ -322,14 +793,16 @@ export function updatePriceAlertRuleRecord(
     targetPrice?: number;
     zoneMin?: number;
     zoneMax?: number;
-  }
+  },
+  userId = DEFAULT_WORKSPACE_ID
 ): { rules: PriceAlertRule[]; rule?: PriceAlertRule; error?: string } {
   const store = readStore();
-  const idx = store.priceAlertRules.findIndex((r) => r.id === id);
+  const ws = getOrCreateWorkspace(store, userId);
+  const idx = ws.priceAlertRules.findIndex((r) => r.id === id);
   if (idx === -1) {
-    return { rules: store.priceAlertRules, error: 'Không tìm thấy ngưỡng cảnh báo.' };
+    return { rules: ws.priceAlertRules, error: 'Không tìm thấy ngưỡng cảnh báo.' };
   }
-  const cur = store.priceAlertRules[idx];
+  const cur = ws.priceAlertRules[idx];
   const nextZoneMin =
     patch.zoneMin !== undefined && patch.zoneMin > 0 ? Number(patch.zoneMin.toFixed(6)) : cur.zoneMin;
   const nextZoneMax =
@@ -346,129 +819,150 @@ export function updatePriceAlertRuleRecord(
     ...cur,
     status: patch.status ?? cur.status,
     pushEnabled: typeof patch.pushEnabled === 'boolean' ? patch.pushEnabled : cur.pushEnabled,
-    note: patch.note !== undefined ? patch.note.trim() || undefined : cur.note,
+    note: patch.note !== undefined ? sanitizeText(patch.note, 180) || undefined : cur.note,
     repeatMode: patch.repeatMode ?? cur.repeatMode,
     targetPrice: nextTarget,
     zoneMin: nextZoneMin,
     zoneMax: nextZoneMax,
   };
 
-  const nextRules = [...store.priceAlertRules];
+  const nextRules = [...ws.priceAlertRules];
   nextRules[idx] = updated;
-  store.priceAlertRules = nextRules;
+  ws.priceAlertRules = nextRules;
   writeStore(store, true);
-  return { rules: store.priceAlertRules, rule: updated };
+  return { rules: ws.priceAlertRules, rule: updated };
 }
 
-export function deletePriceAlertRuleRecord(id: string): PriceAlertRule[] {
+export function deletePriceAlertRuleRecord(
+  id: string,
+  userId = DEFAULT_WORKSPACE_ID
+): PriceAlertRule[] {
   const store = readStore();
-  store.priceAlertRules = store.priceAlertRules.filter((r) => r.id !== id);
+  const ws = getOrCreateWorkspace(store, userId);
+  ws.priceAlertRules = ws.priceAlertRules.filter((r) => r.id !== id);
   writeStore(store, true);
-  return store.priceAlertRules;
+  return ws.priceAlertRules;
 }
 
 export function evaluatePriceAlertRulesWithLivePrices(priceMap: Record<string, number>): {
-  rules: PriceAlertRule[];
-  alerts: AlertEvent[];
-  newlyTriggeredAlerts: AlertEvent[];
+  changedByUserId: Record<string, { rules: PriceAlertRule[]; newlyTriggeredAlerts: AlertEvent[] }>;
   changed: boolean;
 } {
   const store = readStore();
-  if (store.priceAlertRules.length === 0) {
-    return { rules: store.priceAlertRules, alerts: store.alerts, newlyTriggeredAlerts: [], changed: false };
-  }
-  const hasActive = store.priceAlertRules.some((r) => r.status === 'ACTIVE');
-  if (!hasActive) {
-    return { rules: store.priceAlertRules, alerts: store.alerts, newlyTriggeredAlerts: [], changed: false };
+  const changedByUserId: Record<string, { rules: PriceAlertRule[]; newlyTriggeredAlerts: AlertEvent[] }> = {};
+  let anyChanged = false;
+
+  for (const [uid, ws] of Object.entries(store.userWorkspaces)) {
+    if (ws.priceAlertRules.length === 0) continue;
+    if (!ws.priceAlertRules.some((r) => r.status === 'ACTIVE')) continue;
+
+    const evaluated = evaluatePriceAlertRules(ws.priceAlertRules, priceMap);
+    if (evaluated.changed || evaluated.triggeredAlerts.length > 0) {
+      ws.priceAlertRules = evaluated.rules;
+      if (evaluated.triggeredAlerts.length > 0) {
+        ws.alerts = [...evaluated.triggeredAlerts, ...ws.alerts].slice(0, 120);
+      }
+      anyChanged = true;
+      changedByUserId[uid] = {
+        rules: ws.priceAlertRules,
+        newlyTriggeredAlerts: evaluated.triggeredAlerts,
+      };
+    }
   }
 
-  const evaluated = evaluatePriceAlertRules(store.priceAlertRules, priceMap);
-  store.priceAlertRules = evaluated.rules;
-  if (evaluated.triggeredAlerts.length > 0) {
-    store.alerts = [...evaluated.triggeredAlerts, ...store.alerts].slice(0, 120);
-  }
-  if (evaluated.changed || evaluated.triggeredAlerts.length > 0) {
+  if (anyChanged) {
     writeStore(store, true);
   }
-  return {
-    rules: store.priceAlertRules,
-    alerts: store.alerts,
-    newlyTriggeredAlerts: evaluated.triggeredAlerts,
-    changed: evaluated.changed,
-  };
+  return { changedByUserId, changed: anyChanged };
 }
 
-export function getPaperAccountState(): PaperAccountState {
-  return readStore().paperAccount;
+export function getPaperAccountState(userId = DEFAULT_WORKSPACE_ID): PaperAccountState {
+  const store = readStore();
+  return getOrCreateWorkspace(store, userId).paperAccount;
 }
 
-export function placePaperOrderRecord(input: CreatePaperOrderInput): {
+export function placePaperOrderRecord(
+  input: CreatePaperOrderInput,
+  userId = DEFAULT_WORKSPACE_ID
+): {
   paperAccount: PaperAccountState;
   order?: PaperOrder;
   error?: string;
 } {
   const store = readStore();
-  const created = createPaperOrder(input, store.paperAccount.balanceUsd);
+  const ws = getOrCreateWorkspace(store, userId);
+  const created = createPaperOrder(input, ws.paperAccount.balanceUsd);
   if (created.error || !created.order) {
-    return { paperAccount: store.paperAccount, error: created.error || 'Không thể tạo lệnh mô phỏng.' };
+    return { paperAccount: ws.paperAccount, error: created.error || 'Không thể tạo lệnh mô phỏng.' };
   }
 
   const nextBalance = Number(
-    (store.paperAccount.balanceUsd - created.marginReservedUsd - created.feePaidUsd).toFixed(2)
+    (ws.paperAccount.balanceUsd - created.marginReservedUsd - created.feePaidUsd).toFixed(2)
   );
-  store.paperAccount = {
-    ...store.paperAccount,
+  ws.paperAccount = {
+    ...ws.paperAccount,
     balanceUsd: nextBalance,
-    orders: [created.order, ...store.paperAccount.orders].slice(0, 150),
+    orders: [created.order, ...ws.paperAccount.orders].slice(0, 150),
   };
   writeStore(store, true);
-  return { paperAccount: store.paperAccount, order: created.order };
+  return { paperAccount: ws.paperAccount, order: created.order };
 }
 
 export function updatePaperOrdersWithLivePrices(priceMap: Record<string, number>): {
-  paperAccount: PaperAccountState;
-  newlyTriggeredAlerts: AlertEvent[];
+  changedByUserId: Record<string, { paperAccount: PaperAccountState; newlyTriggeredAlerts: AlertEvent[] }>;
   changed: boolean;
 } {
   const store = readStore();
-  const activeOrders = store.paperAccount.orders.filter(
-    (o) => o.status === 'PENDING' || o.status === 'OPEN' || o.status === 'PARTIAL_TP1'
-  );
-  if (activeOrders.length === 0) {
-    return { paperAccount: store.paperAccount, newlyTriggeredAlerts: [], changed: false };
-  }
-  const hasRelevantTick = activeOrders.some((o) => {
-    const p = priceMap[o.symbol];
-    return typeof p === 'number' && p > 0 && p !== o.markPrice;
-  });
-  if (!hasRelevantTick) {
-    return { paperAccount: store.paperAccount, newlyTriggeredAlerts: [], changed: false };
-  }
+  const changedByUserId: Record<string, { paperAccount: PaperAccountState; newlyTriggeredAlerts: AlertEvent[] }> = {};
+  let anyChanged = false;
+  let shouldPersistNow = false;
 
-  const evaluated = evaluatePaperAccountWithPrices(store.paperAccount, priceMap);
-  store.paperAccount = evaluated.account;
-  const newlyTriggeredAlerts: AlertEvent[] = [];
+  for (const [uid, ws] of Object.entries(store.userWorkspaces)) {
+    const activeOrders = ws.paperAccount.orders.filter(
+      (o) => o.status === 'PENDING' || o.status === 'OPEN' || o.status === 'PARTIAL_TP1'
+    );
+    if (activeOrders.length === 0) continue;
 
-  for (const al of evaluated.alerts) {
-    const item: AlertEvent = {
-      id: `ALT-PAPER-${al.symbol}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      type: al.title.includes('SL') || al.title.includes('Thanh lý') ? 'SL_HIT' : 'TP_HIT',
-      priority: al.priority,
-      symbol: al.symbol,
-      title: al.title,
-      message: al.message,
-      timestamp: Date.now(),
-      acknowledged: false,
+    const hasRelevantTick = activeOrders.some((o) => {
+      const p = priceMap[o.symbol];
+      return typeof p === 'number' && p > 0 && p !== o.markPrice;
+    });
+    if (!hasRelevantTick) continue;
+
+    const evaluated = evaluatePaperAccountWithPrices(ws.paperAccount, priceMap);
+    ws.paperAccount = evaluated.account;
+    const newlyTriggeredAlerts: AlertEvent[] = [];
+
+    for (const al of evaluated.alerts) {
+      const item: AlertEvent = {
+        id: `ALT-PAPER-${al.symbol}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        type: al.title.includes('SL') || al.title.includes('Thanh lý') ? 'SL_HIT' : 'TP_HIT',
+        priority: al.priority,
+        symbol: al.symbol,
+        title: al.title,
+        message: al.message,
+        timestamp: Date.now(),
+        acknowledged: false,
+      };
+      ws.alerts.unshift(item);
+      newlyTriggeredAlerts.push(item);
+    }
+    if (evaluated.alerts.length > 0) {
+      ws.alerts = ws.alerts.slice(0, 120);
+    }
+
+    anyChanged = true;
+    if (evaluated.changed || evaluated.alerts.length > 0) shouldPersistNow = true;
+    changedByUserId[uid] = {
+      paperAccount: ws.paperAccount,
+      newlyTriggeredAlerts,
     };
-    store.alerts.unshift(item);
-    newlyTriggeredAlerts.push(item);
-  }
-  if (evaluated.alerts.length > 0) {
-    store.alerts = store.alerts.slice(0, 120);
   }
 
-  writeStore(store, evaluated.changed || evaluated.alerts.length > 0);
-  return { paperAccount: store.paperAccount, newlyTriggeredAlerts, changed: true };
+  if (anyChanged) {
+    writeStore(store, shouldPersistNow);
+  }
+  return { changedByUserId, changed: anyChanged };
 }
 
 export function modifyPaperOrderProtection(
@@ -479,16 +973,18 @@ export function modifyPaperOrderProtection(
     takeProfit2?: number;
     trailingStopPct?: number;
     autoBreakeven?: boolean;
-  }
+  },
+  userId = DEFAULT_WORKSPACE_ID
 ): { paperAccount: PaperAccountState; order?: PaperOrder; error?: string } {
   const store = readStore();
-  const idx = store.paperAccount.orders.findIndex((o) => o.orderId === orderId);
-  if (idx === -1) return { paperAccount: store.paperAccount, error: 'Không tìm thấy lệnh.' };
+  const ws = getOrCreateWorkspace(store, userId);
+  const idx = ws.paperAccount.orders.findIndex((o) => o.orderId === orderId);
+  if (idx === -1) return { paperAccount: ws.paperAccount, error: 'Không tìm thấy lệnh.' };
 
-  const cur = store.paperAccount.orders[idx];
+  const cur = ws.paperAccount.orders[idx];
   const check = validatePaperOrderModificationPure(cur, patch);
   if (!check.valid || check.stopLoss === undefined || check.takeProfit2 === undefined) {
-    return { paperAccount: store.paperAccount, error: check.error || 'Thông số chỉnh sửa không hợp lệ.' };
+    return { paperAccount: ws.paperAccount, error: check.error || 'Thông số chỉnh sửa không hợp lệ.' };
   }
 
   const refPrice = cur.markPrice || cur.entryPrice;
@@ -506,34 +1002,39 @@ export function modifyPaperOrderProtection(
     ],
   };
 
-  const nextOrders = [...store.paperAccount.orders];
+  const nextOrders = [...ws.paperAccount.orders];
   nextOrders[idx] = updated;
-  store.paperAccount = { ...store.paperAccount, orders: nextOrders };
+  ws.paperAccount = { ...ws.paperAccount, orders: nextOrders };
   writeStore(store, true);
-  return { paperAccount: store.paperAccount, order: updated };
+  return { paperAccount: ws.paperAccount, order: updated };
 }
 
 export function closeOrCancelPaperOrderRecord(
   orderId: string,
-  livePrice?: number
+  livePrice?: number,
+  userId = DEFAULT_WORKSPACE_ID
 ): { paperAccount: PaperAccountState; order?: PaperOrder; error?: string } {
   const store = readStore();
-  const res = closeOrCancelPaperOrderPure(store.paperAccount, orderId, livePrice);
-  if (res.error) return { paperAccount: store.paperAccount, error: res.error };
-  store.paperAccount = res.account;
+  const ws = getOrCreateWorkspace(store, userId);
+  const res = closeOrCancelPaperOrderPure(ws.paperAccount, orderId, livePrice);
+  if (res.error) return { paperAccount: ws.paperAccount, error: res.error };
+  ws.paperAccount = res.account;
   writeStore(store, true);
-  return { paperAccount: store.paperAccount, order: res.order };
+  return { paperAccount: ws.paperAccount, order: res.order };
 }
 
-export function resetPaperAccountRecord(initialBalanceUsd = 10000): PaperAccountState {
+export function resetPaperAccountRecord(
+  initialBalanceUsd = 10000,
+  userId = DEFAULT_WORKSPACE_ID
+): PaperAccountState {
   const store = readStore();
+  const ws = getOrCreateWorkspace(store, userId);
   const safeBal = Math.max(100, Math.min(1_000_000, Number(initialBalanceUsd) || 10000));
-  store.paperAccount = {
+  ws.paperAccount = {
     balanceUsd: safeBal,
     initialBalanceUsd: safeBal,
     orders: [],
   };
   writeStore(store, true);
-  return store.paperAccount;
+  return ws.paperAccount;
 }
-

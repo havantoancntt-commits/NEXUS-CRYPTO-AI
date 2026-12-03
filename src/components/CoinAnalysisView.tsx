@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Bell, Cpu, Crosshair, Layers, ShieldAlert, Zap } from 'lucide-react';
 import { applyLiveTickToCandles } from '../engine/candlestick';
+import { OrderBookMicrostructureAnalysis } from '../engine/orderbookDepth';
 import {
   AnalysisMode,
   CoinQualityAssessment,
@@ -9,11 +10,13 @@ import {
   DebateSession,
   GlobalMarketOverview,
   LiquidityMetrics,
+  LiquiditySweepDetection,
   MacroContextSummary,
   MarketTicker,
   NewsItem,
   OHLCV,
   OrderBookSnapshot,
+  OrderBookWallPersistenceReport,
   QuantMetrics,
   TechnicalMetrics,
   Timeframe,
@@ -38,6 +41,7 @@ interface CoinDeepData {
   higherTimeframe: Timeframe;
   candles: OHLCV[];
   orderBook: OrderBookSnapshot | null;
+  microstructure?: OrderBookMicrostructureAnalysis | null;
   primaryTech: TechnicalMetrics;
   higherTech?: TechnicalMetrics;
   quant: QuantMetrics;
@@ -81,6 +85,8 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
   const [activeSymbol, setActiveSymbol] = useState(symbol);
   const [timeframe, setTimeframe] = useState<Timeframe>('1h');
   const [data, setData] = useState<CoinDeepData | null>(null);
+  const [liveWallPersistence, setLiveWallPersistence] = useState<OrderBookWallPersistenceReport | null>(null);
+  const [liveLiquiditySweep, setLiveLiquiditySweep] = useState<LiquiditySweepDetection | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -92,13 +98,19 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setLiveWallPersistence(null);
+    setLiveLiquiditySweep(null);
     fetchJsonSafe<CoinDeepData>(
       `/api/market/coin/${activeSymbol}?timeframe=${timeframe}`,
       undefined,
       'Không thể tải dữ liệu phân tích coin'
     )
       .then((res) => {
-        if (!cancelled) setData(res);
+        if (!cancelled) {
+          setData(res);
+          setLiveWallPersistence(res.microstructure?.wallPersistence ?? null);
+          setLiveLiquiditySweep(res.microstructure?.liquiditySweep ?? res.preliminarySignal?.liquiditySweepEvent ?? null);
+        }
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : 'Lỗi kết nối');
@@ -390,6 +402,7 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
                 supportLevels={data.primaryTech.supportLevels}
                 resistanceLevels={data.primaryTech.resistanceLevels}
                 liquidationClusters={data.cvdLiquidation?.liquidation.clusters}
+                liquiditySweep={liveLiquiditySweep ?? activeSignal?.liquiditySweepEvent ?? null}
                 onCreatePriceAlert={
                   onOpenPriceAlert
                     ? (target) => {
@@ -670,8 +683,15 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
 
           <OrderBookMicrostructurePanel
             symbol={activeSymbol}
-            currentPrice={data.ticker.price}
+            timeframe={timeframe}
+            currentPrice={effectivePrice || data.ticker.price}
             orderBook={data.orderBook}
+            initialWallPersistence={data.microstructure?.wallPersistence ?? null}
+            initialLiquiditySweep={data.microstructure?.liquiditySweep ?? activeSignal?.liquiditySweepEvent ?? null}
+            onMicrostructureUpdate={(payload) => {
+              setLiveWallPersistence(payload.wallPersistence);
+              setLiveLiquiditySweep(payload.liquiditySweep);
+            }}
           />
 
           <QuantIntelligenceMatrix

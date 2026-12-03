@@ -24,7 +24,7 @@ export type CommandAction =
   | {
       type: 'tab';
       tab: 'overview' | 'scanner' | 'signals' | 'agents' | 'workspace';
-      subTab?: 'paper' | 'alerts' | 'portfolio' | 'correlation' | '3d' | 'table' | 'heatmap';
+      subTab?: 'paper' | 'alerts' | 'portfolio' | 'correlation' | '3d' | 'governance' | 'table' | 'heatmap';
     }
   | { type: 'coin'; symbol: string }
   | { type: 'refresh' }

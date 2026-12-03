@@ -228,3 +228,36 @@ export async function fetchGroundedMacroContext(
     return { summary: null, sources: [] };
   }
 }
+
+export function safeParseAiJson(rawText: string): Record<string, unknown> | null {
+  if (typeof rawText !== 'string') return null;
+  let trimmed = rawText.trim();
+  if (!trimmed) return null;
+  // Strip optional markdown code fences if a fallback model emits them
+  if (trimmed.startsWith('```')) {
+    trimmed = trimmed.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeAiString(val: unknown, maxLen = 400): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const cleaned = val.replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, maxLen) : undefined;
+}
+
+export function sanitizeAiStringArray(val: unknown, maxItems = 8, maxLen = 220): string[] | undefined {
+  if (!Array.isArray(val)) return undefined;
+  const out = val
+    .map((item) => sanitizeAiString(item, maxLen))
+    .filter((s): s is string => Boolean(s))
+    .slice(0, maxItems);
+  return out.length > 0 ? out : undefined;
+}
+

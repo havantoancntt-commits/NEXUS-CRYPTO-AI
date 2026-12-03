@@ -15,6 +15,7 @@ import {
   Plus,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { PaperAccountSummary } from '../engine/paperTrading';
@@ -34,6 +35,7 @@ import {
   DataSourceHealth,
   DebateSession,
   GlobalMarketOverview,
+  MacroContextSummary,
   NewsItem,
   PaperAccountState,
   PaperOrderType,
@@ -50,8 +52,11 @@ import {
 } from '../utils/format';
 import { useLocale } from '../i18n/LocaleContext';
 import { BrowserPushPermission } from '../utils/notifications';
+import { AuthUserProfile } from './AuthSecurityModal';
+import { GovernanceExecutionPanel } from './GovernanceExecutionPanel';
 import { PaperOrderDraft, PaperTradingView } from './PaperTradingView';
 import { PortfolioAllocationChart } from './PortfolioAllocationChart';
+import { PortfolioHedgePanel } from './PortfolioHedgePanel';
 import { PortfolioRiskRadarChart } from './PortfolioRiskRadarChart';
 import { PriceAlertDraft, PriceAlertsManagerView } from './PriceAlertsManagerView';
 import { Workspace3D } from './Workspace3D';
@@ -72,6 +77,7 @@ interface WorkspaceHubViewProps {
   paperAccount: PaperAccountState;
   paperSummary: PaperAccountSummary;
   scannerRows: ScannerRow[];
+  macro?: MacroContextSummary | null;
   paperDraft?: PaperOrderDraft | null;
   priceAlertRules: PriceAlertRule[];
   priceAlertDraft?: PriceAlertDraft | null;
@@ -101,8 +107,10 @@ interface WorkspaceHubViewProps {
   onClearReadAlerts: () => Promise<void>;
   onOpenCoin: (symbol: string) => void;
   onOpenPaperTrade: (draft: PaperOrderDraft) => void;
-  requestedSubTab?: '3d' | 'portfolio' | 'correlation' | 'paper' | 'data' | 'alerts';
-  onSubTabChange?: (tab: '3d' | 'portfolio' | 'correlation' | 'paper' | 'data' | 'alerts') => void;
+  currentUser?: AuthUserProfile | null;
+  onOpenAuthModal?: () => void;
+  requestedSubTab?: '3d' | 'portfolio' | 'correlation' | 'paper' | 'data' | 'alerts' | 'governance';
+  onSubTabChange?: (tab: '3d' | 'portfolio' | 'correlation' | 'paper' | 'data' | 'alerts' | 'governance') => void;
   onClearPaperDraft?: () => void;
   onPlacePaperOrder: (payload: {
     symbol: string;
@@ -144,6 +152,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
   paperAccount,
   paperSummary,
   scannerRows,
+  macro = null,
   paperDraft,
   priceAlertRules,
   priceAlertDraft,
@@ -160,6 +169,8 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
   onClearReadAlerts,
   onOpenCoin,
   onOpenPaperTrade,
+  currentUser = null,
+  onOpenAuthModal,
   requestedSubTab,
   onSubTabChange,
   onClearPaperDraft,
@@ -172,7 +183,9 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
   onDeletePosition,
 }) => {
   const { locale, t, td, fmtDateOnly, fmtShortDateTime } = useLocale();
-  const [subTab, setSubTab] = useState<'3d' | 'portfolio' | 'correlation' | 'paper' | 'data' | 'alerts'>(
+  const [subTab, setSubTab] = useState<
+    '3d' | 'portfolio' | 'correlation' | 'paper' | 'data' | 'alerts' | 'governance'
+  >(
     paperDraft ? 'paper' : priceAlertDraft ? 'alerts' : requestedSubTab || '3d'
   );
   const [focusMode, setFocusMode] = useState<boolean>(() => {
@@ -325,6 +338,11 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
                 id: 'alerts' as const,
                 label: `${t('Cảnh báo', 'Alerts')} (${alerts.filter((a) => !a.acknowledged).length})`,
                 icon: Bell,
+              },
+              {
+                id: 'governance' as const,
+                label: t('Quản trị & Thực thi', 'Governance & Exec'),
+                icon: ShieldCheck,
               },
             ].map((tabOpt) => (
               <button
@@ -617,6 +635,18 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
 
       {subTab === 'portfolio' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <PortfolioHedgePanel
+            positions={positions}
+            paperAccount={paperAccount}
+            accountEquityUsd={accountEquityUsd || calcEquity}
+            priceMap={priceMap}
+            scannerRows={scannerRows}
+            macro={macro}
+            onPlacePaperOrder={onPlacePaperOrder}
+            onAddPosition={onAddPosition}
+            onOpenCoin={onOpenCoin}
+          />
+
           {/* Position Size & Risk Calculator */}
           <div className="lg:col-span-6 rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-4">
             <div className="flex items-center gap-2 border-b border-stone-800/80 pb-2.5">
@@ -1070,6 +1100,14 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
           onClearReadAlerts={onClearReadAlerts}
           onOpenCoin={onOpenCoin}
           onOpenPaperTrade={onOpenPaperTrade}
+        />
+      )}
+
+      {subTab === 'governance' && (
+        <GovernanceExecutionPanel
+          currentUser={currentUser}
+          priceMap={priceMap}
+          onOpenAuthModal={onOpenAuthModal || (() => {})}
         />
       )}
     </div>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   Activity,
@@ -9,10 +9,11 @@ import {
   Radar,
   RefreshCw,
   Search,
+  ShieldCheck,
   Signal,
 } from 'lucide-react';
-import { AgentsDebateView } from './components/AgentsDebateView';
 import { AppFooter } from './components/AppFooter';
+import { AuthBootstrapInfo, AuthSecurityModal, AuthUserProfile } from './components/AuthSecurityModal';
 import { CoinAnalysisView } from './components/CoinAnalysisView';
 import { CommandAction, CommandPaletteModal } from './components/CommandPaletteModal';
 import { DashboardView } from './components/DashboardView';
@@ -23,7 +24,13 @@ import { PriceAlertDraft } from './components/PriceAlertsManagerView';
 import { PushToastStack } from './components/PushToastStack';
 import { ScannerView } from './components/ScannerView';
 import { SignalStats, SignalsPerformanceView } from './components/SignalsPerformanceView';
-import { WorkspaceHubView } from './components/WorkspaceHubView';
+
+const AgentsDebateView = lazy(() =>
+  import('./components/AgentsDebateView').then((m) => ({ default: m.AgentsDebateView }))
+);
+const WorkspaceHubView = lazy(() =>
+  import('./components/WorkspaceHubView').then((m) => ({ default: m.WorkspaceHubView }))
+);
 import { useLocale } from './i18n/LocaleContext';
 import { computePaperAccountSummary, PaperAccountSummary } from './engine/paperTrading';
 import { PortfolioRiskSummary } from './engine/portfolio';
@@ -54,7 +61,7 @@ import {
   playAlertChime,
   requestBrowserNotificationPermission,
 } from './utils/notifications';
-import { fetchJsonSafe } from './utils/api';
+import { fetchJsonSafe, setAccessTokenGetter, setUnauthorizedHandler } from './utils/api';
 
 type PrimaryTab = 'overview' | 'scanner' | 'signals' | 'agents' | 'workspace';
 
@@ -130,11 +137,24 @@ export default function App() {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
-  const [workspaceSubTab, setWorkspaceSubTab] = useState<'3d' | 'portfolio' | 'correlation' | 'paper' | 'data' | 'alerts' | undefined>(
-    undefined
-  );
+  const [workspaceSubTab, setWorkspaceSubTab] = useState<
+    '3d' | 'portfolio' | 'correlation' | 'paper' | 'data' | 'alerts' | 'governance' | undefined
+  >(undefined);
   const [scannerSubTab, setScannerSubTab] = useState<'table' | 'heatmap'>('table');
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const accessTokenRef = useRef<string | null>(null);
+  const [authInfo, setAuthInfo] = useState<AuthBootstrapInfo | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const hasLoadedOnceRef = useRef(false);
+
+  useEffect(() => {
+    accessTokenRef.current = accessToken;
+  }, [accessToken]);
+
+  useEffect(() => {
+    setAccessTokenGetter(() => accessTokenRef.current);
+    setUnauthorizedHandler(() => setAuthModalOpen(true));
+  }, []);
 
   useEffect(() => {
     const onScroll = () => {
@@ -216,6 +236,9 @@ export default function App() {
       }
       setAlerts(data.alerts || []);
       setSourcesHealth(data.sourcesHealth || ov.dataQuality?.sourcesHealth || []);
+      if (data.authStatus) {
+        setAuthInfo(data.authStatus);
+      }
       hasLoadedOnceRef.current = true;
       setBannerError(null);
     } catch (err) {
@@ -227,6 +250,62 @@ export default function App() {
       setLoading(false);
       setRefreshing(false);
     }
+  }, []);
+
+  const refreshPrivateAccountState = useCallback(async () => {
+    if (!accessTokenRef.current) return;
+    try {
+      const [paperRes, alertsRes, rulesRes] = await Promise.all([
+        fetchJsonSafe<{ account: PaperAccountState; summary: PaperAccountSummary }>('/api/paper-trading'),
+        fetchJsonSafe<{ alerts?: AlertEvent[] }>('/api/alerts'),
+        fetchJsonSafe<{ rules?: PriceAlertRule[] }>('/api/price-alerts'),
+      ]);
+      if (paperRes?.account) {
+        setPaperAccount(paperRes.account);
+        setPaperSummary(paperRes.summary);
+      }
+      if (Array.isArray(alertsRes?.alerts)) setAlerts(alertsRes.alerts);
+      if (Array.isArray(rulesRes?.rules)) setPriceAlertRules(rulesRes.rules);
+    } catch {
+      // Ignore silent background sync failure
+    }
+  }, []);
+
+  const handleAuthenticated = useCallback(
+    (payload: { user: AuthUserProfile; token: string; adminClaimed: boolean }) => {
+      accessTokenRef.current = payload.token;
+      setAccessToken(payload.token);
+      setAuthInfo((prev) => ({
+        authenticated: true,
+        user: payload.user,
+        adminClaimed: payload.adminClaimed,
+        envPasscodeConfigured: prev?.envPasscodeConfigured ?? false,
+        storage: prev?.storage,
+      }));
+      void loadAll(false);
+    },
+    [loadAll]
+  );
+
+  const handleLoggedOut = useCallback(() => {
+    accessTokenRef.current = null;
+    setAccessToken(null);
+    setAuthInfo((prev) => ({
+      authenticated: false,
+      user: null,
+      adminClaimed: prev?.adminClaimed ?? true,
+      envPasscodeConfigured: prev?.envPasscodeConfigured ?? false,
+      storage: prev?.storage,
+    }));
+    setPositions([]);
+    const emptyPaper: PaperAccountState = {
+      balanceUsd: 10000,
+      initialBalanceUsd: 10000,
+      orders: [],
+    };
+    setPaperAccount(emptyPaper);
+    setPaperSummary(computePaperAccountSummary(emptyPaper));
+    setPriceAlertRules([]);
   }, []);
 
   const checkHealthStatus = useCallback(async () => {
@@ -276,6 +355,7 @@ export default function App() {
             priceAlertRules?: PriceAlertRule[];
             alerts?: AlertEvent[];
             newAlerts?: AlertEvent[];
+            privateStateDirty?: boolean;
           };
           const ticks = payload.ticks;
           if (ticks) {
@@ -352,6 +432,9 @@ export default function App() {
           if (payload.newAlerts && payload.newAlerts.length > 0) {
             enqueuePushAlerts(payload.newAlerts);
           }
+          if (payload.privateStateDirty && accessTokenRef.current) {
+            void refreshPrivateAccountState();
+          }
         } catch {
           // Ignore malformed SSE event
         }
@@ -363,7 +446,7 @@ export default function App() {
       clearInterval(healthTimer);
       es?.close();
     };
-  }, [loadAll, checkHealthStatus, enqueuePushAlerts]);
+  }, [loadAll, checkHealthStatus, enqueuePushAlerts, refreshPrivateAccountState]);
 
   const handleOpenCoin = (symbol: string) => {
     setSelectedCoin(symbol);
@@ -692,7 +775,8 @@ export default function App() {
           action.subTab === 'portfolio' ||
           action.subTab === 'correlation' ||
           action.subTab === 'paper' ||
-          action.subTab === 'alerts')
+          action.subTab === 'alerts' ||
+          action.subTab === 'governance')
       ) {
         setWorkspaceSubTab(action.subTab);
       }
@@ -810,6 +894,37 @@ export default function App() {
               <span className={locale === 'vi' ? 'text-amber-300' : 'text-stone-500'}>VI</span>
               <span className="text-stone-600">/</span>
               <span className={locale === 'en' ? 'text-amber-300' : 'text-stone-500'}>EN</span>
+            </button>
+            <button
+              type="button"
+              data-testid="auth-status-btn"
+              onClick={() => setAuthModalOpen(true)}
+              aria-label={
+                authInfo?.user
+                  ? `${authInfo.user.role} account`
+                  : authInfo && !authInfo.adminClaimed
+                  ? t('Thiết lập tài khoản Admin', 'Claim Admin Account')
+                  : t('Đăng nhập tài khoản', 'Sign In')
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
+                authInfo?.user
+                  ? 'border-emerald-500/40 bg-emerald-950/25 text-emerald-300 hover:border-emerald-400/60'
+                  : authInfo && !authInfo.adminClaimed
+                  ? 'border-amber-500/45 bg-amber-950/25 text-amber-200 hover:border-amber-400/65'
+                  : 'border-stone-700 bg-[#12100E] text-stone-300 hover:border-amber-500/45'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">
+                {authInfo?.user
+                  ? authInfo.user.role
+                  : authInfo && !authInfo.adminClaimed
+                  ? t('Admin', 'Claim Admin')
+                  : t('Đăng nhập', 'Sign In')}
+              </span>
+              <span className="sm:hidden">
+                {authInfo?.user ? authInfo.user.role : authInfo && !authInfo.adminClaimed ? 'Admin' : 'Auth'}
+              </span>
             </button>
             <PWAInstallButton compact />
             <button
@@ -1039,54 +1154,61 @@ export default function App() {
                   }}
                 />
               ) : activeTab === 'agents' ? (
-                <AgentsDebateView
-                  debates={debates}
-                  onRunDebate={handleRunAgentAnalysis}
-                  isAnalyzing={isAnalyzing}
-                />
+                <Suspense fallback={<div className="h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+                  <AgentsDebateView
+                    debates={debates}
+                    onRunDebate={handleRunAgentAnalysis}
+                    isAnalyzing={isAnalyzing}
+                  />
+                </Suspense>
               ) : (
-                <WorkspaceHubView
-                  agentReports={latestDebate?.agentReports ?? []}
-                  latestDebate={latestDebate}
-                  isRunningDebate={isAnalyzing}
-                  global={global}
-                  sourcesHealth={sourcesHealth}
-                  news={news}
-                  alerts={alerts}
-                  positions={positions}
-                  accountEquityUsd={accountEquityUsd}
-                  priceMap={priceMap}
-                  riskSummary={riskSummary}
-                  paperAccount={paperAccount}
-                  paperSummary={paperSummary}
-                  scannerRows={scannerRows}
-                  paperDraft={paperDraft}
-                  priceAlertRules={priceAlertRules}
-                  priceAlertDraft={priceAlertDraft}
-                  pushPermission={pushPermission}
-                  soundEnabled={soundEnabled}
-                  requestedSubTab={workspaceSubTab}
-                  onSubTabChange={setWorkspaceSubTab}
-                  onToggleSound={() => setSoundEnabled((prev) => !prev)}
-                  onRequestPushPermission={handleRequestPushPermission}
-                  onSendTestPush={handleSendTestPush}
-                  onClearPriceAlertDraft={() => setPriceAlertDraft(null)}
-                  onCreatePriceAlert={handleCreatePriceAlert}
-                  onUpdatePriceAlert={handleUpdatePriceAlert}
-                  onDeletePriceAlert={handleDeletePriceAlert}
-                  onDeleteAlert={handleDeleteAlert}
-                  onClearReadAlerts={handleClearReadAlerts}
-                  onOpenCoin={handleOpenCoin}
-                  onOpenPaperTrade={handleOpenPaperTrade}
-                  onClearPaperDraft={() => setPaperDraft(null)}
-                  onPlacePaperOrder={handlePlacePaperOrder}
-                  onModifyPaperOrder={handleModifyPaperOrder}
-                  onCloseOrCancelPaperOrder={handleCloseOrCancelPaperOrder}
-                  onResetPaperAccount={handleResetPaperAccount}
-                  onAckAlerts={handleAckAlerts}
-                  onAddPosition={handleAddPosition}
-                  onDeletePosition={handleDeletePosition}
-                />
+                <Suspense fallback={<div className="h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+                  <WorkspaceHubView
+                    agentReports={latestDebate?.agentReports ?? []}
+                    latestDebate={latestDebate}
+                    isRunningDebate={isAnalyzing}
+                    global={global}
+                    sourcesHealth={sourcesHealth}
+                    news={news}
+                    alerts={alerts}
+                    positions={positions}
+                    accountEquityUsd={accountEquityUsd}
+                    priceMap={priceMap}
+                    riskSummary={riskSummary}
+                    paperAccount={paperAccount}
+                    paperSummary={paperSummary}
+                    scannerRows={scannerRows}
+                    macro={macro}
+                    paperDraft={paperDraft}
+                    priceAlertRules={priceAlertRules}
+                    priceAlertDraft={priceAlertDraft}
+                    pushPermission={pushPermission}
+                    soundEnabled={soundEnabled}
+                    currentUser={authInfo?.user ?? null}
+                    onOpenAuthModal={() => setAuthModalOpen(true)}
+                    requestedSubTab={workspaceSubTab}
+                    onSubTabChange={setWorkspaceSubTab}
+                    onToggleSound={() => setSoundEnabled((prev) => !prev)}
+                    onRequestPushPermission={handleRequestPushPermission}
+                    onSendTestPush={handleSendTestPush}
+                    onClearPriceAlertDraft={() => setPriceAlertDraft(null)}
+                    onCreatePriceAlert={handleCreatePriceAlert}
+                    onUpdatePriceAlert={handleUpdatePriceAlert}
+                    onDeletePriceAlert={handleDeletePriceAlert}
+                    onDeleteAlert={handleDeleteAlert}
+                    onClearReadAlerts={handleClearReadAlerts}
+                    onOpenCoin={handleOpenCoin}
+                    onOpenPaperTrade={handleOpenPaperTrade}
+                    onClearPaperDraft={() => setPaperDraft(null)}
+                    onPlacePaperOrder={handlePlacePaperOrder}
+                    onModifyPaperOrder={handleModifyPaperOrder}
+                    onCloseOrCancelPaperOrder={handleCloseOrCancelPaperOrder}
+                    onResetPaperAccount={handleResetPaperAccount}
+                    onAckAlerts={handleAckAlerts}
+                    onAddPosition={handleAddPosition}
+                    onDeletePosition={handleDeletePosition}
+                  />
+                </Suspense>
               )}
             </motion.div>
           </AnimatePresence>
@@ -1189,6 +1311,14 @@ export default function App() {
         onDismiss={(id) => setPushToasts((prev) => prev.filter((x) => x.id !== id))}
         onOpenCoin={handleOpenCoin}
         onOpenPaperTrade={handleOpenPaperTrade}
+      />
+
+      <AuthSecurityModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        authInfo={authInfo}
+        onAuthenticated={handleAuthenticated}
+        onLoggedOut={handleLoggedOut}
       />
 
       <PWAUpdateBanner />

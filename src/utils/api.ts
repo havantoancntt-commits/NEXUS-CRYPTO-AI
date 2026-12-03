@@ -2,6 +2,17 @@ export type ParsedApiResponse<T> =
   | { ok: true; data: T }
   | { ok: false; isHtml: boolean; error: string };
 
+let accessTokenGetter: (() => string | null) | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setAccessTokenGetter(getter: () => string | null) {
+  accessTokenGetter = getter;
+}
+
+export function setUnauthorizedHandler(handler: () => void) {
+  unauthorizedHandler = handler;
+}
+
 export function isHtmlPayload(rawText: string, contentType?: string | null): boolean {
   const ct = (contentType || '').toLowerCase();
   if (ct.includes('text/html')) return true;
@@ -93,13 +104,27 @@ export function humanizeApiErrorMessage(
     return 'Cổng kết nối dữ liệu đang khởi động lại (502). Vui lòng thử lại sau giây lát.';
   }
 
+  if (effectiveCode === 401) {
+    if (
+      lower.includes('password') ||
+      lower.includes('authentication required') ||
+      lower.includes('admin') ||
+      lower.includes('session')
+    ) {
+      return extractedMsg;
+    }
+    return 'Phiên xác thực không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại (401).';
+  }
+
   if (
-    effectiveCode === 401 ||
     effectiveCode === 403 ||
     lower.includes('unauthenticated') ||
     lower.includes('permission_denied')
   ) {
-    return 'Phiên xác thực dịch vụ AI không hợp lệ hoặc chưa đủ quyền truy cập.';
+    if (lower.includes('forbidden') || lower.includes('role required')) {
+      return extractedMsg;
+    }
+    return 'Phiên xác thực dịch vụ chưa đủ quyền truy cập (403).';
   }
 
   // Never surface raw JSON blobs directly to the user
@@ -176,12 +201,20 @@ export async function fetchJsonSafe<T>(
     if (!headers.has('Accept')) {
       headers.set('Accept', 'application/json');
     }
+    const token = accessTokenGetter?.();
+    if (token && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
 
     const res = await fetch(url, {
       cache: 'no-store',
       ...init,
       headers,
     });
+
+    if (res.status === 401 && !url.startsWith('/api/auth/')) {
+      unauthorizedHandler?.();
+    }
 
     const rawText = await res.text();
     const contentType = res.headers.get('content-type');

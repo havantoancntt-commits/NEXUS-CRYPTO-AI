@@ -1,0 +1,23 @@
+# Security Summary
+
+All verified security, database, quantitative execution, and reliability controls implemented for **NEXUS CRYPTO AI 2.0**:
+
+- **Authentication, Password Integrity & Memory-Only Sessions**: Server-side registration (`/api/auth/register`), login (`/api/auth/login`), and first-run admin bootstrap (`/api/auth/claim-admin`) hash passwords with per-user random salts via Node `crypto.scrypt` (`server/securityCore.ts`). Bearer session tokens carry an HMAC-SHA256 signature with timing-safe verification and server-side revocation (`/api/auth/logout`), while the React client (`src/App.tsx`, `src/utils/api.ts`) retains access tokens strictly in memory (`useState` + getter callback) with zero token or secret storage in `localStorage` or `sessionStorage`.
+- **Role-Based Access Control (RBAC) & User Isolation**: Private workspace routes (`/api/portfolio*`, `/api/paper/*`, `/api/alerts*`, `/api/execution/*`, `/api/risk/kill-switch`, `/api/audit-logs`) enforce `requireAuth`, per-user scoped collections in `server/storage.ts`, and `requireRole('ADMIN')` on governance controls including global Emergency Kill Switch toggles and full audit-log inspection.
+- **Request Hardening, Headers, CORS & Input Validation**: Express applies `helmet`-style HTTP headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and `Content-Security-Policy` with `frame-ancestors` compatibility without `X-Frame-Options`), explicit CORS allowlist validation, sliding-window IP rate limiting, `Idempotency-Key` deduplication on mutation routes, symbol/body regex validation, and server-side audit logging (`AuditLogRecord`).
+- **Fail-Closed 3-Stage Execution & Risk Protection**: Live exchange capital execution remains locked by default (`LIVE_EXECUTION_LOCKED`) unless server environment flags and encrypted credentials are explicitly configured (`server/exchangeExecutionService.ts`). Every order preview validates Kill Switch status, Stop-Loss/Take-Profit geometry, portfolio exposure ceiling, daily loss circuit breaker, single-trade risk cap, and isolated liquidation safety (`leverage > 1` rejected when liquidation triggers before Stop-Loss).
+- **Honest Persistence & Schema Blueprint**: `db/schema.sql` defines a 15-table PostgreSQL/Supabase migration schema with user isolation indexes, while `/api/health` and the Governance UI explicitly surface `FILESYSTEM_EPHEMERAL` when `DATABASE_URL` is absent.
+- **AI Output Sanitization & Zero Look-Ahead Quant Engine**: AI responses from Gemini are validated with strict JSON parsing and string sanitization (`server/geminiHelper.ts`, `server/agentsOrchestrator.ts`) before rendering; technical analysis computes Ichimoku Cloud and Fibonacci retracements (`src/engine/quant.ts`); and `src/engine/backtest.ts` enforces candle-by-candle causal evaluation with timeframe-scaled funding, Risk of Ruin, Average Holding Hours, Parameter Sensitivity Matrix, and 5-Strategy Benchmark.
+
+## PoC Verification
+
+- **Automated Unit & Security Test Suite (`npm test`)**: Executed `npx --yes tsx --test src/engine/engine.test.ts server/security.test.ts` after all edits — **76 / 76 tests passed, 0 failed** (covering quant indicators, zero look-ahead backtest invariance, leverage > 1 liquidation guards, scrypt auth hashing, token verification, RBAC admin escalation blocking, per-user portfolio isolation, rate limiting, and fail-closed live execution locks).
+- **Typecheck & Production Build (`tsc --noEmit` & `npm run build`)**: Executed `compile_applet` and `lint_applet` in parallel — TypeScript typecheck passed with `0` errors and Vite + PWA production bundle compiled cleanly with lazy-loaded workspace and agent debate views.
+- **Live HTTP Security PoC (verified against `http://127.0.0.1:3000`)**:
+  - `GET /api/health` → `200 OK` with `X-Content-Type-Options: nosniff`, CSP `frame-ancestors`, and `"adapterMode": "FILESYSTEM_EPHEMERAL"`.
+  - `GET /api/portfolio` (unauthenticated) → `401 AUTH_REQUIRED`.
+  - `GET /api/market/coin/%3Cscript%3E` → `400 Invalid asset symbol format.`.
+  - `GET /api/health` with `Origin: https://evil.example.com` → `403 Cross-origin request blocked by CORS allowlist`.
+  - `POST /api/risk/kill-switch` authenticated as `TRADER` → `403 Forbidden: ADMIN role required.`.
+- **Browser & Responsive Verification (Playwright)**:
+  - Verified desktop (`1440×900`) and mobile (`390×844`, `scrollWidth === 390`, `0` horizontal overflow) across Overview, AuthSecurityModal registration (`TRADER` memory-only session), Workspace Governance Stage 2 Testnet Dry-Run (`PRE-TRADE APPROVED`), and Backtest Engine with **0 browser console errors**.

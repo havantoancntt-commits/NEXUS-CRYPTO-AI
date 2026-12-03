@@ -159,7 +159,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
     <section
       data-testid="macro-institutional-panel"
       aria-label={t('Vĩ mô và Dòng vốn ETF Tổ chức', 'Macro & Institutional ETF Flows')}
-      className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4"
+      className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4 min-w-0 max-w-full overflow-hidden"
     >
       {/* Header Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800/80 pb-3">
@@ -178,10 +178,10 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 w-full sm:w-auto min-w-0">
           {macro && (
-            <div className="text-right font-mono tabular-nums text-xs">
-              <div className={`font-bold ${regimeColor}`}>
+            <div className="text-left sm:text-right font-mono tabular-nums text-xs min-w-0">
+              <div className={`font-bold break-words ${regimeColor}`}>
                 {td(macro.macroRegime)} · {macro.macroScore}/100
               </div>
               <div className="text-[11px] text-stone-400">

@@ -1,69 +1,122 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import { Activity, ArrowDownUp, Layers, ShieldCheck } from 'lucide-react';
+  Activity,
+  AlertTriangle,
+  ArrowDownUp,
+  Layers,
+  Radar,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
+import { analyzeOrderBookMicrostructure } from '../engine/orderbookDepth';
 import {
-  analyzeOrderBookMicrostructure,
-  OrderBookDepthCurvePoint,
-} from '../engine/orderbookDepth';
-import { OrderBookSnapshot } from '../engine/types';
+  LiquiditySweepDetection,
+  OrderBookSnapshot,
+  OrderBookWallPersistenceReport,
+  Timeframe,
+} from '../engine/types';
 import { useLocale } from '../i18n/LocaleContext';
+import { fetchJsonSafe } from '../utils/api';
 import { formatCompactUsd, formatPrice } from '../utils/format';
 
 interface OrderBookMicrostructurePanelProps {
   symbol: string;
+  timeframe?: Timeframe;
   currentPrice: number;
   orderBook: OrderBookSnapshot | null;
+  initialWallPersistence?: OrderBookWallPersistenceReport | null;
+  initialLiquiditySweep?: LiquiditySweepDetection | null;
+  onMicrostructureUpdate?: (payload: {
+    orderBook: OrderBookSnapshot | null;
+    wallPersistence: OrderBookWallPersistenceReport | null;
+    liquiditySweep: LiquiditySweepDetection | null;
+  }) => void;
 }
 
-interface DepthTooltipProps {
-  active?: boolean;
-  payload?: Array<{ payload?: OrderBookDepthCurvePoint }>;
+interface MicrostructurePulseResponse {
+  symbol: string;
+  timeframe: Timeframe;
+  currentPrice: number;
+  orderBook: OrderBookSnapshot | null;
+  wallPersistence: OrderBookWallPersistenceReport | null;
+  liquiditySweep: LiquiditySweepDetection | null;
+  timestamp: number;
 }
-
-const DepthChartTooltip: React.FC<DepthTooltipProps> = ({ active, payload }) => {
-  const { t } = useLocale();
-  if (!active || !payload || payload.length === 0 || !payload[0].payload) return null;
-  const pt = payload[0].payload;
-  const isBid = pt.cumBidUsd !== null;
-  const depthUsd = isBid ? pt.cumBidUsd ?? 0 : pt.cumAskUsd ?? 0;
-  return (
-    <div className="rounded-lg border border-stone-700 bg-[#0A0908]/95 px-3 py-2 text-xs shadow-xl">
-      <div className="font-mono font-semibold text-stone-100">{formatPrice(pt.price)}</div>
-      <div className="mt-1 flex items-center justify-between gap-4 font-mono tabular-nums">
-        <span className="text-stone-400">{t('Cách Mid:', 'Dist vs Mid:')}</span>
-        <span className="text-stone-200">
-          {pt.distancePct >= 0 ? '+' : ''}
-          {pt.distancePct.toFixed(2)}%
-        </span>
-      </div>
-      <div className="mt-0.5 flex items-center justify-between gap-4 font-mono tabular-nums">
-        <span className={isBid ? 'text-emerald-400' : 'text-rose-400'}>
-          {isBid ? t('Tích lũy Bid:', 'Cum. Bid:') : t('Tích lũy Ask:', 'Cum. Ask:')}
-        </span>
-        <span className="font-semibold text-stone-100">{formatCompactUsd(depthUsd)}</span>
-      </div>
-    </div>
-  );
-};
 
 export const OrderBookMicrostructurePanel: React.FC<OrderBookMicrostructurePanelProps> = ({
   symbol,
+  timeframe = '1h',
   currentPrice,
   orderBook,
+  initialWallPersistence = null,
+  initialLiquiditySweep = null,
+  onMicrostructureUpdate,
 }) => {
   const { t, td } = useLocale();
+  const [liveBook, setLiveBook] = useState<OrderBookSnapshot | null>(orderBook);
+  const [wallPersistence, setWallPersistence] = useState<OrderBookWallPersistenceReport | null>(
+    initialWallPersistence
+  );
+  const [liquiditySweep, setLiquiditySweep] = useState<LiquiditySweepDetection | null>(
+    initialLiquiditySweep
+  );
+
+  // Sync cleanly when parent loads a new coin or timeframe
+  useEffect(() => {
+    setLiveBook(orderBook);
+    setWallPersistence(initialWallPersistence);
+    setLiquiditySweep(initialLiquiditySweep);
+  }, [symbol, timeframe, orderBook, initialWallPersistence, initialLiquiditySweep]);
+
+  // Poll live L2 order book pulses every 6s so multi-frame Wall Persistence (Absorption vs Spoofing) tracks real stability
+  useEffect(() => {
+    let cancelled = false;
+    const pollPulse = async () => {
+      try {
+        const res = await fetchJsonSafe<MicrostructurePulseResponse>(
+          `/api/market/microstructure/${symbol}?timeframe=${timeframe}`,
+          undefined,
+          'Lỗi cập nhật nhịp L2'
+        );
+        if (cancelled) return;
+        const nextBook = res.orderBook ?? orderBook;
+        setLiveBook(nextBook);
+        setWallPersistence(res.wallPersistence ?? null);
+        setLiquiditySweep(res.liquiditySweep ?? null);
+        onMicrostructureUpdate?.({
+          orderBook: nextBook,
+          wallPersistence: res.wallPersistence ?? null,
+          liquiditySweep: res.liquiditySweep ?? null,
+        });
+      } catch {
+        // Silently preserve latest valid snapshot on transient fetch error
+      }
+    };
+
+    const warmupTimer = setTimeout(() => {
+      void pollPulse();
+    }, 4500);
+    const interval = setInterval(() => {
+      void pollPulse();
+    }, 6000);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(warmupTimer);
+      clearInterval(interval);
+    };
+  }, [symbol, timeframe]);
+
+  const activeOrderBook = liveBook ?? orderBook;
   const analysis = useMemo(
-    () => analyzeOrderBookMicrostructure(orderBook, currentPrice),
-    [orderBook, currentPrice]
+    () =>
+      analyzeOrderBookMicrostructure(
+        activeOrderBook,
+        currentPrice,
+        wallPersistence,
+        liquiditySweep
+      ),
+    [activeOrderBook, currentPrice, wallPersistence, liquiditySweep]
   );
 
   const pressureTone =
@@ -72,6 +125,23 @@ export const OrderBookMicrostructurePanel: React.FC<OrderBookMicrostructurePanel
       : analysis.pressureLabel === 'ÁP LỰC BÁN ÁP ĐẢO'
       ? 'text-rose-400 border-rose-500/30 bg-rose-500/10'
       : 'text-amber-300 border-amber-500/30 bg-amber-500/10';
+
+  const wp = analysis.wallPersistence;
+  const sweep = analysis.liquiditySweep;
+
+  const wpVerdictTone =
+    wp?.dominantVerdict === 'NGHI VẤN SPOOFING'
+      ? 'text-rose-400 border-rose-500/35 bg-rose-500/10'
+      : wp?.dominantVerdict === 'HẤP THỤ THẬT'
+      ? 'text-emerald-400 border-emerald-500/35 bg-emerald-500/10'
+      : wp?.dominantVerdict === 'TƯỜNG BỀN VỮNG'
+      ? 'text-amber-300 border-amber-500/35 bg-amber-500/10'
+      : 'text-stone-300 border-stone-700 bg-[#12100E]';
+
+  const trackedWallsCombined = useMemo(() => {
+    if (!wp) return [];
+    return [...wp.trackedBidWalls.slice(0, 2), ...wp.trackedAskWalls.slice(0, 2)];
+  }, [wp]);
 
   const midPointLabel = useMemo(() => {
     if (!analysis.depthCurve.length) return undefined;
@@ -178,10 +248,10 @@ export const OrderBookMicrostructurePanel: React.FC<OrderBookMicrostructurePanel
             </div>
           </div>
 
-          {/* Cumulative L2 Depth AreaChart + Liquidity Walls & Slippage Table */}
+          {/* Cumulative L2 Depth Visualization (Clean SVG Bid/Ask Staircase) + Walls & Slippage Table */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Cumulative Depth Curve */}
-            <div className="lg:col-span-7 rounded-xl border border-stone-800 bg-[#0A0908] p-3.5">
+            {/* Cumulative Depth Staircase */}
+            <div className="lg:col-span-7 rounded-xl border border-stone-800 bg-[#0A0908] p-3.5 flex flex-col justify-between">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-stone-200">
                   {t('Đường cong Thanh khoản Tích lũy L2 (Bid vs Ask USD)', 'Cumulative L2 Depth Curve (Bid vs Ask USD)')}
@@ -198,64 +268,136 @@ export const OrderBookMicrostructurePanel: React.FC<OrderBookMicrostructurePanel
                 </div>
               </div>
 
-              <div className="h-[235px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart
-                    data={analysis.depthCurve}
-                    margin={{ top: 8, right: 10, left: 0, bottom: 4 }}
-                  >
-                    <CartesianGrid stroke="#26211B" strokeDasharray="3 3" vertical={false} />
-                    <XAxis
-                      dataKey="priceLabel"
-                      tick={{ fill: '#94A3B8', fontSize: 10 }}
-                      axisLine={{ stroke: '#334155' }}
-                      tickLine={false}
-                      minTickGap={28}
-                    />
-                    <YAxis
-                      tick={{ fill: '#94A3B8', fontSize: 10 }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={54}
-                      tickFormatter={(v: number) =>
-                        v >= 1_000_000
-                          ? `$${(v / 1_000_000).toFixed(1)}M`
-                          : v >= 1000
-                          ? `$${(v / 1000).toFixed(0)}K`
-                          : `$${v}`
-                      }
-                    />
-                    <Tooltip content={<DepthChartTooltip />} />
-                    {midPointLabel && (
-                      <ReferenceLine
-                        x={midPointLabel}
+              {(() => {
+                const curve = analysis.depthCurve;
+                if (curve.length < 4) return null;
+                const w = 640;
+                const h = 210;
+                const padL = 8;
+                const padR = 52;
+                const padT = 12;
+                const padB = 22;
+                const plotW = w - padL - padR;
+                const plotH = h - padT - padB;
+                const maxDepth = Math.max(
+                  1,
+                  ...curve.map((pt) => pt.cumBidUsd ?? pt.cumAskUsd ?? 0)
+                );
+                const xOfIdx = (idx: number) =>
+                  padL + (idx / Math.max(1, curve.length - 1)) * plotW;
+                const yOfUsd = (usd: number) =>
+                  padT + plotH * (1 - Math.min(1, usd / maxDepth));
+
+                const bidPts = curve
+                  .map((pt, i) => (pt.cumBidUsd !== null ? { x: xOfIdx(i), y: yOfUsd(pt.cumBidUsd), pt } : null))
+                  .filter((p): p is NonNullable<typeof p> => p !== null);
+                const askPts = curve
+                  .map((pt, i) => (pt.cumAskUsd !== null ? { x: xOfIdx(i), y: yOfUsd(pt.cumAskUsd), pt } : null))
+                  .filter((p): p is NonNullable<typeof p> => p !== null);
+
+                const buildArea = (pts: Array<{ x: number; y: number }>) => {
+                  if (pts.length < 2) return { line: '', area: '' };
+                  const line = pts
+                    .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+                    .join(' ');
+                  const baseY = (padT + plotH).toFixed(1);
+                  const area = `${line} L${pts[pts.length - 1].x.toFixed(1)},${baseY} L${pts[0].x.toFixed(1)},${baseY} Z`;
+                  return { line, area };
+                };
+
+                const bidSvg = buildArea(bidPts);
+                const askSvg = buildArea(askPts);
+                const midIdx = midPointLabel
+                  ? curve.findIndex((c) => c.priceLabel === midPointLabel)
+                  : Math.floor(curve.length / 2);
+                const midX = xOfIdx(Math.max(0, midIdx));
+
+                return (
+                  <div className="w-full overflow-hidden">
+                    <svg
+                      viewBox={`0 0 ${w} ${h}`}
+                      className="w-full h-[215px] block"
+                      role="img"
+                      aria-label={t('Đồ thị độ sâu sổ lệnh L2', 'L2 Order Book Depth Chart')}
+                    >
+                      {[0.25, 0.5, 0.75, 1].map((frac) => {
+                        const val = maxDepth * frac;
+                        const y = yOfUsd(val);
+                        return (
+                          <g key={frac}>
+                            <line
+                              x1={padL}
+                              x2={w - padR}
+                              y1={y}
+                              y2={y}
+                              stroke="#26211B"
+                              strokeDasharray="3 3"
+                              strokeWidth="1"
+                            />
+                            <text
+                              x={w - padR + 5}
+                              y={y + 3.5}
+                              fill="#78716C"
+                              fontSize="10"
+                              fontFamily="JetBrains Mono, ui-monospace, monospace"
+                            >
+                              {val >= 1_000_000
+                                ? `$${(val / 1_000_000).toFixed(1)}M`
+                                : `$${Math.round(val / 1000)}K`}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      <line
+                        x1={midX}
+                        x2={midX}
+                        y1={padT}
+                        y2={padT + plotH}
                         stroke="#F59E0B"
                         strokeDasharray="4 4"
+                        strokeWidth="1"
                       />
-                    )}
-                    <Area
-                      type="stepAfter"
-                      dataKey="cumBidUsd"
-                      stroke="#10B981"
-                      strokeWidth={2}
-                      fill="#10B981"
-                      fillOpacity={0.22}
-                      isAnimationActive={false}
-                      connectNulls={false}
-                    />
-                    <Area
-                      type="stepAfter"
-                      dataKey="cumAskUsd"
-                      stroke="#F43F5E"
-                      strokeWidth={2}
-                      fill="#F43F5E"
-                      fillOpacity={0.22}
-                      isAnimationActive={false}
-                      connectNulls={false}
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
+
+                      {bidSvg.area && <path d={bidSvg.area} fill="rgba(16, 185, 129, 0.2)" />}
+                      {bidSvg.line && <path d={bidSvg.line} fill="none" stroke="#10B981" strokeWidth="2" />}
+                      {askSvg.area && <path d={askSvg.area} fill="rgba(244, 63, 94, 0.2)" />}
+                      {askSvg.line && <path d={askSvg.line} fill="none" stroke="#F43F5E" strokeWidth="2" />}
+
+                      <text
+                        x={padL + 4}
+                        y={h - 5}
+                        fill="#78716C"
+                        fontSize="10"
+                        fontFamily="JetBrains Mono, ui-monospace, monospace"
+                      >
+                        {formatPrice(curve[0].price)}
+                      </text>
+                      <text
+                        x={midX}
+                        y={h - 5}
+                        textAnchor="middle"
+                        fill="#FBBF24"
+                        fontSize="10"
+                        fontFamily="JetBrains Mono, ui-monospace, monospace"
+                      >
+                        Mid {formatPrice(analysis.midPrice)}
+                      </text>
+                      <text
+                        x={w - padR - 4}
+                        y={h - 5}
+                        textAnchor="end"
+                        fill="#78716C"
+                        fontSize="10"
+                        fontFamily="JetBrains Mono, ui-monospace, monospace"
+                      >
+                        {formatPrice(curve[curve.length - 1].price)}
+                      </text>
+                    </svg>
+                  </div>
+                );
+              })()}
+
               <p className="mt-2 text-[11px] text-stone-400 leading-relaxed">{td(analysis.summaryVi)}</p>
             </div>
 
@@ -345,6 +487,191 @@ export const OrderBookMicrostructurePanel: React.FC<OrderBookMicrostructurePanel
                   {t('* Nếu vượt 50 mức đầu tiên sẽ cần chia nhỏ lệnh TWAP / Limit.', '* Orders exceeding top 50 L2 levels require TWAP / Limit splitting.')}
                 </div>
               </div>
+            </div>
+          </div>
+
+          {/* L2 Wall Persistence Guard & Institutional Liquidity Sweep / Stop-Hunt Radar */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Wall Persistence Guard */}
+            <div
+              data-testid="l2-wall-persistence-card"
+              className="rounded-xl border border-stone-800 bg-[#0A0908] p-3.5 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-100">
+                  {wp?.dominantVerdict === 'NGHI VẤN SPOOFING' ? (
+                    <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  )}
+                  <span>{t('Kiểm định Độ bền Tường L2 (Hấp thụ vs Spoofing)', 'L2 Wall Persistence Guard (Absorption vs Spoofing)')}</span>
+                </div>
+                {wp && (
+                  <span className={`rounded border px-2 py-0.5 text-[10px] font-mono font-semibold ${wpVerdictTone}`}>
+                    {td(wp.dominantVerdict)}
+                  </span>
+                )}
+              </div>
+
+              {wp ? (
+                <>
+                  <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-xs">
+                    <div className="rounded-lg border border-stone-800 bg-[#12100E] p-2">
+                      <div className="font-sans text-[10px] text-stone-400">{t('Chuỗi L2', 'L2 Pulses')}</div>
+                      <div className="font-bold text-stone-100">
+                        {wp.snapshotCount} {t('nhịp', 'frames')} · {wp.observationSpanSec}s
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-stone-800 bg-[#12100E] p-2">
+                      <div className="font-sans text-[10px] text-stone-400">{t('Điểm Hấp thụ', 'Absorption')}</div>
+                      <div className="font-bold text-emerald-400">{wp.absorptionScore}/100</div>
+                    </div>
+                    <div className="rounded-lg border border-stone-800 bg-[#12100E] p-2">
+                      <div className="font-sans text-[10px] text-stone-400">{t('Rủi ro Spoofing', 'Spoof Risk')}</div>
+                      <div
+                        className={`font-bold ${
+                          wp.spoofingRiskScore >= 55 ? 'text-rose-400' : 'text-amber-300'
+                        }`}
+                      >
+                        {wp.spoofingRiskScore}/100
+                      </div>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-stone-300 leading-relaxed">{wp.spoofAlertVi}</p>
+
+                  {trackedWallsCombined.length > 0 && (
+                    <div className="space-y-1 text-[11px] font-mono tabular-nums">
+                      {trackedWallsCombined.map((w, idx) => (
+                        <div
+                          key={`${w.side}-${w.price}-${idx}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-stone-800/80 bg-[#12100E] px-2.5 py-1"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className={w.side === 'BID' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                              {w.side}
+                            </span>
+                            <span className="text-stone-100">{formatPrice(w.price)}</span>
+                            <span className="text-stone-400">
+                              {formatCompactUsd(w.peakNotionalUsd)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-stone-400">
+                              {w.seenCount}/{w.totalSnapshots} ({w.persistencePct}%)
+                            </span>
+                            <span
+                              className={`font-sans text-[10px] font-semibold ${
+                                w.classification === 'SPOOFING_SUSPECT'
+                                  ? 'text-rose-400'
+                                  : w.classification === 'REAL_ABSORPTION'
+                                  ? 'text-emerald-400'
+                                  : 'text-amber-300'
+                              }`}
+                            >
+                              {td(w.classification)}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="text-xs text-stone-400 py-3">
+                  {t('Đang đồng bộ nhịp sổ lệnh L2 để kiểm định tường thật/ảo...', 'Syncing live L2 pulses to verify wall persistence...')}
+                </div>
+              )}
+            </div>
+
+            {/* Institutional Liquidity Sweep & Stop-Hunt Reversal Engine */}
+            <div
+              data-testid="liquidity-sweep-card"
+              className="rounded-xl border border-stone-800 bg-[#0A0908] p-3.5 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-100">
+                  <Radar className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>{t('Phát hiện Quét Thanh khoản & Stop-Hunt Đảo chiều', 'Liquidity Sweep & Stop-Hunt Reversal Engine')}</span>
+                </div>
+                {sweep && (
+                  <span
+                    className={`rounded border px-2 py-0.5 text-[10px] font-mono font-semibold ${
+                      sweep.direction === 'BULLISH_REVERSAL'
+                        ? 'text-emerald-400 border-emerald-500/35 bg-emerald-500/10'
+                        : sweep.direction === 'BEARISH_REVERSAL'
+                        ? 'text-rose-400 border-rose-500/35 bg-rose-500/10'
+                        : 'text-stone-400 border-stone-700 bg-[#12100E]'
+                    }`}
+                  >
+                    {td(sweep.direction)} {sweep.detected ? `· ${sweep.strengthScore}/100` : ''}
+                  </span>
+                )}
+              </div>
+
+              {sweep && sweep.detected ? (
+                <>
+                  <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-xs">
+                    <div className="rounded-lg border border-stone-800 bg-[#12100E] p-2">
+                      <div className="font-sans text-[10px] text-stone-400">{t('Mốc bị quét', 'Swept Pool')}</div>
+                      <div className="font-bold text-amber-300">{formatPrice(sweep.sweptLevelPrice)}</div>
+                    </div>
+                    <div className="rounded-lg border border-stone-800 bg-[#12100E] p-2">
+                      <div className="font-sans text-[10px] text-stone-400">{t('Râu rút chân', 'Wick Recovery')}</div>
+                      <div className="font-bold text-stone-100">
+                        {sweep.wickRecoveryPct}% ({sweep.barsAgo === 0 ? t('Nến hiện tại', 'Live bar') : `-${sweep.barsAgo}`})
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-stone-800 bg-[#12100E] p-2">
+                      <div className="font-sans text-[10px] text-stone-400">{t('Mức vô hiệu', 'Invalidation')}</div>
+                      <div className="font-bold text-rose-300">{formatPrice(sweep.invalidationPrice)}</div>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-stone-200 leading-relaxed">{sweep.verdictVi}</p>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                    <span className={sweep.cvdConfirmed ? 'text-emerald-400' : 'text-stone-500'}>
+                      {sweep.cvdConfirmed ? '✓' : '·'} Spot/Taker CVD
+                    </span>
+                    <span className="text-stone-700">·</span>
+                    <span className={sweep.l2AbsorptionConfirmed ? 'text-emerald-400' : 'text-stone-500'}>
+                      {sweep.l2AbsorptionConfirmed ? '✓' : '·'} L2 Absorption
+                    </span>
+                    {sweep.oiClusterMatched && (
+                      <>
+                        <span className="text-stone-700">·</span>
+                        <span className="text-amber-300">⚡ {sweep.oiClusterMatched}</span>
+                      </>
+                    )}
+                    {sweep.spoofingConflict && (
+                      <>
+                        <span className="text-stone-700">·</span>
+                        <span className="text-rose-400 inline-flex items-center gap-1">
+                          <AlertTriangle className="w-3 h-3" />
+                          {t('Xung đột Spoofing', 'Spoofing Conflict')}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-2 py-2 text-xs">
+                  <p className="text-stone-400 leading-relaxed">
+                    {sweep?.verdictVi ||
+                      t(
+                        'Chưa phát hiện cú quét Stop-Hunt vượt cụm thanh lý hay Swing High/Low trong 5 nến gần nhất.',
+                        'No Stop-Hunt liquidity sweep detected past recent Swing High/Low or OI Liquidation Clusters.'
+                      )}
+                  </p>
+                  <div className="text-[11px] text-stone-500">
+                    {t(
+                      'Engine liên tục quét hợp lưu SMC Pools + OI Clusters + Râu nến + Taker CVD + Hấp thụ L2.',
+                      'Continuously scanning SMC Pools + OI Clusters + Rejection Wicks + Taker CVD + L2 Absorption.'
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </>

@@ -142,17 +142,15 @@ export function createPaperOrder(
 
   const liqPrice = computeIsolatedLiquidationPrice(actualFillPrice, leverage, input.side);
   if (
-    (input.side === 'LONG' && liqPrice >= sl) ||
-    (input.side === 'SHORT' && liqPrice <= sl)
+    leverage > 1 &&
+    ((input.side === 'LONG' && liqPrice >= sl) ||
+      (input.side === 'SHORT' && liqPrice <= sl))
   ) {
-    // Allow creation if leverage is valid, but mark risk cleanly; block extreme >40x
-    if (leverage > 40) {
-      return {
-        marginReservedUsd: 0,
-        feePaidUsd: 0,
-        error: 'Đòn bẩy quá cao khiến giá thanh lý nằm trước Stop Loss.',
-      };
-    }
+    return {
+      marginReservedUsd: 0,
+      feePaidUsd: 0,
+      error: `Đòn bẩy ${leverage}x khiến giá thanh lý ($${liqPrice.toLocaleString('en-US')}) kích hoạt trước Stop Loss ($${sl.toLocaleString('en-US')}). Hãy giảm đòn bẩy hoặc thu hẹp Stop Loss.`,
+    };
   }
 
   const trailingStopPct =

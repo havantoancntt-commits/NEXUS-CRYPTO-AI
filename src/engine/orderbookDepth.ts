@@ -1,4 +1,9 @@
-import { OrderBookLevel, OrderBookSnapshot } from './types';
+import {
+  LiquiditySweepDetection,
+  OrderBookLevel,
+  OrderBookSnapshot,
+  OrderBookWallPersistenceReport,
+} from './types';
 
 export interface LiquidityWall {
   side: 'BID' | 'ASK';
@@ -58,6 +63,8 @@ export interface OrderBookMicrostructureAnalysis {
   executionQualityScore: number;
   pressureLabel: MicrostructurePressure;
   summaryVi: string;
+  wallPersistence?: OrderBookWallPersistenceReport | null;
+  liquiditySweep?: LiquiditySweepDetection | null;
 }
 
 function round(n: number, decimals = 2): number {
@@ -146,7 +153,9 @@ function detectWalls(
 
 export function analyzeOrderBookMicrostructure(
   orderBook: OrderBookSnapshot | null | undefined,
-  fallbackPrice = 0
+  fallbackPrice = 0,
+  wallPersistence: OrderBookWallPersistenceReport | null = null,
+  liquiditySweep: LiquiditySweepDetection | null = null
 ): OrderBookMicrostructureAnalysis {
   if (!orderBook || orderBook.bids.length === 0 || orderBook.asks.length === 0) {
     const emptySlip: SlippageSimulation = {
@@ -184,6 +193,8 @@ export function analyzeOrderBookMicrostructure(
       executionQualityScore: 0,
       pressureLabel: 'CÂN BẰNG THANH KHOẢN',
       summaryVi: 'Chưa nhận được sổ lệnh L2 theo thời gian thực cho tài sản này.',
+      wallPersistence,
+      liquiditySweep,
     };
   }
 
@@ -326,5 +337,7 @@ export function analyzeOrderBookMicrostructure(
     executionQualityScore,
     pressureLabel,
     summaryVi,
+    wallPersistence,
+    liquiditySweep,
   };
 }

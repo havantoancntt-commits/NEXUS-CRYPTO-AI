@@ -2,11 +2,32 @@ import { calcATR, calcBollingerBands, calcEMA, calcRSI } from './quant';
 import {
   BacktestConfig,
   BacktestResult,
+  BacktestStrategyType,
   BacktestTrade,
   MonteCarloRiskSummary,
   OHLCV,
+  Timeframe,
   WalkForwardValidation,
 } from './types';
+
+const BAR_HOURS_MAP: Record<Timeframe, number> = {
+  '1m': 1 / 60,
+  '5m': 5 / 60,
+  '15m': 0.25,
+  '30m': 0.5,
+  '1h': 1,
+  '4h': 4,
+  '1d': 24,
+  '1w': 168,
+};
+
+const ALL_STRATEGIES: BacktestStrategyType[] = [
+  'Trend Following',
+  'Breakout',
+  'Mean Reversion',
+  'Momentum',
+  'Multi-Timeframe Confluence',
+];
 
 function computeWalkForwardValidation(trades: BacktestTrade[]): WalkForwardValidation | undefined {
   if (trades.length < 5) return undefined;
@@ -47,6 +68,22 @@ function computeWalkForwardValidation(trades: BacktestTrade[]): WalkForwardValid
   };
 }
 
+function computeRiskOfRuinPct(
+  winRateFrac: number,
+  avgWinR: number,
+  riskPerTradePct: number
+): number {
+  const lossRateFrac = 1 - winRateFrac;
+  const edge = winRateFrac * Math.max(0.1, avgWinR) - lossRateFrac;
+  if (edge <= 0) return 100;
+  // Capital units to 50% institutional drawdown ruin threshold
+  const riskFrac = Math.min(0.2, Math.max(0.002, riskPerTradePct / 100));
+  const capitalUnits = Math.max(5, Math.round(0.5 / riskFrac));
+  const ratio = Math.max(0, Math.min(0.999, (1 - edge) / (1 + edge)));
+  const ror = Math.pow(ratio, capitalUnits) * 100;
+  return Number(Math.min(100, Math.max(0, ror)).toFixed(2));
+}
+
 function computeMonteCarloRisk(
   trades: BacktestTrade[],
   initialCapital: number,
@@ -59,7 +96,6 @@ function computeMonteCarloRisk(
   const maxDrawdowns: number[] = [];
   let profitableRuns = 0;
 
-  // Deterministic LCG PRNG so backtest stress outputs remain reproducible
   let seed = 1337 + trades.length * 97;
   const nextRand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -105,12 +141,19 @@ function computeMonteCarloRisk(
   };
 }
 
-/**
- * Zero-look-ahead-bias bar-by-bar backtest engine.
- * At bar i: signals are computed strictly from candles[0..i], and executed at bar i+1 open (with slippage).
- * Within each bar: Stop Loss is evaluated conservatively before Take Profit.
- */
-export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestResult {
+function runBacktestCore(
+  candles: OHLCV[],
+  config: BacktestConfig,
+  precomputed?: {
+    closes: number[];
+    ema9: number[];
+    ema21: number[];
+    ema50: number[];
+    rsi14: number[];
+    atr14: number[];
+    bb: ReturnType<typeof calcBollingerBands>;
+  }
+): BacktestResult {
   const auditWarnings: string[] = [];
   if (candles.length < 60) {
     auditWarnings.push('Số lượng nến lịch sử dưới 60 — kết quả chưa đủ ý nghĩa thống kê.');
@@ -119,19 +162,23 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
     auditWarnings.push('Phí giao dịch thiết lập thấp (< 0.02%), có thể lạc quan hơn thực tế.');
   }
 
-  const closes = candles.map((c) => c.close);
-  const ema9 = calcEMA(closes, 9);
-  const ema21 = calcEMA(closes, 21);
-  const ema50 = calcEMA(closes, 50);
-  const rsi14 = calcRSI(closes, 14);
-  const atr14 = calcATR(candles, 14);
-  const bb = calcBollingerBands(closes, 20, 2);
+  const closes = precomputed?.closes ?? candles.map((c) => c.close);
+  const ema9 = precomputed?.ema9 ?? calcEMA(closes, 9);
+  const ema21 = precomputed?.ema21 ?? calcEMA(closes, 21);
+  const ema50 = precomputed?.ema50 ?? calcEMA(closes, 50);
+  const rsi14 = precomputed?.rsi14 ?? calcRSI(closes, 14);
+  const atr14 = precomputed?.atr14 ?? calcATR(candles, 14);
+  const bb = precomputed?.bb ?? calcBollingerBands(closes, 20, 2);
+
+  const barHours = BAR_HOURS_MAP[config.timeframe] || 1;
+  const barsPer8h = 8 / barHours;
 
   let equity = config.initialCapital;
   let peakEquity = equity;
   let maxDrawdownPct = 0;
   let totalFeesPaidUsd = 0;
   let barsInPosition = 0;
+  let closedBarsTotal = 0;
 
   const trades: BacktestTrade[] = [];
   const equityCurve: Array<{ time: number; equity: number; drawdownPct: number }> = [];
@@ -190,15 +237,16 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
             : (openPos.entryPrice - exitPrice) * openPos.qty;
 
         const exitFee = exitPrice * openPos.qty * feeMult;
-        // Approximate funding charge every 8h (assuming 1h bars ~ 8 bars, else proportional)
-        const fundingPeriods = openPos.barsHeld / 8;
+        // Timeframe-accurate 8h funding periods calculation
+        const fundingPeriods = openPos.barsHeld / barsPer8h;
         const fundingCost =
-          (openPos.entryPrice * openPos.qty) * (config.fundingRatePer8hPct / 100) * fundingPeriods;
+          openPos.entryPrice * openPos.qty * (config.fundingRatePer8hPct / 100) * fundingPeriods;
 
         const equityDelta = grossPnl - exitFee - Math.max(0, fundingCost);
         const netPnl = equityDelta - openPos.entryFeeUsd;
         totalFeesPaidUsd += exitFee;
         equity += equityDelta;
+        closedBarsTotal += openPos.barsHeld;
 
         const notional = openPos.entryPrice * openPos.qty;
         const pnlPct = notional > 0 ? (netPnl / notional) * 100 : 0;
@@ -253,13 +301,11 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
         if (mom > 0.015 && rsi > 56 && rsi < 75 && c > e21) signalSide = 'LONG';
         else if (config.allowShort && mom < -0.015 && rsi < 44 && rsi > 25 && c < e21) signalSide = 'SHORT';
       } else {
-        // Multi-Timeframe Confluence proxy (EMA50 macro + EMA9/21 + RSI)
         if (c > e50 && e9 > e21 && rsi >= 48 && rsi <= 68) signalSide = 'LONG';
         else if (config.allowShort && c < e50 && e9 < e21 && rsi <= 52 && rsi >= 32) signalSide = 'SHORT';
       }
 
       if (signalSide) {
-        // Execute on nextBar open with realistic slippage
         const rawOpen = nextBar.open;
         const entryPrice = signalSide === 'LONG' ? rawOpen * (1 + slipMult) : rawOpen * (1 - slipMult);
         const slDist = atr * config.stopLossAtrMult;
@@ -301,13 +347,14 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
         ? (exitPrice - openPos.entryPrice) * openPos.qty
         : (openPos.entryPrice - exitPrice) * openPos.qty;
     const exitFee = exitPrice * openPos.qty * feeMult;
-    const fundingPeriods = openPos.barsHeld / 8;
+    const fundingPeriods = openPos.barsHeld / barsPer8h;
     const fundingCost =
       openPos.entryPrice * openPos.qty * (config.fundingRatePer8hPct / 100) * fundingPeriods;
     const equityDelta = grossPnl - exitFee - Math.max(0, fundingCost);
     const netPnl = equityDelta - openPos.entryFeeUsd;
     totalFeesPaidUsd += exitFee;
     equity += equityDelta;
+    closedBarsTotal += openPos.barsHeld;
     const notional = openPos.entryPrice * openPos.qty;
     trades.push({
       entryTime: openPos.entryTime,
@@ -371,6 +418,16 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
   const netReturnUsd = equity - config.initialCapital;
   const totalReturnPct = config.initialCapital > 0 ? (netReturnUsd / config.initialCapital) * 100 : 0;
 
+  const winRatePct = trades.length > 0 ? Number(((wins.length / trades.length) * 100).toFixed(1)) : 0;
+  const avgWinR =
+    wins.length > 0
+      ? wins.reduce((a, b) => a + Math.max(0.1, b.rMultiple), 0) / wins.length
+      : config.takeProfitRR;
+  const riskOfRuinPct =
+    trades.length >= 3 ? computeRiskOfRuinPct(winRatePct / 100, avgWinR, config.riskPerTradePct) : 0;
+  const avgHoldingHours =
+    trades.length > 0 ? Number(((closedBarsTotal / trades.length) * barHours).toFixed(1)) : 0;
+
   const walkForward = computeWalkForwardValidation(trades);
   const monteCarlo = computeMonteCarloRisk(trades, config.initialCapital, config.riskPerTradePct);
   if (walkForward?.robustnessVerdict === 'NGUY CƠ OVERFIT') {
@@ -387,7 +444,7 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
     totalReturnPct: Number(totalReturnPct.toFixed(2)),
     netReturnUsd: Number(netReturnUsd.toFixed(2)),
     finalCapital: Number(equity.toFixed(2)),
-    winRatePct: trades.length > 0 ? Number(((wins.length / trades.length) * 100).toFixed(1)) : 0,
+    winRatePct,
     profitFactor: grossLoss > 0 ? Number((grossWin / grossLoss).toFixed(2)) : grossWin > 0 ? 99 : 0,
     sharpeRatio,
     sortinoRatio,
@@ -414,5 +471,92 @@ export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestR
     auditWarnings,
     walkForward,
     monteCarlo,
+    riskOfRuinPct,
+    avgHoldingHours,
+  };
+}
+
+/**
+ * Zero-look-ahead-bias bar-by-bar backtest engine with timeframe-scaled funding,
+ * Walk-Forward validation, Monte Carlo stress runs, Parameter Sensitivity grid,
+ * and cross-strategy comparison.
+ */
+export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestResult {
+  const closes = candles.map((c) => c.close);
+  const precomputed = {
+    closes,
+    ema9: calcEMA(closes, 9),
+    ema21: calcEMA(closes, 21),
+    ema50: calcEMA(closes, 50),
+    rsi14: calcRSI(closes, 14),
+    atr14: calcATR(candles, 14),
+    bb: calcBollingerBands(closes, 20, 2),
+  };
+
+  const base = runBacktestCore(candles, config, precomputed);
+
+  // Parameter Sensitivity Matrix across SL ATR multiplier & Target R:R
+  const slGrid = Array.from(
+    new Set([
+      Number(Math.max(0.8, config.stopLossAtrMult * 0.75).toFixed(1)),
+      Number(config.stopLossAtrMult.toFixed(1)),
+      Number(Math.min(4.5, config.stopLossAtrMult * 1.35).toFixed(1)),
+    ])
+  );
+  const rrGrid = Array.from(
+    new Set([
+      Number(Math.max(1.2, config.takeProfitRR * 0.75).toFixed(1)),
+      Number(config.takeProfitRR.toFixed(1)),
+      Number(Math.min(5.0, config.takeProfitRR * 1.3).toFixed(1)),
+    ])
+  );
+
+  const parameterSensitivity: NonNullable<BacktestResult['parameterSensitivity']> = [];
+  for (const slMult of slGrid) {
+    for (const rr of rrGrid) {
+      if (slMult === Number(config.stopLossAtrMult.toFixed(1)) && rr === Number(config.takeProfitRR.toFixed(1))) {
+        parameterSensitivity.push({
+          stopLossAtrMult: slMult,
+          takeProfitRR: rr,
+          totalReturnPct: base.totalReturnPct,
+          profitFactor: base.profitFactor,
+          maxDrawdownPct: base.maxDrawdownPct,
+          totalTrades: base.totalTrades,
+        });
+      } else {
+        const sub = runBacktestCore(candles, { ...config, stopLossAtrMult: slMult, takeProfitRR: rr }, precomputed);
+        parameterSensitivity.push({
+          stopLossAtrMult: slMult,
+          takeProfitRR: rr,
+          totalReturnPct: sub.totalReturnPct,
+          profitFactor: sub.profitFactor,
+          maxDrawdownPct: sub.maxDrawdownPct,
+          totalTrades: sub.totalTrades,
+        });
+      }
+    }
+  }
+
+  // Multi-strategy benchmark on identical candle stream
+  const strategyComparison: NonNullable<BacktestResult['strategyComparison']> = ALL_STRATEGIES.map((strategy) => {
+    const res =
+      strategy === config.strategy
+        ? base
+        : runBacktestCore(candles, { ...config, strategy }, precomputed);
+    return {
+      strategy,
+      totalTrades: res.totalTrades,
+      winRatePct: res.winRatePct,
+      totalReturnPct: res.totalReturnPct,
+      profitFactor: res.profitFactor,
+      maxDrawdownPct: res.maxDrawdownPct,
+      sharpeRatio: res.sharpeRatio,
+    };
+  });
+
+  return {
+    ...base,
+    parameterSensitivity,
+    strategyComparison,
   };
 }

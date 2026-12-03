@@ -48,7 +48,13 @@ import {
   svgYToPrice,
   updatePriceTargetPrice,
 } from '../engine/priceTargets';
-import { LiquidationCluster, OHLCV, Timeframe, TradingSignal } from '../engine/types';
+import {
+  LiquidationCluster,
+  LiquiditySweepDetection,
+  OHLCV,
+  Timeframe,
+  TradingSignal,
+} from '../engine/types';
 import { useLocale } from '../i18n/LocaleContext';
 import { formatCompactUsd, formatDurationVi, formatPrice } from '../utils/format';
 
@@ -63,6 +69,7 @@ interface CandlestickChartProps {
   supportLevels?: number[];
   resistanceLevels?: number[];
   liquidationClusters?: LiquidationCluster[];
+  liquiditySweep?: LiquiditySweepDetection | null;
   onCreatePriceAlert?: (target: PriceTargetLine) => void;
 }
 
@@ -134,6 +141,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   supportLevels,
   resistanceLevels,
   liquidationClusters,
+  liquiditySweep,
   onCreatePriceAlert,
 }) => {
   const { locale, t, fmtFullDateTime } = useLocale();
@@ -1517,6 +1525,44 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                 );
               })()}
 
+              {/* Institutional Stop-Hunt / Liquidity Sweep Reversal Marker */}
+              {liquiditySweep?.detected && liquiditySweep.candleTime > 0 && (() => {
+                const sweepIdx = displayCandles.findIndex((c) => c.time === liquiditySweep.candleTime);
+                if (sweepIdx < 0) return null;
+                const isBull = liquiditySweep.direction === 'BULLISH_REVERSAL';
+                const x = padLeft + sweepIdx * xStep + xStep / 2;
+                const yExt = yOf(liquiditySweep.wickExtremePrice);
+                const rawY = isBull
+                  ? Math.min(padTop + priceH - 12, yExt + 14)
+                  : Math.max(padTop + 14, yExt - 12);
+                const anchor = x > width - padRight - 72 ? 'end' : x < padLeft + 60 ? 'start' : 'middle';
+                const strokeHex = isBull ? '#34D399' : '#FB7185';
+                return (
+                  <g pointerEvents="none" data-testid="chart-liquidity-sweep-marker">
+                    <circle
+                      cx={x}
+                      cy={yExt}
+                      r={4}
+                      fill={strokeHex}
+                      fillOpacity={0.28}
+                      stroke={strokeHex}
+                      strokeWidth={1.3}
+                    />
+                    <text
+                      x={x}
+                      y={rawY}
+                      textAnchor={anchor}
+                      fill={strokeHex}
+                      fontSize="9.5"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, ui-monospace, monospace"
+                    >
+                      {isBull ? '⚡ Sweep Low' : '⚡ Sweep High'} ({liquiditySweep.strengthScore})
+                    </text>
+                  </g>
+                );
+              })()}
+
               {/* Interactive Price & Time Ruler Box */}
               {activeRuler && (() => {
                 const x1 = padLeft + activeRuler.fromIndex * xStep + xStep / 2;
@@ -1994,6 +2040,12 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
               </strong>{' '}
               ({trendChannel.slopePctPerBar >= 0 ? '+' : ''}
               {trendChannel.slopePctPerBar.toFixed(2)}%/n)
+            </span>
+          )}
+
+          {liquiditySweep?.detected && (
+            <span className={liquiditySweep.direction === 'BULLISH_REVERSAL' ? 'text-emerald-400' : 'text-rose-400'}>
+              ⚡ {liquiditySweep.direction === 'BULLISH_REVERSAL' ? t('Quét Đáy LONG', 'Bull Sweep') : t('Quét Đỉnh SHORT', 'Bear Sweep')} ({liquiditySweep.strengthScore}/100)
             </span>
           )}
         </div>

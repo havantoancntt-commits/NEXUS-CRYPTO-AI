@@ -1,10 +1,12 @@
 import { normalizeAgentVoteCounts } from './agentReconciliation';
+import { OrderBookMicrostructureAnalysis } from './orderbookDepth';
 import {
   CoinQualityAssessment,
   ConfidenceBreakdown,
   CvdAndLiquidationOverview,
   DataQualityReport,
   LiquidityMetrics,
+  LiquiditySweepDetection,
   MacroContextSummary,
   MarketTicker,
   QuantMetrics,
@@ -27,6 +29,8 @@ export interface SignalBuildInput {
   macroContext?: MacroContextSummary | null;
   cvdLiquidation?: CvdAndLiquidationOverview | null;
   coinQuality?: CoinQualityAssessment | null;
+  microstructure?: OrderBookMicrostructureAnalysis | null;
+  sweepSignal?: LiquiditySweepDetection | null;
   verifiedBacktestSample?: number;
   verifiedBacktestWinRate?: number;
   aiDirectionOverride?: SignalDirection;
@@ -211,6 +215,24 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     }
   }
 
+  const wallPers = input.microstructure?.wallPersistence ?? null;
+  const sweepSig = input.sweepSignal ?? input.microstructure?.liquiditySweep ?? null;
+  const alignedSweep =
+    Boolean(sweepSig?.detected) &&
+    ((isLong && sweepSig?.direction === 'BULLISH_REVERSAL') ||
+      (isShort && sweepSig?.direction === 'BEARISH_REVERSAL'));
+  const opposingSweep =
+    Boolean(sweepSig?.detected && sweepSig.strengthScore >= 62) &&
+    ((isLong && sweepSig?.direction === 'BEARISH_REVERSAL') ||
+      (isShort && sweepSig?.direction === 'BULLISH_REVERSAL'));
+
+  if (alignedSweep && sweepSig) {
+    liquidityPts = Math.min(15, liquidityPts + (sweepSig.strengthScore >= 72 ? 3 : 2));
+  }
+  if (wallPers?.available && wallPers.dominantVerdict === 'HẤP THỤ THẬT' && wallPers.absorptionScore >= 62) {
+    liquidityPts = Math.min(15, liquidityPts + 1);
+  }
+
   let sentimentPts = 6;
   if (fearGreedValue !== null) {
     if (isLong && fearGreedValue > 82) sentimentPts = 2;
@@ -227,6 +249,8 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
   let contrarianPenalty = 0;
   if (isLong && liquidity.trapRisk === 'BULL_TRAP') contrarianPenalty -= 15;
   if (isShort && liquidity.trapRisk === 'BEAR_TRAP') contrarianPenalty -= 15;
+  if (opposingSweep) contrarianPenalty -= 9;
+  if (wallPers?.available && wallPers.spoofingRiskScore >= 65) contrarianPenalty -= 8;
   if (primaryTech.atrPct > 5.5) contrarianPenalty -= 8;
   if ((ticker.spreadPct ?? 0) > 0.25) contrarianPenalty -= 10;
   if (isLong && cvdRegime === 'PHÂN PHỐI SPOT ÂM THẦM') contrarianPenalty -= 8;
@@ -288,6 +312,14 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     riskGateVerdict = 'HẠ CẤP TÍN HIỆU';
     riskGateAdjustment = -10;
     riskGateNotes = 'Đà tăng kéo bởi đòn bẩy Phái sinh thiếu Spot hậu thuẫn kèm Funding dương — Hạ cấp tín hiệu.';
+  } else if (opposingSweep && sweepSig) {
+    riskGateVerdict = 'HẠ CẤP TÍN HIỆU';
+    riskGateAdjustment = -14;
+    riskGateNotes = `Phát hiện cú quét Stop-Hunt ngược chiều (${sweepSig.direction === 'BEARISH_REVERSAL' ? 'Quét đỉnh đảo chiều giảm' : 'Quét đáy rút chân tăng'}, lực ${sweepSig.strengthScore}/100) — Hạ cấp để tránh bẫy thanh khoản.`;
+  } else if (wallPers?.available && wallPers.spoofingRiskScore >= 65) {
+    riskGateVerdict = 'HẠ CẤP TÍN HIỆU';
+    riskGateAdjustment = -10;
+    riskGateNotes = `Phát hiện tường ảo L2 Spoofing (${wallPers.spoofingRiskScore}/100): ${wallPers.spoofAlertVi}`;
   } else if (isLong && macro?.dataAvailable && macro.macroScore <= 30) {
     riskGateVerdict = 'HẠ CẤP TÍN HIỆU';
     riskGateAdjustment = -10;
@@ -446,10 +478,11 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     confirmationConditions: input.aiConfirmations ?? [
       `Đóng nến ${timeframe} xác nhận giữ cấu trúc ngoài vùng nhiễu`,
       'Khối lượng giao dịch vượt trung bình 20 phiên khi chạm vùng Entry',
+      ...(alignedSweep && sweepSig ? [`Hợp lưu Liquidity Sweep đảo chiều (${sweepSig.strengthScore}/100)`] : []),
     ],
     invalidationConditions: input.aiInvalidations ?? [
       `Giá phá vỡ dứt khoát mức Stop Loss ${Number(stopLoss.toPrecision(6))}`,
-      'Risk Gate phát hiện đảo chiều đột ngột của Funding/OI hoặc tin tức vĩ mô tiêu cực',
+      'Risk Gate phát hiện đảo chiều đột ngột của Funding/OI hoặc tường L2 Spoofing rút thanh khoản',
     ],
     riskGateVerdict,
     riskGateNotes,
@@ -461,5 +494,7 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     lastCheckedPrice: price,
     lastCheckedAt: now,
     coinQuality: coinQuality ?? undefined,
+    liquiditySweepEvent: sweepSig?.detected ? sweepSig : null,
+    wallPersistenceStatus: wallPers?.available ? wallPers.dominantVerdict : null,
   };
 }

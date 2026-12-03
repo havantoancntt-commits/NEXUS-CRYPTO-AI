@@ -144,11 +144,14 @@ export function calcADX(candles: OHLCV[], period = 14): number[] {
   }
 
   let adxSum = 0;
-  for (let i = period; i < period * 2; i++) adxSum += dx[i];
+  for (let i = period; i < period * 2; i++) {
+    adxSum += Number.isFinite(dx[i]) ? dx[i] : 0;
+  }
   let adx = adxSum / period;
   result[period * 2 - 1] = adx;
   for (let i = period * 2; i < candles.length; i++) {
-    adx = (adx * (period - 1) + dx[i]) / period;
+    const curDx = Number.isFinite(dx[i]) ? dx[i] : adx;
+    adx = (adx * (period - 1) + curDx) / period;
     result[i] = adx;
   }
   return result;
@@ -333,6 +336,33 @@ export function analyzeTechnicals(candles: OHLCV[], timeframe: Timeframe): Techn
 
   trendScore = Math.max(-100, Math.min(100, trendScore));
 
+  // Ichimoku Cloud summary (9 / 26 / 52)
+  const sliceMid = (len: number) => {
+    const win = candles.slice(-Math.min(candles.length, len));
+    const hi = Math.max(...win.map((c) => c.high));
+    const lo = Math.min(...win.map((c) => c.low));
+    return (hi + lo) / 2;
+  };
+  const tenkan = sliceMid(9);
+  const kijun = sliceMid(26);
+  const senkouA = (tenkan + kijun) / 2;
+  const senkouB = sliceMid(52);
+  const cloudTop = Math.max(senkouA, senkouB);
+  const cloudBottom = Math.min(senkouA, senkouB);
+  const cloudBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' =
+    currentPrice > cloudTop ? 'BULLISH' : currentPrice < cloudBottom ? 'BEARISH' : 'NEUTRAL';
+
+  // Fibonacci retracement from 50-bar swing range
+  const fibWin = candles.slice(-Math.min(candles.length, 50));
+  const swingHigh = Math.max(...fibWin.map((c) => c.high));
+  const swingLow = Math.min(...fibWin.map((c) => c.low));
+  const fibSpan = Math.max(1e-9, swingHigh - swingLow);
+  const isUptrend = currentPrice >= (swingHigh + swingLow) / 2;
+  const fib382 = isUptrend ? swingHigh - fibSpan * 0.382 : swingLow + fibSpan * 0.382;
+  const fib500 = swingLow + fibSpan * 0.5;
+  const fib618 = isUptrend ? swingHigh - fibSpan * 0.618 : swingLow + fibSpan * 0.618;
+  const fib786 = isUptrend ? swingHigh - fibSpan * 0.786 : swingLow + fibSpan * 0.786;
+
   return {
     timeframe,
     currentPrice,
@@ -360,6 +390,21 @@ export function analyzeTechnicals(candles: OHLCV[], timeframe: Timeframe): Techn
     resistanceLevels,
     candlestickPattern: detectCandlestickPattern(candles),
     trendScore,
+    ichimoku: {
+      tenkan: Number(tenkan.toFixed(6)),
+      kijun: Number(kijun.toFixed(6)),
+      senkouA: Number(senkouA.toFixed(6)),
+      senkouB: Number(senkouB.toFixed(6)),
+      cloudBias,
+    },
+    fibonacci: {
+      swingHigh: Number(swingHigh.toFixed(6)),
+      swingLow: Number(swingLow.toFixed(6)),
+      fib382: Number(fib382.toFixed(6)),
+      fib500: Number(fib500.toFixed(6)),
+      fib618: Number(fib618.toFixed(6)),
+      fib786: Number(fib786.toFixed(6)),
+    },
   };
 }
 

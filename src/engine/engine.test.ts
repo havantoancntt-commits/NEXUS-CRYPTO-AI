@@ -184,6 +184,12 @@ import {
   isTickerEligibleForInstitutionalScan,
   partitionScannerRowsByQuality,
 } from './junkFilter';
+import { computePortfolioVarAndHedge } from './portfolioHedge';
+import {
+  analyzeOrderBookWallPersistence,
+  detectInstitutionalLiquiditySweep,
+  TimedOrderBookSnapshot,
+} from './microstructure';
 import {
   AgentReport,
   CorrelationMatrixSummary,
@@ -191,6 +197,7 @@ import {
   MarketTicker,
   NewsItem,
   OHLCV,
+  OrderBookSnapshot,
   PaperOrder,
   PortfolioPosition,
   ScannerRow,
@@ -4178,4 +4185,457 @@ test('63. filterAndSummarizeHeatmapCoins returns zeroed stats when search/filter
   assert.equal(res.summary.topGainer, null);
   assert.equal(res.summary.topLoser, null);
 });
+
+test('64. computePortfolioVarAndHedge computes OLS BTC-Beta, Empirical VaR/CVaR, and neutralizes Net Beta under 100% 1-Click Hedge', () => {
+  const baseTime = 1_760_000_000_000;
+  const btcCandles: OHLCV[] = [];
+  const ethCandles: OHLCV[] = [];
+  let btcPrice = 60000;
+  let ethPrice = 3000;
+
+  for (let i = 0; i < 48; i++) {
+    const rBtc = Math.sin(i * 0.65) * 0.014 + (i % 7 === 0 ? -0.022 : 0.002);
+    const rEth = rBtc * 1.35 + (i % 5 === 0 ? 0.003 : -0.001);
+    const nextBtc = btcPrice * Math.exp(rBtc);
+    const nextEth = ethPrice * Math.exp(rEth);
+    btcCandles.push({
+      time: baseTime + i * 3_600_000,
+      open: btcPrice,
+      high: Math.max(btcPrice, nextBtc) * 1.003,
+      low: Math.min(btcPrice, nextBtc) * 0.997,
+      close: nextBtc,
+      volume: 1000,
+    });
+    ethCandles.push({
+      time: baseTime + i * 3_600_000,
+      open: ethPrice,
+      high: Math.max(ethPrice, nextEth) * 1.003,
+      low: Math.min(ethPrice, nextEth) * 0.997,
+      close: nextEth,
+      volume: 2000,
+    });
+    btcPrice = nextBtc;
+    ethPrice = nextEth;
+  }
+
+  const positions: PortfolioPosition[] = [
+    {
+      id: 'POS-ETH',
+      symbol: 'ETHUSDT',
+      side: 'LONG',
+      entryPrice: ethPrice * 0.98,
+      quantity: 4, // ~ $12,000 notional
+      leverage: 3,
+      stopLoss: ethPrice * 0.92,
+      takeProfit: ethPrice * 1.12,
+      openedAt: baseTime,
+    },
+  ];
+  const paperOrders: PaperOrder[] = [
+    {
+      orderId: 'PPR-BTC',
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      orderType: 'MARKET',
+      status: 'OPEN',
+      leverage: 2,
+      initialQuantity: 0.1, // ~ $6,000 notional
+      remainingQuantity: 0.1,
+      entryPrice: btcPrice,
+      markPrice: btcPrice,
+      stopLoss: btcPrice * 0.95,
+      originalStopLoss: btcPrice * 0.95,
+      takeProfit1: btcPrice * 1.04,
+      takeProfit2: btcPrice * 1.08,
+      autoBreakeven: true,
+      breakevenMoved: false,
+      tp1Filled: false,
+      peakFavorablePrice: btcPrice,
+      marginUsedUsd: (btcPrice * 0.1) / 2,
+      feesPaidUsd: 3,
+      realizedPnlUsd: 0,
+      unrealizedPnlUsd: 0,
+      unrealizedRoePct: 0,
+      liquidationPrice: btcPrice * 0.55,
+      mfePct: 0,
+      maePct: 0,
+      rMultiple: 0,
+      createdAt: baseTime,
+      filledAt: baseTime,
+      events: [{ time: baseTime, label: 'FILLED', price: btcPrice }],
+    },
+  ];
+
+  const report = computePortfolioVarAndHedge({
+    positions,
+    paperOrders,
+    priceMap: { BTCUSDT: btcPrice, ETHUSDT: ethPrice },
+    accountEquityUsd: 10000,
+    candlesBySymbol: { BTCUSDT: btcCandles, ETHUSDT: ethCandles },
+    overrideHedgeRatioPct: 100,
+    now: baseTime + 48 * 3_600_000,
+  });
+
+  assert.equal(report.varMethod, 'HISTORICAL_EMPIRICAL');
+  assert.equal(report.portfolioLegsCount, 1);
+  assert.equal(report.paperLegsCount, 1);
+  assert.ok(report.dailyVar95Usd > 0);
+  assert.ok(report.dailyCvar95Usd >= report.dailyVar95Usd);
+  assert.ok(report.dailyVar99Usd >= report.dailyVar95Usd);
+  assert.ok(report.btcBetaNetExposureUsd > ethPrice * 4);
+  assert.equal(report.recommendation.needed, true);
+  assert.equal(report.recommendation.side, 'SHORT');
+  assert.ok(Math.abs(report.recommendation.projectedNetBetaAfterUsd) <= 1);
+  assert.ok(report.recommendation.projectedVar95AfterUsd < report.dailyVar95Usd);
+  assert.ok(report.recommendation.projectedVarReductionPct > 20);
+  assert.ok(report.recommendation.stopLoss > report.recommendation.entryPrice);
+  assert.ok(report.recommendation.takeProfit1 < report.recommendation.entryPrice);
+});
+
+test('65. analyzeOrderBookWallPersistence distinguishes vanished SPOOFING_SUSPECT walls from REAL_ABSORPTION', () => {
+  const makeBook = (bidWallQuote: number, askWallQuote = 40_000): OrderBookSnapshot => ({
+    bids: [
+      { price: 60000, qty: 1, totalQuote: 60_000 },
+      { price: 59950, qty: 0.5, totalQuote: 29_975 },
+      { price: 59800, qty: bidWallQuote / 59800, totalQuote: bidWallQuote },
+      { price: 59700, qty: 0.4, totalQuote: 23_880 },
+    ],
+    asks: [
+      { price: 60010, qty: 1, totalQuote: 60_010 },
+      { price: 60150, qty: askWallQuote / 60150, totalQuote: askWallQuote },
+      { price: 60250, qty: 0.4, totalQuote: 24_100 },
+      { price: 60350, qty: 0.4, totalQuote: 24_140 },
+    ],
+    bestBid: 60000,
+    bestAsk: 60010,
+    spreadPct: 0.016,
+    bidImbalancePct: 60,
+    source: 'Binance Spot L2 (Top 50)',
+  });
+
+  const t0 = 1_760_000_000_000;
+  // Case A: Giant Bid wall at 59800 disappears abruptly while candles never trade down to 59800
+  const spoofSnaps: TimedOrderBookSnapshot[] = [
+    { timestamp: t0, orderBook: makeBook(500_000) },
+    { timestamp: t0 + 6000, orderBook: makeBook(490_000) },
+    { timestamp: t0 + 12000, orderBook: makeBook(15_000) },
+  ];
+  const untouchedCandles: OHLCV[] = [
+    { time: t0 - 3_600_000, open: 60050, high: 60200, low: 59980, close: 60040, volume: 100 },
+    { time: t0, open: 60040, high: 60180, low: 59990, close: 60030, volume: 120 },
+  ];
+  const spoofReport = analyzeOrderBookWallPersistence(spoofSnaps, untouchedCandles);
+  assert.equal(spoofReport.dominantVerdict, 'NGHI VẤN SPOOFING');
+  assert.ok(spoofReport.spoofingEventsCount >= 1);
+  assert.equal(
+    spoofReport.trackedBidWalls.some((w) => w.classification === 'SPOOFING_SUSPECT'),
+    true
+  );
+
+  // Case B: Giant Bid wall at 59800 holds firmly across 3 frames while candle tests 59810
+  const absorbSnaps: TimedOrderBookSnapshot[] = [
+    { timestamp: t0, orderBook: makeBook(450_000) },
+    { timestamp: t0 + 6000, orderBook: makeBook(440_000) },
+    { timestamp: t0 + 12000, orderBook: makeBook(420_000) },
+  ];
+  const touchedCandles: OHLCV[] = [
+    { time: t0 - 3_600_000, open: 60020, high: 60100, low: 59820, close: 60005, volume: 220 },
+    { time: t0, open: 60005, high: 60090, low: 59805, close: 60015, volume: 250 },
+  ];
+  const absorbReport = analyzeOrderBookWallPersistence(absorbSnaps, touchedCandles);
+  assert.equal(absorbReport.dominantVerdict, 'HẤP THỤ THẬT');
+  assert.ok(absorbReport.absorptionScore >= 60);
+  assert.equal(
+    absorbReport.trackedBidWalls.some((w) => w.classification === 'REAL_ABSORPTION'),
+    true
+  );
+});
+
+test('66. detectInstitutionalLiquiditySweep detects Stop-Hunt sweeps with OI clusters + wick recovery and returns NONE when unconfirmed', () => {
+  const baseTime = 1_760_000_000_000;
+  const candles: OHLCV[] = Array.from({ length: 14 }, (_, i) => ({
+    time: baseTime + i * 3_600_000,
+    open: 60100,
+    high: 60350,
+    low: 59950,
+    close: 60120,
+    volume: 150,
+    quoteVolume: 150 * 60120,
+    takerBuyQuoteVolume: 150 * 60120 * 0.5,
+  }));
+
+  // Inject bullish stop-hunt bar sweeping below sellSidePool (59900) and recovering sharply
+  candles.push({
+    time: baseTime + 14 * 3_600_000,
+    open: 60020,
+    high: 60250,
+    low: 59620,
+    close: 60180,
+    volume: 420,
+    quoteVolume: 420 * 60180,
+    takerBuyQuoteVolume: 420 * 60180 * 0.58,
+  });
+
+  const longCluster = {
+    id: 'LONG_25X',
+    side: 'LONG_LIQ' as const,
+    price: 59750,
+    bandMin: 59600,
+    bandMax: 59850,
+    leverageTier: '25x' as const,
+    estimatedUsd: 12_000_000,
+    distancePct: -0.71,
+    intensityScore: 84,
+    labelVi: 'Thanh lý Long 25x quanh $59,750',
+  };
+
+  const sweep = detectInstitutionalLiquiditySweep({
+    candles,
+    liquidity: {
+      buySidePools: [60600],
+      sellSidePools: [59900],
+      equalHighs: [],
+      equalLows: [59910],
+      fairValueGaps: [],
+      nearestOrderBlock: { type: 'DEMAND', low: 59850, high: 60000 },
+      liquiditySweep: 'SWEEP_LOW_BULLISH',
+      trapRisk: 'THẤP',
+    },
+    liquidationMap: {
+      available: true,
+      currentPrice: 60180,
+      openInterestUsd: 1_500_000_000,
+      longShortRatio: 1.15,
+      fundingRate: 0.0001,
+      nearestShortCluster: null,
+      nearestLongCluster: longCluster,
+      imbalanceRatio: 0.4,
+      dominantMagnetSide: 'LONG_LIQ',
+      shortLiqTotalUsd: 5_000_000,
+      longLiqTotalUsd: 12_000_000,
+      magnetSummaryVi: 'Long liq below',
+      source: 'Binance Futures OI',
+      clusters: [longCluster],
+    },
+  });
+
+  assert.equal(sweep.detected, true);
+  assert.equal(sweep.direction, 'BULLISH_REVERSAL');
+  assert.equal(sweep.cvdConfirmed, true);
+  assert.ok(sweep.strengthScore >= 70);
+  assert.equal(sweep.oiClusterMatched, 'LONG_LIQ 25x');
+
+  // Insufficient candles -> NONE
+  const emptySweep = detectInstitutionalLiquiditySweep({
+    candles: candles.slice(0, 4),
+    liquidity: {
+      buySidePools: [],
+      sellSidePools: [],
+      equalHighs: [],
+      equalLows: [],
+      fairValueGaps: [],
+      nearestOrderBlock: null,
+      liquiditySweep: 'KHÔNG',
+      trapRisk: 'THẤP',
+    },
+  });
+  assert.equal(emptySweep.detected, false);
+  assert.equal(emptySweep.direction, 'NONE');
+});
+
+test('67. buildDeterministicSignal boosts aligned Sweep + Real Absorption and downgrades opposing Sweeps & Spoofing risk', () => {
+  const now = 1_760_000_000_000;
+  const candles = makeTrendingCandles(60, 50000, 140);
+  const tech = analyzeTechnicals(candles, '1h');
+  const quant = analyzeQuantMetrics(candles, '1h');
+  const liq = analyzeLiquidityAndSMC(candles);
+  const price = tech.currentPrice;
+
+  const baseInput = {
+    ticker: {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price,
+      priceChange24hPct: 2.8,
+      high24h: price * 1.03,
+      low24h: price * 0.97,
+      volume24hQuote: 900_000_000,
+      volume24hBase: 16_000,
+    },
+    timeframe: '1h' as const,
+    primaryTech: { ...tech, trendScore: 68 },
+    higherTech: { ...tech, trendScore: 58 },
+    quant,
+    liquidity: liq,
+    dataQuality: {
+      source: 'Binance',
+      fetchedAt: now,
+      latencyMs: 50,
+      freshnessSec: 1,
+      isStale: false,
+      hasMissingValues: false,
+      hasOutliers: false,
+      completenessPct: 100,
+      status: 'LIVE' as const,
+      warnings: [],
+    },
+    fearGreedValue: 55,
+  };
+
+  const baselineSig = buildDeterministicSignal(baseInput);
+  const spoofDowngraded = buildDeterministicSignal({
+    ...baseInput,
+    microstructure: {
+      ...analyzeOrderBookMicrostructure(null, price),
+      wallPersistence: {
+        available: true,
+        snapshotCount: 4,
+        observationSpanSec: 18,
+        absorptionScore: 22,
+        spoofingRiskScore: 76,
+        dominantVerdict: 'NGHI VẤN SPOOFING',
+        spoofAlertVi: 'Tường Bid giả đã bị rút.',
+        trackedBidWalls: [],
+        trackedAskWalls: [],
+        spoofingEventsCount: 1,
+      },
+    },
+  });
+
+  assert.equal(spoofDowngraded.riskGateVerdict, 'HẠ CẤP TÍN HIỆU');
+  assert.ok(spoofDowngraded.confidenceScore < baselineSig.confidenceScore);
+
+  const alignedSweepSig = buildDeterministicSignal({
+    ...baseInput,
+    sweepSignal: {
+      detected: true,
+      direction: 'BULLISH_REVERSAL',
+      strengthScore: 82,
+      sweptLevelPrice: price * 0.99,
+      wickExtremePrice: price * 0.985,
+      wickRecoveryPct: 68,
+      candleTime: candles[candles.length - 1].time,
+      barsAgo: 0,
+      oiClusterMatched: 'LONG_LIQ 25x',
+      cvdConfirmed: true,
+      l2AbsorptionConfirmed: true,
+      spoofingConflict: false,
+      invalidationPrice: price * 0.985,
+      verdictVi: 'Quét thanh khoản đáy mạnh.',
+    },
+  });
+  assert.ok(
+    alignedSweepSig.confidenceBreakdown.liquidityEvidence >=
+      baselineSig.confidenceBreakdown.liquidityEvidence
+  );
+  assert.equal(alignedSweepSig.liquiditySweepEvent?.direction, 'BULLISH_REVERSAL');
+});
+
+test('Backtest Engine preserves zero look-ahead invariance and computes timeframe-aware funding, RoR, sensitivity & strategy matrix', () => {
+  const baseCandles = makeTrendingCandles(180, 42000, 110);
+  const splitIdx = 120;
+  const splitTime = baseCandles[splitIdx].time;
+
+  const mutatedFutureCandles = baseCandles.map((c, idx) =>
+    idx >= splitIdx
+      ? {
+          ...c,
+          open: c.open * 0.55,
+          high: c.high * 0.58,
+          low: c.low * 0.5,
+          close: c.close * 0.52,
+        }
+      : c
+  );
+
+  const cfgBase = {
+    symbol: 'BTCUSDT',
+    strategy: 'Trend Following' as const,
+    timeframe: '1h' as const,
+    initialCapital: 10000,
+    feePct: 0.05,
+    slippageBps: 5,
+    fundingRatePer8hPct: 0.01,
+    riskPerTradePct: 1.5,
+    stopLossAtrMult: 1.8,
+    takeProfitRR: 2.2,
+    allowShort: true,
+  };
+
+  const resOriginal = runBacktest(baseCandles, cfgBase);
+  const resMutatedFuture = runBacktest(mutatedFutureCandles, cfgBase);
+
+  const origBeforeSplit = resOriginal.trades.filter((t) => t.exitTime < splitTime);
+  const mutBeforeSplit = resMutatedFuture.trades.filter((t) => t.exitTime < splitTime);
+  assert.deepEqual(origBeforeSplit, mutBeforeSplit);
+
+  assert.equal(typeof resOriginal.riskOfRuinPct, 'number');
+  assert.equal(typeof resOriginal.avgHoldingHours, 'number');
+  assert.ok(Array.isArray(resOriginal.parameterSensitivity) && resOriginal.parameterSensitivity.length >= 1);
+  assert.ok(Array.isArray(resOriginal.strategyComparison) && resOriginal.strategyComparison.length === 5);
+
+  const res15m = runBacktest(baseCandles, { ...cfgBase, timeframe: '15m' });
+  const res4h = runBacktest(baseCandles, { ...cfgBase, timeframe: '4h' });
+  assert.ok((res4h.avgHoldingHours ?? 0) >= (res15m.avgHoldingHours ?? 0));
+});
+
+test('Paper Trading rejects any leverage > 1 when isolated liquidation triggers before Stop Loss', () => {
+  // 10x LONG -> liq is 9% below entry (~54600), whereas SL is 12% below entry (52800)
+  const rejected = createPaperOrder(
+    {
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      orderType: 'MARKET',
+      leverage: 10,
+      quantity: 0.05,
+      liveMarketPrice: 60000,
+      stopLoss: 52800,
+      takeProfit2: 68000,
+      autoBreakeven: true,
+    },
+    10000,
+    1000
+  );
+  assert.equal(rejected.order, undefined);
+  assert.ok(rejected.error && rejected.error.includes('thanh lý'));
+
+  // Same 10x LONG with safe 3% SL (58200 > liq ~54600) is accepted cleanly
+  const accepted = createPaperOrder(
+    {
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      orderType: 'MARKET',
+      leverage: 10,
+      quantity: 0.05,
+      liveMarketPrice: 60000,
+      stopLoss: 58200,
+      takeProfit2: 66000,
+      autoBreakeven: true,
+    },
+    10000,
+    1000
+  );
+  assert.ok(accepted.order);
+  assert.equal(accepted.order?.status, 'OPEN');
+});
+
+test('Technical analysis outputs finite Ichimoku Cloud and Fibonacci retracement levels', () => {
+  const candles = makeTrendingCandles(100, 50000, 95);
+  const tech = analyzeTechnicals(candles, '4h');
+  assert.ok(tech.ichimoku);
+  assert.ok(Number.isFinite(tech.ichimoku!.tenkan));
+  assert.ok(Number.isFinite(tech.ichimoku!.kijun));
+  assert.ok(Number.isFinite(tech.ichimoku!.senkouA));
+  assert.ok(Number.isFinite(tech.ichimoku!.senkouB));
+  assert.equal(tech.ichimoku!.cloudBias, 'BULLISH');
+
+  assert.ok(tech.fibonacci);
+  assert.ok(tech.fibonacci!.swingHigh > tech.fibonacci!.swingLow);
+  assert.ok(tech.fibonacci!.fib382 > tech.fibonacci!.fib500);
+  assert.ok(tech.fibonacci!.fib500 > tech.fibonacci!.fib618);
+  assert.ok(tech.fibonacci!.fib618 > tech.fibonacci!.fib786);
+});
+
 
