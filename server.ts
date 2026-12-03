@@ -8,6 +8,7 @@ import { computeCvdAndLiquidationMap } from './src/engine/cvdLiquidation';
 import { computePaperAccountSummary } from './src/engine/paperTrading';
 import { analyzePortfolioRisk } from './src/engine/portfolio';
 import { analyzeLiquidityAndSMC } from './src/engine/quant';
+import { computeCalibrationMetrics } from './src/engine/signalAnalytics';
 import { selectNewSignalsToPublish } from './src/engine/signalRadar';
 import { AnalysisMode, BacktestConfig, PortfolioPosition, Timeframe } from './src/engine/types';
 import { runMultiAgentAnalysis } from './server/agentsOrchestrator';
@@ -219,6 +220,8 @@ async function startServer() {
     const shortWins = shortSignals.filter((s) => s.status.startsWith('TP')).length;
     const shortClosed = shortSignals.filter((s) => s.status.startsWith('TP') || s.status === 'SL đạt').length;
 
+    const calibrationMetrics = computeCalibrationMetrics(signals);
+
     return {
       totalSignals: signals.length,
       directionalSignals: directional.length,
@@ -234,6 +237,7 @@ async function startServer() {
         closedTotal < 30
           ? `Cỡ mẫu đã đóng hiện là ${closedTotal} lệnh (< 30 lệnh) — chưa đủ ý nghĩa thống kê để kết luận hiệu suất.`
           : null,
+      calibrationMetrics,
     };
   }
 
@@ -768,11 +772,11 @@ async function startServer() {
       }
       const timeframe = normalizeTimeframe(req.query.timeframe, '15m');
       const rawLimit = Number(req.query.limit || 84);
-      const limit = Number.isFinite(rawLimit) ? Math.min(120, Math.max(20, Math.round(rawLimit))) : 84;
+      const limit = Number.isFinite(rawLimit) ? Math.min(240, Math.max(20, Math.round(rawLimit))) : 84;
 
       const { candles, quality } = await fetchKlines(symbol, timeframe, limit);
       const liveTick = getAllLiveTicks().get(symbol);
-      const liveCandles = applyLiveTickToCandles(candles, liveTick?.price, timeframe);
+      const liveCandles = applyLiveTickToCandles(candles, liveTick?.price, timeframe, Date.now(), 260);
 
       res.json({
         symbol,
@@ -1239,9 +1243,13 @@ async function startServer() {
     (req, res) => {
       const authReq = req as AuthenticatedRequest;
       const signalId = sanitizeText(req.params.id, 80);
-      const updated = cancelSignalById(signalId);
-      if (!updated) {
+      const result = cancelSignalById(signalId);
+      if (!result.signal) {
         res.status(404).json({ error: 'Không tìm thấy tín hiệu' });
+        return;
+      }
+      if (result.conflict) {
+        res.status(409).json({ error: result.error || 'Tín hiệu đã đóng — không thể chỉnh sửa.' });
         return;
       }
       appendAuditLog({
@@ -1254,7 +1262,7 @@ async function startServer() {
         outcome: 'ALLOWED',
         ipAddress: getClientIp(req),
       });
-      res.json({ signal: updated });
+      res.json({ signal: result.signal });
     }
   );
 
@@ -1271,6 +1279,28 @@ async function startServer() {
           res.status(400).json({ error: 'Invalid asset symbol format.' });
           return;
         }
+        const checkOptNumber = (val: unknown, min: number, max: number, label: string): string | null => {
+          if (val === undefined) return null;
+          if (typeof val !== 'number' || !Number.isFinite(val) || val < min || val > max) {
+            return `Tham số ${label} không hợp lệ (yêu cầu số hữu hạn trong khoảng ${min}..${max}).`;
+          }
+          return null;
+        };
+        const validationErr =
+          checkOptNumber(cfg.initialCapital, 100, 10_000_000, 'initialCapital') ||
+          checkOptNumber(cfg.feePct, 0, 2, 'feePct') ||
+          checkOptNumber(cfg.slippageBps, 0, 200, 'slippageBps') ||
+          checkOptNumber(cfg.spreadBps, 0, 150, 'spreadBps') ||
+          checkOptNumber(cfg.leverage, 1, 25, 'leverage') ||
+          checkOptNumber(cfg.fundingRatePer8hPct, -1, 1, 'fundingRatePer8hPct') ||
+          checkOptNumber(cfg.riskPerTradePct, 0.2, 10, 'riskPerTradePct') ||
+          checkOptNumber(cfg.stopLossAtrMult, 0.5, 6, 'stopLossAtrMult') ||
+          checkOptNumber(cfg.takeProfitRR, 1.0, 10, 'takeProfitRR');
+        if (validationErr) {
+          res.status(400).json({ error: validationErr });
+          return;
+        }
+
         const timeframe = normalizeTimeframe(cfg.timeframe, '1h');
         const { candles, quality } = await fetchKlines(symbol, timeframe, 500);
         if (candles.length < 40 || quality.status === 'ERROR') {
@@ -1285,13 +1315,15 @@ async function startServer() {
           symbol,
           strategy: cfg.strategy || 'Trend Following',
           timeframe,
-          initialCapital: Math.min(10_000_000, Math.max(100, Number(cfg.initialCapital) || 10000)),
-          feePct: Math.min(2, Math.max(0, Number(cfg.feePct ?? 0.05))),
-          slippageBps: Math.min(200, Math.max(0, Number(cfg.slippageBps ?? 5))),
-          fundingRatePer8hPct: Math.min(1, Math.max(-1, Number(cfg.fundingRatePer8hPct ?? 0.01))),
-          riskPerTradePct: Math.min(10, Math.max(0.2, Number(cfg.riskPerTradePct ?? 1.5))),
-          stopLossAtrMult: Math.min(6, Math.max(0.5, Number(cfg.stopLossAtrMult ?? 1.8))),
-          takeProfitRR: Math.min(10, Math.max(1.0, Number(cfg.takeProfitRR ?? 2.2))),
+          initialCapital: cfg.initialCapital ?? 10000,
+          feePct: cfg.feePct ?? 0.05,
+          slippageBps: cfg.slippageBps ?? 5,
+          spreadBps: cfg.spreadBps ?? 2,
+          leverage: cfg.leverage ?? 1,
+          fundingRatePer8hPct: cfg.fundingRatePer8hPct ?? 0.01,
+          riskPerTradePct: cfg.riskPerTradePct ?? 1.5,
+          stopLossAtrMult: cfg.stopLossAtrMult ?? 1.8,
+          takeProfitRR: cfg.takeProfitRR ?? 2.2,
           allowShort: cfg.allowShort !== false,
         };
 

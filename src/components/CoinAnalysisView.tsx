@@ -448,14 +448,36 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
                       {fmtRelTime(activeSignal.detectedAt)} · {fmtSession(activeSignal.detectedAt)}
                     </span>
                   </div>
+                  {(activeSignal.candleConfirmationStatus || data.dataQuality.candleConfirmationStatus) && (
+                    <div className="flex items-center justify-between text-[11px] font-mono text-stone-400">
+                      <span>{t('Trạng thái nến phân tích:', 'Analysis Bar Status:')}</span>
+                      <span
+                        className={
+                          (activeSignal.candleConfirmationStatus ?? data.dataQuality.candleConfirmationStatus) === 'CLOSED_CANDLE'
+                            ? 'text-emerald-400 font-semibold'
+                            : 'text-amber-300 font-semibold'
+                        }
+                      >
+                        {(activeSignal.candleConfirmationStatus ?? data.dataQuality.candleConfirmationStatus) === 'CLOSED_CANDLE'
+                          ? t('NẾN ĐÃ ĐÓNG', 'CLOSED CANDLE')
+                          : t('NẾN ĐANG CHẠY', 'PREVIEW ONLY')}
+                      </span>
+                    </div>
+                  )}
                   <div className="grid grid-cols-2 gap-2 font-mono tabular-nums">
                     <div className="rounded-lg bg-[#0A0908] p-2.5 border border-stone-800">
                       <div className="text-stone-400 text-[11px]">Confidence Score</div>
                       <div className="text-base font-bold text-amber-300">{activeSignal.confidenceScore}/100</div>
                     </div>
                     <div className="rounded-lg bg-[#0A0908] p-2.5 border border-stone-800">
-                      <div className="text-stone-400 text-[11px]">Risk / Reward</div>
+                      <div className="text-stone-400 text-[11px]">{t('Net R:R (sau phí)', 'Net R:R (post-cost)')}</div>
                       <div className="text-base font-bold text-stone-100">1 : {activeSignal.riskReward}</div>
+                      {activeSignal.grossRiskReward !== undefined && (
+                        <div className="text-[10px] text-stone-400">
+                          Gross 1:{activeSignal.grossRiskReward}
+                          {activeSignal.estimatedCostPct !== undefined ? ` · Cost ${activeSignal.estimatedCostPct}%` : ''}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -594,9 +616,33 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
               <div className="flex justify-between">
                 <span className="text-stone-400">VWAP / ATR%</span>
                 <span className="font-mono text-stone-100">
-                  {formatPrice(data.primaryTech.vwap)} / {data.primaryTech.atrPct.toFixed(2)}%
+                  {formatPrice(data.primaryTech.sessionVwap ?? data.primaryTech.vwap)} / {data.primaryTech.atrPct.toFixed(2)}%
                 </span>
               </div>
+              <div className="flex justify-between">
+                <span className="text-stone-400">EMA (200)</span>
+                <span className={`font-mono ${data.primaryTech.ema200Ready ? 'text-stone-100' : 'text-amber-300'}`}>
+                  {data.primaryTech.ema200Ready
+                    ? formatPrice(data.primaryTech.ema200)
+                    : t('Chưa đủ 200 nến', 'NOT READY (<200 bars)')}
+                </span>
+              </div>
+              {data.primaryTech.stochastic && (
+                <div className="flex justify-between">
+                  <span className="text-stone-400">Stoch %K/%D · MFI(14)</span>
+                  <span className="font-mono text-stone-100">
+                    {data.primaryTech.stochastic.k}/{data.primaryTech.stochastic.d} · {data.primaryTech.mfi14 ?? '—'}
+                  </span>
+                </div>
+              )}
+              {data.primaryTech.volumeProfile && (
+                <div className="flex justify-between">
+                  <span className="text-stone-400">Volume Profile POC</span>
+                  <span className="font-mono text-amber-300">
+                    {formatPrice(data.primaryTech.volumeProfile.poc)}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-stone-400">BOS / CHoCH</span>
                 <span className="font-mono text-stone-100">
@@ -636,11 +682,21 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
               </div>
               <div className="flex justify-between">
                 <span className="text-stone-400">{t('Xác suất tiếp diễn (Lịch sử)', 'Continuation Prob (Hist.)')}</span>
-                <span className="font-mono text-amber-300">
+                <span className="font-mono text-amber-300 text-right">
                   {t('Tăng', 'Bull')} {data.quant.historicalBullContinuationProb}% · {t('Giảm', 'Bear')}{' '}
                   {data.quant.historicalBearContinuationProb}%
                 </span>
               </div>
+              {data.quant.bullContinuationCi95 && (
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-stone-400">
+                    Wilson 95% CI ({td(data.quant.continuationStatus ?? 'READY')})
+                  </span>
+                  <span className="font-mono text-stone-300">
+                    [{data.quant.bullContinuationCi95[0]}%–{data.quant.bullContinuationCi95[1]}%] (n={data.quant.continuationSampleCount ?? 0})
+                  </span>
+                </div>
+              )}
               <div className="pt-1 text-stone-400">
                 {t('Trạng thái:', 'Regime:')} {td(data.quant.volatilityRegime)}
               </div>

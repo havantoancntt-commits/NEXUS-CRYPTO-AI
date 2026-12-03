@@ -6,6 +6,11 @@ import {
   VenuePriceQuote,
 } from '../src/engine/dataFusion';
 import {
+  classifyDataStatus,
+  splitClosedAndLiveCandle,
+  validateOHLCVSeries,
+} from '../src/engine/dataIntegrity';
+import {
   analyzeLiquidityAndSMC,
   analyzeQuantMetrics,
   analyzeTechnicals,
@@ -178,20 +183,31 @@ export function buildDataQuality(
   meta?: Partial<DataQualityReport>
 ): DataQualityReport {
   const freshnessSec = Math.max(0, Math.round((Date.now() - fetchedAt) / 1000));
-  const isStale = freshnessSec > 180;
-  const status: DataQualityReport['status'] =
-    completenessPct < 50 ? 'ERROR' : isStale ? 'STALE' : 'LIVE';
+  const classified = classifyDataStatus({
+    freshnessSec,
+    completenessPct,
+    timeframe: meta?.timeframe,
+    hasMissingValues: meta?.hasMissingValues ?? completenessPct < 100,
+    hasOutliers: meta?.hasOutliers ?? false,
+    offline: completenessPct <= 0,
+  });
   const streamHealth = getStreamHealth();
   return {
     source,
     fetchedAt,
     latencyMs,
     freshnessSec,
-    isStale,
-    hasMissingValues: completenessPct < 100,
+    isStale: classified.isStale,
+    hasMissingValues: meta?.hasMissingValues ?? completenessPct < 100,
     hasOutliers: meta?.hasOutliers ?? false,
     completenessPct,
-    status,
+    status: classified.legacyStatus,
+    statusLevel: classified.statusLevel,
+    timeframe: meta?.timeframe,
+    invalidBarsRemoved: meta?.invalidBarsRemoved,
+    gapCount: meta?.gapCount,
+    missingGapBars: meta?.missingGapBars,
+    candleConfirmationStatus: meta?.candleConfirmationStatus,
     warnings,
     consensusExchanges: meta?.consensusExchanges,
     crossExchangeSpreadBps: meta?.crossExchangeSpreadBps,
@@ -545,11 +561,15 @@ export async function fetchAllTickers(): Promise<{
               ? Number(byLin.openInterestValue)
               : undefined;
 
+            const nowTs = Date.now();
             return {
               symbol: base.symbol,
               baseAsset: base.symbol.replace('USDT', ''),
               quoteAsset: 'USDT',
               exchange: fused.acceptedVenues.join(' + '),
+              marketType: 'SPOT',
+              receiveTimestamp: nowTs,
+              sourceTimestamp: nowTs,
               price: fused.consensusPrice || base.price,
               priceChange24hPct: base.changePct,
               high24h: base.high,
@@ -682,25 +702,33 @@ export async function fetchKlines(
             ]
           >
         >(url, 3800);
-        const candles: OHLCV[] = data
-          .map((k) => ({
-            time: k[0],
-            open: Number(k[1]),
-            high: Number(k[2]),
-            low: Number(k[3]),
-            close: Number(k[4]),
-            volume: Number(k[5]),
-            quoteVolume: k[7] !== undefined ? Number(k[7]) : undefined,
-            takerBuyQuoteVolume: k[10] !== undefined ? Number(k[10]) : undefined,
-          }))
-          .filter((c) => Number.isFinite(c.close) && c.close > 0);
-        if (candles.length >= 15) {
+        const rawCandles: OHLCV[] = data.map((k) => ({
+          time: k[0],
+          open: Number(k[1]),
+          high: Number(k[2]),
+          low: Number(k[3]),
+          close: Number(k[4]),
+          volume: Number(k[5]),
+          quoteVolume: k[7] !== undefined ? Number(k[7]) : undefined,
+          takerBuyQuoteVolume: k[10] !== undefined ? Number(k[10]) : undefined,
+        }));
+        const report = validateOHLCVSeries(rawCandles, interval, { expectedBars: limit });
+        if (report.validCandles.length >= 15) {
           return {
-            data: candles,
+            data: report.validCandles,
             fetchedAt: Date.now(),
             latencyMs,
             source: 'Binance Klines',
-            qualityMeta: { completenessPct: candles.length >= 30 ? 100 : 75 },
+            qualityMeta: {
+              timeframe: interval,
+              completenessPct: report.completenessPct,
+              hasMissingValues: report.hasMissingValues,
+              hasOutliers: report.hasOutliers,
+              invalidBarsRemoved: report.invalidBarsRemoved,
+              gapCount: report.gapCount,
+              missingGapBars: report.missingGapBars,
+              warnings: report.warnings,
+            },
           };
         }
       } catch {
@@ -710,31 +738,35 @@ export async function fetchKlines(
       // Failover 1: Bybit Spot Klines (newest-first, reverse to ascending)
       try {
         const bybitTf = BYBIT_INTERVAL_MAP[interval] || '60';
-        const url = `https://api.bybit.com/v5/market/kline?category=spot&symbol=${safeSym}&interval=${bybitTf}&limit=${Math.min(limit, 200)}`;
+        const url = `https://api.bybit.com/v5/market/kline?category=spot&symbol=${safeSym}&interval=${bybitTf}&limit=${Math.min(limit, 240)}`;
         const { data, latencyMs } = await fetchJsonWithTimeout<{
           result?: { list?: Array<[string, string, string, string, string, string]> };
         }>(url, 3800);
         const list = data.result?.list || [];
-        const candles: OHLCV[] = [...list]
-          .reverse()
-          .map((k) => ({
-            time: Number(k[0]),
-            open: Number(k[1]),
-            high: Number(k[2]),
-            low: Number(k[3]),
-            close: Number(k[4]),
-            volume: Number(k[5]),
-          }))
-          .filter((c) => Number.isFinite(c.close) && c.close > 0);
-        if (candles.length >= 15) {
+        const rawCandles: OHLCV[] = [...list].reverse().map((k) => ({
+          time: Number(k[0]),
+          open: Number(k[1]),
+          high: Number(k[2]),
+          low: Number(k[3]),
+          close: Number(k[4]),
+          volume: Number(k[5]),
+        }));
+        const report = validateOHLCVSeries(rawCandles, interval, { expectedBars: limit });
+        if (report.validCandles.length >= 15) {
           return {
-            data: candles,
+            data: report.validCandles,
             fetchedAt: Date.now(),
             latencyMs,
             source: 'Bybit Klines (Failover)',
             qualityMeta: {
-              completenessPct: candles.length >= 30 ? 95 : 70,
-              warnings: ['Dùng nến Bybit dự phòng do Binance Klines chậm/gián đoạn.'],
+              timeframe: interval,
+              completenessPct: Math.min(95, report.completenessPct),
+              hasMissingValues: report.hasMissingValues,
+              hasOutliers: report.hasOutliers,
+              invalidBarsRemoved: report.invalidBarsRemoved,
+              gapCount: report.gapCount,
+              missingGapBars: report.missingGapBars,
+              warnings: ['Dùng nến Bybit dự phòng do Binance Klines chậm/gián đoạn.', ...report.warnings],
             },
           };
         }
@@ -749,30 +781,34 @@ export async function fetchKlines(
       const { data, latencyMs } = await fetchJsonWithTimeout<{
         data?: Array<[string, string, string, string, string, string]>;
       }>(url, 3800);
-      const candles: OHLCV[] = [...(data.data || [])]
-        .reverse()
-        .map((k) => ({
-          time: Number(k[0]),
-          open: Number(k[1]),
-          high: Number(k[2]),
-          low: Number(k[3]),
-          close: Number(k[4]),
-          volume: Number(k[5]),
-        }))
-        .filter((c) => Number.isFinite(c.close) && c.close > 0);
+      const rawCandles: OHLCV[] = [...(data.data || [])].reverse().map((k) => ({
+        time: Number(k[0]),
+        open: Number(k[1]),
+        high: Number(k[2]),
+        low: Number(k[3]),
+        close: Number(k[4]),
+        volume: Number(k[5]),
+      }));
+      const report = validateOHLCVSeries(rawCandles, interval, { expectedBars: limit });
 
-      if (candles.length === 0) {
+      if (report.validCandles.length === 0) {
         throw new Error(`Không có dữ liệu nến từ Binance/Bybit/OKX cho ${safeSym}`);
       }
 
       return {
-        data: candles,
+        data: report.validCandles,
         fetchedAt: Date.now(),
         latencyMs,
         source: 'OKX Candles (Failover)',
         qualityMeta: {
-          completenessPct: 90,
-          warnings: ['Dùng nến OKX dự phòng.'],
+          timeframe: interval,
+          completenessPct: Math.min(90, report.completenessPct),
+          hasMissingValues: report.hasMissingValues,
+          hasOutliers: report.hasOutliers,
+          invalidBarsRemoved: report.invalidBarsRemoved,
+          gapCount: report.gapCount,
+          missingGapBars: report.missingGapBars,
+          warnings: ['Dùng nến OKX dự phòng.', ...report.warnings],
         },
       };
     });
@@ -784,7 +820,8 @@ export async function fetchKlines(
         entry.fetchedAt,
         entry.latencyMs,
         entry.qualityMeta?.completenessPct ?? 100,
-        entry.qualityMeta?.warnings ?? []
+        entry.qualityMeta?.warnings ?? [],
+        { ...entry.qualityMeta, timeframe: interval }
       ),
     };
   } catch (err) {
@@ -792,16 +829,26 @@ export async function fetchKlines(
     if (stale) {
       return {
         candles: stale.data,
-        quality: buildDataQuality(stale.source, stale.fetchedAt, stale.latencyMs, 75, [
-          `Dùng nến cache do lỗi API: ${err instanceof Error ? err.message : 'Lỗi mạng'}`,
-        ]),
+        quality: buildDataQuality(
+          stale.source,
+          stale.fetchedAt,
+          stale.latencyMs,
+          75,
+          [`Dùng nến cache do lỗi API: ${err instanceof Error ? err.message : 'Lỗi mạng'}`],
+          { timeframe: interval }
+        ),
       };
     }
     return {
       candles: [],
-      quality: buildDataQuality('Multi-Exchange Klines', Date.now(), 0, 0, [
-        `Không tải được biểu đồ ${safeSym} (${interval}): ${err instanceof Error ? err.message : 'Lỗi'}`,
-      ]),
+      quality: buildDataQuality(
+        'Multi-Exchange Klines',
+        Date.now(),
+        0,
+        0,
+        [`Không tải được biểu đồ ${safeSym} (${interval}): ${err instanceof Error ? err.message : 'Lỗi'}`],
+        { timeframe: interval }
+      ),
     };
   }
 }
@@ -837,22 +884,21 @@ export async function fetchPerpKlines(
             ]
           >
         >(url, 3600);
-        const candles: OHLCV[] = data
-          .map((k) => ({
-            time: k[0],
-            open: Number(k[1]),
-            high: Number(k[2]),
-            low: Number(k[3]),
-            close: Number(k[4]),
-            volume: Number(k[5]),
-            quoteVolume: k[7] !== undefined ? Number(k[7]) : undefined,
-            takerBuyQuoteVolume: k[10] !== undefined ? Number(k[10]) : undefined,
-          }))
-          .filter((c) => Number.isFinite(c.close) && c.close > 0);
+        const rawCandles: OHLCV[] = data.map((k) => ({
+          time: k[0],
+          open: Number(k[1]),
+          high: Number(k[2]),
+          low: Number(k[3]),
+          close: Number(k[4]),
+          volume: Number(k[5]),
+          quoteVolume: k[7] !== undefined ? Number(k[7]) : undefined,
+          takerBuyQuoteVolume: k[10] !== undefined ? Number(k[10]) : undefined,
+        }));
+        const report = validateOHLCVSeries(rawCandles, interval, { expectedBars: limit });
 
-        if (candles.length >= 12) {
+        if (report.validCandles.length >= 12) {
           return {
-            data: candles,
+            data: report.validCandles,
             fetchedAt: Date.now(),
             latencyMs,
             source: 'Binance Futures Perpetual',
@@ -863,29 +909,27 @@ export async function fetchPerpKlines(
       }
 
       const bybitTf = BYBIT_INTERVAL_MAP[interval] || '60';
-      const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${safeSym}&interval=${bybitTf}&limit=${Math.min(limit, 120)}`;
+      const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${safeSym}&interval=${bybitTf}&limit=${Math.min(limit, 240)}`;
       const { data, latencyMs } = await fetchJsonWithTimeout<{
         result?: { list?: Array<[string, string, string, string, string, string, string?]> };
       }>(url, 3600);
       const list = data.result?.list || [];
-      const candles: OHLCV[] = [...list]
-        .reverse()
-        .map((k) => ({
-          time: Number(k[0]),
-          open: Number(k[1]),
-          high: Number(k[2]),
-          low: Number(k[3]),
-          close: Number(k[4]),
-          volume: Number(k[5]),
-          quoteVolume: k[6] !== undefined ? Number(k[6]) : undefined,
-        }))
-        .filter((c) => Number.isFinite(c.close) && c.close > 0);
+      const rawCandles: OHLCV[] = [...list].reverse().map((k) => ({
+        time: Number(k[0]),
+        open: Number(k[1]),
+        high: Number(k[2]),
+        low: Number(k[3]),
+        close: Number(k[4]),
+        volume: Number(k[5]),
+        quoteVolume: k[6] !== undefined ? Number(k[6]) : undefined,
+      }));
+      const report = validateOHLCVSeries(rawCandles, interval, { expectedBars: limit });
 
       return {
-        data: candles,
+        data: report.validCandles,
         fetchedAt: Date.now(),
         latencyMs,
-        source: candles.length > 0 ? 'Bybit Linear Perpetual (Failover)' : 'Không có dữ liệu Perp',
+        source: report.validCandles.length > 0 ? 'Bybit Linear Perpetual (Failover)' : 'Không có dữ liệu Perp',
       };
     });
 
@@ -1289,7 +1333,7 @@ export async function buildScannerAndOverview() {
     const [{ tickers, quality }, global, btcKlinesRes, marketCapDir] = await Promise.all([
       fetchAllTickers(),
       fetchGlobalOverview(),
-      fetchKlines('BTCUSDT', '1h', 120),
+      fetchKlines('BTCUSDT', '1h', 240),
       fetchMarketCapDirectory().catch(() => null),
     ]);
 
@@ -1300,9 +1344,11 @@ export async function buildScannerAndOverview() {
     );
 
     const btcTicker = tickers.find((t) => t.symbol === 'BTCUSDT') || tickers[0];
+    const btcSplit = splitClosedAndLiveCandle(btcKlinesRes.candles, '1h');
+    const btcAnalysisCandles = btcSplit.analysisCandles;
     const btcTech =
-      btcKlinesRes.candles.length >= 25
-        ? analyzeTechnicals(btcKlinesRes.candles, '1h')
+      btcAnalysisCandles.length >= 25
+        ? analyzeTechnicals(btcAnalysisCandles, '1h')
         : analyzeTechnicals(
             [
               {
@@ -1316,7 +1362,7 @@ export async function buildScannerAndOverview() {
             ],
             '1h'
           );
-    const btcQuant = analyzeQuantMetrics(btcKlinesRes.candles, '1h', btcKlinesRes.candles);
+    const btcQuant = analyzeQuantMetrics(btcAnalysisCandles, '1h', btcAnalysisCandles);
 
     const fundingValues = topTickers
       .map((t) => t.fundingRate)
@@ -1514,10 +1560,10 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
     marketCapDir,
   ] = await Promise.all([
     fetchAllTickers(),
-    fetchKlines(safeSym, timeframe, 220),
-    fetchKlines(safeSym, higherTf, 160),
+    fetchKlines(safeSym, timeframe, 240),
+    fetchKlines(safeSym, higherTf, 240),
     fetchPerpKlines(safeSym, timeframe, 96).catch(() => ({ candles: [] as OHLCV[], source: 'Không có Perp' })),
-    safeSym !== 'BTCUSDT' ? fetchKlines('BTCUSDT', timeframe, 220).catch(() => null) : Promise.resolve(null),
+    safeSym !== 'BTCUSDT' ? fetchKlines('BTCUSDT', timeframe, 240).catch(() => null) : Promise.resolve(null),
     fetchGlobalOverview(),
     fetchCryptoNews(),
     fetchMacroContext().catch(() => null as MacroContextSummary | null),
@@ -1529,8 +1575,19 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
   const price = foundTicker?.price || lastCandle?.close || 0;
   const syncedCandles =
     price > 0 && klinesRes.candles.length > 0
-      ? applyLiveTickToCandles(klinesRes.candles, price, timeframe)
+      ? applyLiveTickToCandles(klinesRes.candles, price, timeframe, Date.now(), 260)
       : klinesRes.candles;
+
+  const primarySplit = splitClosedAndLiveCandle(syncedCandles, timeframe);
+  const analysisCandles = primarySplit.analysisCandles;
+  const syncedHigherRaw =
+    higherKlinesRes.candles.length >= 25
+      ? price > 0
+        ? applyLiveTickToCandles(higherKlinesRes.candles, price, higherTf, Date.now(), 260)
+        : higherKlinesRes.candles
+      : [];
+  const higherSplit =
+    syncedHigherRaw.length >= 25 ? splitClosedAndLiveCandle(syncedHigherRaw, higherTf) : null;
 
   const deriv = await fetchOrderBookAndDerivatives(safeSym, price);
   const ticker: MarketTicker = foundTicker
@@ -1546,6 +1603,7 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
         baseAsset: safeSym.replace('USDT', ''),
         quoteAsset: 'USDT',
         exchange: 'Binance · Bybit · OKX',
+        marketType: 'SPOT',
         price,
         priceChange24hPct: 0,
         high24h: lastCandle?.high || price,
@@ -1568,24 +1626,18 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
     marketCapUsd: capEntry?.marketCapUsd,
     marketCapRank: capEntry?.marketCapRank,
     marketCapDirAvailable: Boolean(marketCapDir && marketCapDir.size >= 40),
-    candles: syncedCandles,
+    candles: analysisCandles,
     orderBook: deriv.orderBook,
     futuresFeedOnline,
   });
 
-  const primaryTech = analyzeTechnicals(syncedCandles, timeframe);
-  const higherTech =
-    higherKlinesRes.candles.length >= 25
-      ? analyzeTechnicals(
-          price > 0 ? applyLiveTickToCandles(higherKlinesRes.candles, price, higherTf) : higherKlinesRes.candles,
-          higherTf
-        )
-      : undefined;
-  const btcBenchCandles = safeSym === 'BTCUSDT' ? syncedCandles : btcBenchmarkRes?.candles;
-  const quant = analyzeQuantMetrics(syncedCandles, timeframe, btcBenchCandles);
-  const liquidity = analyzeLiquidityAndSMC(syncedCandles);
+  const primaryTech = analyzeTechnicals(analysisCandles, timeframe);
+  const higherTech = higherSplit ? analyzeTechnicals(higherSplit.analysisCandles, higherTf) : undefined;
+  const btcBenchCandles = safeSym === 'BTCUSDT' ? analysisCandles : btcBenchmarkRes?.candles;
+  const quant = analyzeQuantMetrics(analysisCandles, timeframe, btcBenchCandles);
+  const liquidity = analyzeLiquidityAndSMC(analysisCandles);
   const cvdLiquidation: CvdAndLiquidationOverview = computeCvdAndLiquidationMap({
-    spotCandles: syncedCandles,
+    spotCandles: analysisCandles,
     perpCandles: perpKlinesRes.candles,
     liquidity,
     currentPrice: price,
@@ -1604,13 +1656,15 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
     crossExchangeSpreadBps: tickerQuality.crossExchangeSpreadBps,
     sourcesHealth: getAllSourcesHealth(),
     streamMode: tickerQuality.streamMode,
+    timeframe,
+    candleConfirmationStatus: primarySplit.candleConfirmationStatus,
   };
 
   const { microstructure, liquiditySweep } = evaluateSymbolMicrostructure({
     symbol: safeSym,
     orderBook: deriv.orderBook,
     currentPrice: price,
-    candles: syncedCandles,
+    candles: analysisCandles,
     liquidity,
     cvdLiquidation,
   });
@@ -1629,6 +1683,7 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
     coinQuality,
     microstructure,
     sweepSignal: liquiditySweep,
+    candleCloseTime: primarySplit.lastClosedCandleTime,
   });
 
   const relevantNews = news

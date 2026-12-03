@@ -634,13 +634,35 @@ export function updateSignalsWithLivePrices(priceMap: Record<string, number>): {
   };
 }
 
-export function cancelSignalById(signalId: string): TradingSignal | null {
+const IMMUTABLE_TERMINAL_STATUSES = new Set<TradingSignal['status']>([
+  'SL đạt',
+  'TP1 đạt',
+  'TP2 đạt',
+  'TP3 đạt',
+  'Hết hiệu lực',
+  'Hủy',
+  'Không đủ dữ liệu',
+]);
+
+export function cancelSignalById(signalId: string): {
+  signal: TradingSignal | null;
+  conflict?: boolean;
+  error?: string;
+} {
   const store = readStore();
   const idx = store.signals.findIndex((s) => s.signalId === signalId);
-  if (idx === -1) return null;
-  store.signals[idx] = { ...store.signals[idx], status: 'Hủy', lastCheckedAt: Date.now() };
+  if (idx === -1) return { signal: null };
+  const current = store.signals[idx];
+  if (IMMUTABLE_TERMINAL_STATUSES.has(current.status)) {
+    return {
+      signal: current,
+      conflict: true,
+      error: `Tín hiệu đã ở trạng thái kết thúc (${current.status}) — sổ cái bất biến không cho phép hủy sau khi đóng.`,
+    };
+  }
+  store.signals[idx] = { ...current, status: 'Hủy', lastCheckedAt: Date.now() };
   writeStore(store);
-  return store.signals[idx];
+  return { signal: store.signals[idx] };
 }
 
 export function getPortfolioState(userId = DEFAULT_WORKSPACE_ID) {

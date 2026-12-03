@@ -1,5 +1,6 @@
 import { applyLiveTickToCandles } from '../src/engine/candlestick';
 import { computeCvdAndLiquidationMap } from '../src/engine/cvdLiquidation';
+import { splitClosedAndLiveCandle } from '../src/engine/dataIntegrity';
 import {
   evaluateCoinQuality,
   isTickerEligibleForInstitutionalScan,
@@ -91,7 +92,7 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
       fetchAllTickers(),
       fetchGlobalOverview(),
       fetchMacroContext().catch(() => null as MacroContextSummary | null),
-      fetchKlines('BTCUSDT', timeframe, 120).catch(() => null),
+      fetchKlines('BTCUSDT', timeframe, 240).catch(() => null),
       fetchMarketCapDirectory().catch(() => null),
     ]);
 
@@ -169,8 +170,8 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
       if (!baseTicker || baseTicker.price <= 0) return null;
 
       const [klinesRes, higherRes, perpRes, deriv] = await Promise.all([
-        fetchKlines(sym, timeframe, 120),
-        fetchKlines(sym, higherTf, 96).catch(() => ({ candles: [] as OHLCV[] })),
+        fetchKlines(sym, timeframe, 240),
+        fetchKlines(sym, higherTf, 240).catch(() => ({ candles: [] as OHLCV[] })),
         fetchPerpKlines(sym, timeframe, 72).catch(() => ({ candles: [] as OHLCV[], source: 'Không có Perp' })),
         fetchOrderBookAndDerivatives(sym, baseTicker.price).catch(() => ({
           orderBook: null,
@@ -183,11 +184,16 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
       if (klinesRes.candles.length < 25) return null;
 
       const livePrice = liveTicks.get(sym)?.price || baseTicker.price;
-      const syncedCandles = applyLiveTickToCandles(klinesRes.candles, livePrice, timeframe);
+      const syncedCandles = applyLiveTickToCandles(klinesRes.candles, livePrice, timeframe, Date.now(), 260);
       const syncedHigher =
         higherRes.candles.length >= 25
-          ? applyLiveTickToCandles(higherRes.candles, livePrice, higherTf)
+          ? applyLiveTickToCandles(higherRes.candles, livePrice, higherTf, Date.now(), 260)
           : undefined;
+
+      const primarySplit = splitClosedAndLiveCandle(syncedCandles, timeframe);
+      const higherSplit = syncedHigher ? splitClosedAndLiveCandle(syncedHigher, higherTf) : null;
+      const analysisCandles = primarySplit.analysisCandles;
+      const analysisHigher = higherSplit ? higherSplit.analysisCandles : undefined;
 
       const ticker: MarketTicker = {
         ...baseTicker,
@@ -206,7 +212,7 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
         marketCapUsd: capEntry?.marketCapUsd,
         marketCapRank: capEntry?.marketCapRank,
         marketCapDirAvailable,
-        candles: syncedCandles,
+        candles: analysisCandles,
         orderBook: deriv.orderBook,
         futuresFeedOnline,
       });
@@ -216,13 +222,13 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
         return null;
       }
 
-      const primaryTech = analyzeTechnicals(syncedCandles, timeframe);
-      const higherTech = syncedHigher ? analyzeTechnicals(syncedHigher, higherTf) : undefined;
-      const bench = sym === 'BTCUSDT' ? syncedCandles : btcBenchmarkCandles;
-      const quant = analyzeQuantMetrics(syncedCandles, timeframe, bench);
-      const liquidity = analyzeLiquidityAndSMC(syncedCandles);
+      const primaryTech = analyzeTechnicals(analysisCandles, timeframe);
+      const higherTech = analysisHigher ? analyzeTechnicals(analysisHigher, higherTf) : undefined;
+      const bench = sym === 'BTCUSDT' ? analysisCandles : btcBenchmarkCandles;
+      const quant = analyzeQuantMetrics(analysisCandles, timeframe, bench);
+      const liquidity = analyzeLiquidityAndSMC(analysisCandles);
       const cvdOverview = computeCvdAndLiquidationMap({
-        spotCandles: syncedCandles,
+        spotCandles: analysisCandles,
         perpCandles: perpRes.candles,
         liquidity,
         currentPrice: livePrice,
@@ -237,7 +243,7 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
         symbol: sym,
         orderBook: deriv.orderBook,
         currentPrice: livePrice,
-        candles: syncedCandles,
+        candles: analysisCandles,
         liquidity,
         cvdLiquidation: cvdOverview,
       });
@@ -268,6 +274,7 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
         consensusExchanges: tickerQuality.consensusExchanges,
         crossExchangeSpreadBps: tickerQuality.crossExchangeSpreadBps,
         streamMode: tickerQuality.streamMode,
+        candleConfirmationStatus: primarySplit.candleConfirmationStatus,
       };
 
       const signal = buildDeterministicSignal({
@@ -284,6 +291,7 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
         coinQuality: fullCoinQuality,
         microstructure,
         sweepSignal: liquiditySweep,
+        candleCloseTime: primarySplit.lastClosedCandleTime,
         verifiedBacktestSample: calStats.sampleSize,
         verifiedBacktestWinRate: calStats.winRatePct,
       });

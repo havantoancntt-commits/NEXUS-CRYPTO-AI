@@ -9,6 +9,8 @@ export function detectMarketRegime(params: {
 }): MarketRegimeResult {
   const { btcTech, btcQuant, global, avgFundingRate = 0.0001, advancingPct = 50 } = params;
   const fng = global.fearGreedValue;
+  const entropy = btcQuant.advanced?.shannonEntropy ?? 0.6;
+  const hurstRegime = btcQuant.advanced?.hurstRegime ?? 'RANDOM_WALK';
 
   let volatilityState: MarketRegimeResult['volatilityState'] = 'Biến động trung bình';
   if (btcQuant.volatilityRegime === 'NÉN BIẾN ĐỘNG' || btcTech.atrPct < 1.2) {
@@ -24,6 +26,11 @@ export function detectMarketRegime(params: {
   let recommendedStrategy = 'Range Trading / Pullback chọn lọc tại vùng thanh khoản';
   let positionSizeMultiplier = 0.85;
 
+  const isBreadthConflict =
+    (btcTech.trendScore >= 30 && advancingPct <= 35) ||
+    (btcTech.trendScore <= -30 && advancingPct >= 65);
+  const isHighEntropyChaos = entropy > 0.9 && hurstRegime === 'RANDOM_WALK' && Math.abs(btcTech.trendScore) < 35;
+
   if (fng !== null && fng <= 22 && btcTech.trendScore < -25) {
     primaryRegime = 'Hoảng loạn (Panic)';
     riskAppetite = 'Risk-Off';
@@ -34,6 +41,20 @@ export function detectMarketRegime(params: {
     riskAppetite = 'Risk-On';
     recommendedStrategy = 'Cảnh giác Long Squeeze, thắt chặt Trailing Stop, không FOMO breakout';
     positionSizeMultiplier = 0.6;
+  } else if (isBreadthConflict || isHighEntropyChaos) {
+    primaryRegime = 'Bất định / Xung đột (Uncertain Regime)';
+    riskAppetite = 'Risk-Off';
+    recommendedStrategy = 'Độ nhiễu cao hoặc BTC lệch pha độ rộng thị trường — giảm size ≤ 0.45x, ưu tiên đứng ngoài';
+    positionSizeMultiplier = 0.45;
+  } else if (
+    btcTech.bosDetected !== 'KHÔNG' &&
+    (btcQuant.volatilityRegime === 'BÙNG NỔ BIẾN ĐỘNG' || btcTech.adx14 >= 22) &&
+    Math.abs(btcTech.trendScore) >= 32
+  ) {
+    primaryRegime = 'Bứt phá xu hướng (Breakout)';
+    riskAppetite = btcTech.trendScore > 0 ? 'Risk-On' : 'Risk-Off';
+    recommendedStrategy = 'Giao dịch theo xung lực Break of Structure kết hợp xác nhận đóng nến & Volume';
+    positionSizeMultiplier = 0.85;
   } else if (btcTech.trendScore >= 55 && btcTech.adx14 >= 25 && advancingPct >= 60) {
     primaryRegime = 'Tăng trưởng mạnh (Strong Bull)';
     riskAppetite = 'Risk-On';
@@ -58,6 +79,15 @@ export function detectMarketRegime(params: {
     primaryRegime = 'Nén biến động (Volatility Compression)';
     riskAppetite = 'Trung tính';
     recommendedStrategy = 'Chờ phá vỡ nén Bollinger (Volatility Expansion) có xác nhận Volume';
+    positionSizeMultiplier = 0.7;
+  } else if (
+    Math.abs(btcTech.trendScore) < 22 &&
+    btcTech.adx14 < 20 &&
+    (btcTech.obvTrend === 'UP' || btcTech.obvTrend === 'DOWN')
+  ) {
+    primaryRegime = 'Tích lũy / Phân phối (Accumulation / Distribution)';
+    riskAppetite = 'Trung tính';
+    recommendedStrategy = 'Theo dõi dòng tiền OBV/CVD tại biên Volume Profile VAH/VAL chờ xác nhận pha';
     positionSizeMultiplier = 0.7;
   } else if (volatilityState === 'Bùng nổ biến động' || volatilityState === 'Biến động cao') {
     primaryRegime = 'Biến động cao (High Volatility)';
@@ -86,6 +116,11 @@ export function detectMarketRegime(params: {
       name: 'Biến động năm hóa',
       value: `${btcQuant.annualizedVolatilityPct.toFixed(1)}% (ATR ${btcTech.atrPct.toFixed(2)}%)`,
       status: btcTech.atrPct > 3.5 ? 'CẢNH BÁO' : 'TRUNG TÍNH',
+    },
+    {
+      name: 'Entropy & Dòng tiền OBV',
+      value: `Entropy ${entropy.toFixed(2)} · OBV ${btcTech.obvTrend ?? 'FLAT'}`,
+      status: entropy > 0.9 ? 'CẢNH BÁO' : 'TRUNG TÍNH',
     },
     {
       name: 'Funding trung bình',

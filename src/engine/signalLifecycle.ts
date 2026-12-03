@@ -20,8 +20,8 @@ export interface SignalLifecycleEvalResult {
 /**
  * Pure deterministic lifecycle evaluator for stored trading signals.
  * Prevents phantom TP wins on signals that never entered Entry Zone,
- * expires stale unfilled setups after 72h, and avoids redundant state churn
- * when prices haven't changed meaningfully.
+ * expires stale unfilled setups after 72h, computes realizedNetR and holdingTimeMs
+ * when hitting SL/TP, and avoids redundant state churn.
  */
 export function evaluateSignalsWithPrices(
   signals: TradingSignal[],
@@ -64,7 +64,6 @@ export function evaluateSignalsWithPrices(
     const tolMax = entryMax * 1.002;
     const inEntryZoneNow = livePrice >= tolMin && livePrice <= tolMax;
 
-    // A signal emitted with referencePrice already inside Entry Zone counts as active fill candidate
     const refPrice = sig.referencePrice || entryMid;
     const startedInZone = refPrice >= tolMin && refPrice <= tolMax;
     const wasAlreadyEntered =
@@ -82,7 +81,6 @@ export function evaluateSignalsWithPrices(
     }
 
     if (!entered) {
-      // Unfilled signal: expire after 72h, or invalidate cleanly if price breaks SL or runs past TP1 without ever filling Entry Zone
       const expired = now - sig.detectedAt >= UNFILLED_SIGNAL_EXPIRY_MS;
       const missedPastTp1 = isLong ? livePrice >= sig.takeProfit1 : livePrice <= sig.takeProfit1;
       const invalidatedBeforeEntry = isLong ? livePrice <= sig.stopLoss : livePrice >= sig.stopLoss;
@@ -110,9 +108,11 @@ export function evaluateSignalsWithPrices(
       }
     }
 
-    // Track MFE/MAE from actual entry anchor once filled (entryMid for limit fills, refPrice if started in zone)
     let mfePct = sig.mfePct || 0;
     let maePct = sig.maePct || 0;
+    let realizedNetR = sig.realizedNetR;
+    let holdingTimeMs = sig.holdingTimeMs;
+
     if (entered) {
       const excursionAnchor = startedInZone ? refPrice : entryMid;
       const excursionPct = isLong
@@ -121,12 +121,30 @@ export function evaluateSignalsWithPrices(
       const roundedExc = Number(excursionPct.toFixed(2));
       mfePct = Math.max(mfePct, roundedExc);
       maePct = Math.min(maePct, roundedExc);
+
+      if (
+        newStatus === 'SL đạt' ||
+        newStatus === 'TP1 đạt' ||
+        newStatus === 'TP2 đạt' ||
+        newStatus === 'TP3 đạt'
+      ) {
+        const slDist = Math.max(Math.abs(excursionAnchor - sig.stopLoss), excursionAnchor * 0.002);
+        const signedMove = isLong ? livePrice - excursionAnchor : excursionAnchor - livePrice;
+        const estCostPct = sig.estimatedCostPct ?? 0.18;
+        const riskPct = (slDist / excursionAnchor) * 100;
+        const costR = riskPct > 0 ? estCostPct / riskPct : 0;
+        realizedNetR = Number((signedMove / slDist - costR).toFixed(2));
+        holdingTimeMs = Math.max(0, now - sig.detectedAt);
+      }
     }
 
     const prevPrice = sig.lastCheckedPrice || refPrice;
     const relMove = prevPrice > 0 ? Math.abs(livePrice - prevPrice) / prevPrice : 1;
     const statusChanged = newStatus !== sig.status;
-    const statsChanged = mfePct !== (sig.mfePct || 0) || maePct !== (sig.maePct || 0);
+    const statsChanged =
+      mfePct !== (sig.mfePct || 0) ||
+      maePct !== (sig.maePct || 0) ||
+      realizedNetR !== sig.realizedNetR;
 
     if (!statusChanged && !statsChanged && relMove < 0.0002) {
       return sig;
@@ -160,6 +178,8 @@ export function evaluateSignalsWithPrices(
       status: newStatus,
       mfePct,
       maePct,
+      realizedNetR,
+      holdingTimeMs,
       lastCheckedPrice: livePrice,
       lastCheckedAt: now,
     };

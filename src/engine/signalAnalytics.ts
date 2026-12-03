@@ -546,3 +546,146 @@ export function formatSignalsToCsv(signals: TradingSignal[]): string {
 
   return `\uFEFF${headers.join(',')}\n${rows.join('\n')}`;
 }
+
+export function computeCalibrationMetrics(signals: TradingSignal[]): {
+  sampleCount: number;
+  calibrationStatus: 'READY' | 'INSUFFICIENT_SAMPLE';
+  brierScore: number | null;
+  logLoss: number | null;
+  ecePct: number | null;
+  winRatePct: number;
+  profitFactor: number;
+  expectancyR: number;
+  recoveryFactor: number;
+  reliabilityBins: Array<{
+    label: string;
+    predictedCenterPct: number;
+    actualWinRatePct: number;
+    count: number;
+  }>;
+} {
+  const closedDirectional = signals.filter(
+    (s) =>
+      (s.direction === 'LONG' || s.direction === 'SHORT') &&
+      (s.status === 'TP1 đạt' || s.status === 'TP2 đạt' || s.status === 'TP3 đạt' || s.status === 'SL đạt')
+  );
+
+  const sampleCount = closedDirectional.length;
+  const binSpecs = [
+    { label: '0–40%', min: 0, max: 40 },
+    { label: '40–55%', min: 40, max: 55 },
+    { label: '55–70%', min: 55, max: 70 },
+    { label: '70–85%', min: 70, max: 85 },
+    { label: '85–100%', min: 85, max: 101 },
+  ];
+
+  if (sampleCount === 0) {
+    return {
+      sampleCount: 0,
+      calibrationStatus: 'INSUFFICIENT_SAMPLE',
+      brierScore: null,
+      logLoss: null,
+      ecePct: null,
+      winRatePct: 0,
+      profitFactor: 0,
+      expectancyR: 0,
+      recoveryFactor: 0,
+      reliabilityBins: binSpecs.map((b) => ({
+        label: b.label,
+        predictedCenterPct: Number(((b.min + Math.min(100, b.max)) / 2).toFixed(1)),
+        actualWinRatePct: 0,
+        count: 0,
+      })),
+    };
+  }
+
+  let brierSum = 0;
+  let logLossSum = 0;
+  let winCount = 0;
+  let grossWinR = 0;
+  let grossLossR = 0;
+  let totalR = 0;
+  let cumR = 0;
+  let peakR = 0;
+  let maxDdR = 0;
+
+  const binBuckets = binSpecs.map(() => ({ count: 0, predSum: 0, winSum: 0 }));
+
+  const chronological = [...closedDirectional].sort((a, b) => a.detectedAt - b.detectedAt);
+
+  for (const s of chronological) {
+    const isWin = s.status !== 'SL đạt';
+    const y = isWin ? 1 : 0;
+    const rawProb = s.calibratedWinProbabilityPct ?? s.estimatedProbabilityPct ?? s.confidenceScore;
+    const p = Math.max(0.01, Math.min(0.99, (Number.isFinite(rawProb) ? rawProb : 50) / 100));
+
+    brierSum += Math.pow(p - y, 2);
+    logLossSum += -(y * Math.log(p) + (1 - y) * Math.log(1 - p));
+    if (isWin) winCount++;
+
+    const fallbackR =
+      s.status === 'TP3 đạt'
+        ? Math.max(1.5, (s.riskReward || 2.4) * 1.35)
+        : s.status === 'TP2 đạt'
+        ? Math.max(1.2, s.riskReward || 2.0)
+        : s.status === 'TP1 đạt'
+        ? Math.max(1.0, (s.riskReward || 1.8) * 0.7)
+        : -1.0;
+    const r = typeof s.realizedNetR === 'number' && Number.isFinite(s.realizedNetR) ? s.realizedNetR : fallbackR;
+
+    totalR += r;
+    if (r > 0) grossWinR += r;
+    else grossLossR += Math.abs(r);
+
+    cumR += r;
+    if (cumR > peakR) peakR = cumR;
+    const dd = peakR - cumR;
+    if (dd > maxDdR) maxDdR = dd;
+
+    const pPct = p * 100;
+    const bIdx = binSpecs.findIndex((b) => pPct >= b.min && pPct < b.max);
+    const safeIdx = bIdx >= 0 ? bIdx : binBuckets.length - 1;
+    binBuckets[safeIdx].count += 1;
+    binBuckets[safeIdx].predSum += pPct;
+    binBuckets[safeIdx].winSum += y * 100;
+  }
+
+  let eceAccum = 0;
+  const reliabilityBins = binSpecs.map((spec, idx) => {
+    const bucket = binBuckets[idx];
+    if (bucket.count === 0) {
+      return {
+        label: spec.label,
+        predictedCenterPct: Number(((spec.min + Math.min(100, spec.max)) / 2).toFixed(1)),
+        actualWinRatePct: 0,
+        count: 0,
+      };
+    }
+    const avgPred = bucket.predSum / bucket.count;
+    const actualWin = bucket.winSum / bucket.count;
+    eceAccum += (bucket.count / sampleCount) * Math.abs(actualWin - avgPred);
+    return {
+      label: spec.label,
+      predictedCenterPct: Number(avgPred.toFixed(1)),
+      actualWinRatePct: Number(actualWin.toFixed(1)),
+      count: bucket.count,
+    };
+  });
+
+  const profitFactor = grossLossR > 0 ? Number((grossWinR / grossLossR).toFixed(2)) : grossWinR > 0 ? 99 : 0;
+  const recoveryFactor = maxDdR > 0 ? Number((totalR / maxDdR).toFixed(2)) : totalR > 0 ? 99 : 0;
+
+  return {
+    sampleCount,
+    calibrationStatus: sampleCount >= 10 ? 'READY' : 'INSUFFICIENT_SAMPLE',
+    brierScore: Number((brierSum / sampleCount).toFixed(4)),
+    logLoss: Number((logLossSum / sampleCount).toFixed(4)),
+    ecePct: Number(eceAccum.toFixed(2)),
+    winRatePct: Number(((winCount / sampleCount) * 100).toFixed(1)),
+    profitFactor,
+    expectancyR: Number((totalR / sampleCount).toFixed(2)),
+    recoveryFactor,
+    reliabilityBins,
+  };
+}
+

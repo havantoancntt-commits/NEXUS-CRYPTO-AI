@@ -1,7 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeLiquidityAndSMC, analyzeQuantMetrics, analyzeTechnicals, calcEMA, calcRSI } from './quant';
+import {
+  analyzeLiquidityAndSMC,
+  analyzeQuantMetrics,
+  analyzeTechnicals,
+  calcEMA,
+  calcRSI,
+  calcSessionVWAP,
+} from './quant';
 import { buildDeterministicSignal } from './signals';
+import {
+  assertMarketSeparation,
+  classifyDataStatus,
+  getFreshnessPolicy,
+  splitClosedAndLiveCandle,
+  validateOHLCVSeries,
+} from './dataIntegrity';
+import { detectMarketRegime } from './regime';
 import {
   applyLiveTickToCandles,
   computeAnchoredLinearTrend,
@@ -41,6 +56,7 @@ import {
 } from './advancedQuant';
 import { runBacktest } from './backtest';
 import {
+  computeCalibrationMetrics,
   computePerformanceChartsData,
   computeSignalLedgerSummary,
   computeSignalPriceLadder,
@@ -1237,7 +1253,7 @@ test('Backtest Walk-Forward validation and 500-run deterministic Monte Carlo sim
   }
   if (bt.totalTrades >= 4) {
     assert.ok(bt.monteCarlo);
-    assert.equal(bt.monteCarlo!.simulations, 500);
+    assert.equal(bt.monteCarlo!.simulations, 2000);
     assert.ok(bt.monteCarlo!.p05ReturnPct <= bt.monteCarlo!.medianReturnPct);
     assert.ok(bt.monteCarlo!.medianReturnPct <= bt.monteCarlo!.p95ReturnPct);
   }
@@ -4637,5 +4653,341 @@ test('Technical analysis outputs finite Ichimoku Cloud and Fibonacci retracement
   assert.ok(tech.fibonacci!.fib500 > tech.fibonacci!.fib618);
   assert.ok(tech.fibonacci!.fib618 > tech.fibonacci!.fib786);
 });
+
+test('Data Integrity Engine validates timeframe freshness, strips invalid/future bars without fabrication, splits closed candles, and checks market separation', () => {
+  assert.equal(getFreshnessPolicy('1m').staleSec, 45);
+  assert.equal(getFreshnessPolicy('1d').staleSec, 600);
+  assert.equal(classifyDataStatus({ freshnessSec: 60, completenessPct: 100, timeframe: '1m' }).statusLevel, 'STALE');
+  assert.equal(classifyDataStatus({ freshnessSec: 60, completenessPct: 100, timeframe: '1d' }).statusLevel, 'LIVE');
+
+  const now = 1_700_000_000_000;
+  const hour = 3_600_000;
+  const rawCandles = Array.from({ length: 30 }, (_, i) => ({
+    time: now - (30 - i) * hour,
+    open: 50000 + i * 10,
+    high: 50050 + i * 10,
+    low: 49950 + i * 10,
+    close: 50020 + i * 10,
+    volume: 100 + i,
+  }));
+  // Inject corrupt bar, duplicate timestamp, gap, and future timestamp
+  const dirty = [
+    ...rawCandles.slice(0, 10),
+    rawCandles[9], // duplicate
+    { time: rawCandles[10].time, open: Number.NaN, high: 50100, low: 50000, close: 50050, volume: 10 }, // invalid
+    // omit index 11 to create a 2h gap
+    ...rawCandles.slice(12),
+    { time: now + 300_000, open: 50300, high: 50400, low: 50250, close: 50350, volume: 120 }, // future
+  ];
+
+  const report = validateOHLCVSeries(dirty, '1h', { nowMs: now, expectedBars: 30 });
+  assert.equal(report.invalidBarsRemoved, 1);
+  assert.equal(report.duplicateTimestampsRemoved, 1);
+  assert.equal(report.futureTimestampsRemoved, 1);
+  assert.equal(report.gapCount, 1);
+  assert.equal(report.missingGapBars, 2);
+  // Ensure no synthetic candles were fabricated to fill the gap
+  assert.equal(report.validCount, 28);
+
+  // Split live forming candle from confirmed closed candles
+  const formTime = now - 10 * 60_000; // active 1h bar ends in 50m
+  const seriesWithLive = [
+    ...Array.from({ length: 26 }, (_, i) => ({
+      time: formTime - (26 - i) * hour,
+      open: 50000,
+      high: 50100,
+      low: 49900,
+      close: 50050,
+      volume: 100,
+    })),
+    { time: formTime, open: 50050, high: 50200, low: 50000, close: 50150, volume: 50 },
+  ];
+  const split = splitClosedAndLiveCandle(seriesWithLive, '1h', now);
+  assert.equal(split.isLastCandleClosed, false);
+  assert.equal(split.candleConfirmationStatus, 'CLOSED_CANDLE');
+  assert.equal(split.analysisCandles.length, 26);
+  assert.equal(split.liveCandle?.time, formTime);
+
+  const mixed = assertMarketSeparation([{ marketType: 'SPOT' }, { marketType: 'FUTURES_PERP' }]);
+  assert.equal(mixed.pure, false);
+  const pureSpot = assertMarketSeparation([{ marketType: 'SPOT' }, { marketType: 'SPOT' }]);
+  assert.equal(pureSpot.pure, true);
+});
+
+test('Quant Engine enforces true EMA200 readiness, UTC session VWAP, shifted Ichimoku, and non-overlapping Wilson CI continuation', () => {
+  const shortCandles = makeTrendingCandles(120, 40000, 80);
+  const shortTech = analyzeTechnicals(shortCandles, '1h');
+  assert.equal(shortTech.ema200Ready, false);
+  assert.equal(shortTech.ema200, 0);
+  assert.equal(shortTech.ichimoku?.cloudReady, true);
+
+  const longCandles = makeTrendingCandles(240, 40000, 50);
+  const longTech = analyzeTechnicals(longCandles, '1h');
+  assert.equal(longTech.ema200Ready, true);
+  assert.ok(longTech.ema200 > 40000);
+  assert.ok(longTech.sessionVwap && longTech.sessionVwap > 0);
+  assert.ok(longTech.volumeProfile && longTech.volumeProfile.poc > 0);
+
+  const dayStart = Math.floor(Date.UTC(2026, 5, 1, 0, 0, 0));
+  const sessionCandles = [
+    // Previous UTC day outlier high price & huge volume should NOT contaminate today's UTC session VWAP
+    { time: dayStart - 3_600_000, open: 10000, high: 10100, low: 9900, close: 10000, volume: 100000 },
+    { time: dayStart, open: 50000, high: 50100, low: 49900, close: 50000, volume: 10 },
+    { time: dayStart + 3_600_000, open: 50000, high: 50200, low: 49950, close: 50100, volume: 10 },
+  ];
+  const sVwap = calcSessionVWAP(sessionCandles, '1h');
+  assert.ok(sVwap > 49000 && sVwap < 51000);
+
+  const quant = analyzeQuantMetrics(longCandles, '1h');
+  assert.equal(quant.continuationStatus, 'READY');
+  assert.ok(quant.bullContinuationCi95 && quant.bullContinuationCi95[0] <= quant.bullContinuationCi95[1]);
+  assert.ok((quant.roundTripCostR ?? 0) > 0);
+});
+
+test('Market Regime Engine detects Uncertain Regime and throttles sizing on BTC-vs-breadth divergence', () => {
+  const candles = makeTrendingCandles(120, 60000, 120);
+  const tech = { ...analyzeTechnicals(candles, '1h'), trendScore: 45 };
+  const quant = analyzeQuantMetrics(candles, '1h');
+  const regime = detectMarketRegime({
+    btcTech: tech,
+    btcQuant: quant,
+    global: {
+      totalMarketCapUsd: 2e12,
+      totalVolume24hUsd: 8e10,
+      btcDominance: 54,
+      ethDominance: 16,
+      total3MarketCapUsd: 6e11,
+      marketCapChange24hPct: -1.5,
+      fearGreedValue: 50,
+      fearGreedLabel: 'Neutral',
+      altcoinSeasonScore: 40,
+      onChainConnected: true,
+      onChainNote: 'ok',
+      dataQuality: {
+        source: 'Test',
+        fetchedAt: Date.now(),
+        latencyMs: 20,
+        freshnessSec: 1,
+        isStale: false,
+        hasMissingValues: false,
+        hasOutliers: false,
+        completenessPct: 100,
+        status: 'LIVE',
+        warnings: [],
+      },
+    },
+    advancingPct: 20, // sharp divergence against positive BTC trendScore
+  });
+  assert.equal(regime.primaryRegime, 'Bất định / Xung đột (Uncertain Regime)');
+  assert.ok(regime.positionSizeMultiplier <= 0.45);
+});
+
+test('Signals Engine preserves Risk Gate supremacy over opposite AI direction, computes Net vs Gross R:R, and withholds calibrated prob under 30 samples', () => {
+  const candles = makeTrendingCandles(240, 50000, 90);
+  const tech = { ...analyzeTechnicals(candles, '1h'), trendScore: 68 };
+  const quant = analyzeQuantMetrics(candles, '1h');
+  const liq = analyzeLiquidityAndSMC(candles);
+  const price = tech.currentPrice;
+
+  const sig = buildDeterministicSignal({
+    ticker: {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price,
+      priceChange24hPct: 2.5,
+      high24h: price * 1.03,
+      low24h: price * 0.97,
+      volume24hQuote: 900_000_000,
+      volume24hBase: 18_000,
+    },
+    timeframe: '1h',
+    primaryTech: tech,
+    higherTech: { ...tech, trendScore: 55 },
+    quant,
+    liquidity: liq,
+    dataQuality: {
+      source: 'Binance',
+      fetchedAt: Date.now(),
+      latencyMs: 35,
+      freshnessSec: 2,
+      isStale: false,
+      hasMissingValues: false,
+      hasOutliers: false,
+      completenessPct: 100,
+      status: 'LIVE',
+      candleConfirmationStatus: 'CLOSED_CANDLE',
+      warnings: [],
+    },
+    fearGreedValue: 55,
+    verifiedBacktestSample: 12,
+    aiDirectionOverride: 'SHORT', // Opposite to strong bullish deterministic setup
+  });
+
+  // Opposite AI override cannot force a SHORT trade against bullish deterministic alignment
+  assert.equal(sig.direction, 'WAIT');
+  assert.equal(sig.calibratedWinProbabilityPct, null);
+  assert.equal(sig.candleConfirmationStatus, 'CLOSED_CANDLE');
+
+  const cleanSig = buildDeterministicSignal({
+    ticker: {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price,
+      priceChange24hPct: 2.5,
+      high24h: price * 1.03,
+      low24h: price * 0.97,
+      volume24hQuote: 900_000_000,
+      volume24hBase: 18_000,
+    },
+    timeframe: '1h',
+    primaryTech: tech,
+    higherTech: { ...tech, trendScore: 55 },
+    quant,
+    liquidity: liq,
+    dataQuality: {
+      source: 'Binance',
+      fetchedAt: Date.now(),
+      latencyMs: 35,
+      freshnessSec: 2,
+      isStale: false,
+      hasMissingValues: false,
+      hasOutliers: false,
+      completenessPct: 100,
+      status: 'LIVE',
+      candleConfirmationStatus: 'CLOSED_CANDLE',
+      warnings: [],
+    },
+    fearGreedValue: 55,
+    verifiedBacktestSample: 12,
+  });
+  assert.ok((cleanSig.estimatedCostPct ?? 0) > 0);
+  assert.ok((cleanSig.grossRiskReward ?? 0) >= (cleanSig.netRiskReward ?? 0));
+});
+
+test('Backtest Engine applies signed funding credit/debit, spread/leverage liquidation, and tracks same-bar collisions', () => {
+  const candles = makeTrendingCandles(160, 50000, 120);
+  const posFunding = runBacktest(candles, {
+    symbol: 'BTCUSDT',
+    strategy: 'Trend Following',
+    timeframe: '1h',
+    initialCapital: 10000,
+    feePct: 0.05,
+    slippageBps: 5,
+    spreadBps: 2,
+    leverage: 1,
+    fundingRatePer8hPct: 0.05,
+    riskPerTradePct: 1.5,
+    stopLossAtrMult: 1.8,
+    takeProfitRR: 2.2,
+    allowShort: false,
+  });
+  const negFunding = runBacktest(candles, {
+    symbol: 'BTCUSDT',
+    strategy: 'Trend Following',
+    timeframe: '1h',
+    initialCapital: 10000,
+    feePct: 0.05,
+    slippageBps: 5,
+    spreadBps: 2,
+    leverage: 1,
+    fundingRatePer8hPct: -0.05,
+    riskPerTradePct: 1.5,
+    stopLossAtrMult: 1.8,
+    takeProfitRR: 2.2,
+    allowShort: false,
+  });
+
+  if (posFunding.longTrades > 0) {
+    assert.ok((posFunding.fundingPaidUsd ?? 0) > 0);
+    assert.ok((negFunding.fundingPaidUsd ?? 0) < 0);
+    assert.ok(negFunding.finalCapital > posFunding.finalCapital);
+  }
+  assert.equal(typeof posFunding.calmarRatio, 'number');
+  assert.equal(typeof posFunding.sameBarCollisionCount, 'number');
+  assert.equal(typeof posFunding.liquidationsCount, 'number');
+});
+
+test('SignalAnalytics & SignalLifecycle compute Brier/LogLoss/ECE calibration metrics and realizedNetR', () => {
+  const now = Date.now();
+  const baseSignal = {
+    signalId: 'SIG-CAL-1',
+    strategyId: 'STR-1',
+    strategyName: 'Trend',
+    asset: 'BTC',
+    symbol: 'BTCUSDT',
+    exchange: 'Binance',
+    detectedAt: now - 3_600_000,
+    referencePrice: 60000,
+    direction: 'LONG' as const,
+    timeframe: '1h' as const,
+    entryZone: { min: 59900, max: 60100 },
+    stopLoss: 59000,
+    takeProfit1: 61500,
+    takeProfit2: 62500,
+    takeProfit3: 64000,
+    riskReward: 2.5,
+    estimatedCostPct: 0.18,
+    riskLevel: 'THẤP' as const,
+    estimatedProbabilityPct: 72,
+    confidenceScore: 76,
+    confidenceBreakdown: {
+      dataQuality: 14,
+      multiTimeframe: 12,
+      technicalStructure: 16,
+      quantitativeEvidence: 12,
+      liquidityEvidence: 11,
+      derivativesConfirmation: 7,
+      sentimentMacro: 6,
+      contrarianPenalty: -2,
+      riskGateAdjustment: 0,
+    },
+    qualityTier: 'S3' as const,
+    isModelCalibrated: false,
+    calibrationNotice: 'test',
+    sampleSize: 120,
+    agreeingAgents: 11,
+    opposingAgents: 4,
+    mainThesis: 'Bullish',
+    contrarianThesis: 'Risk',
+    confirmationConditions: [],
+    invalidationConditions: [],
+    riskGateVerdict: 'CHẤP NHẬN TÍN HIỆU' as const,
+    riskGateNotes: 'OK',
+    status: 'Đang hoạt động' as const,
+    dataFreshnessSec: 1,
+    dataCompletenessPct: 100,
+    mfePct: 0,
+    maePct: 0,
+    lastCheckedPrice: 60000,
+    lastCheckedAt: now - 1000,
+  };
+
+  const lifecycle = evaluateSignalsWithPrices([baseSignal], { BTCUSDT: 62600 }, new Set(), now);
+  assert.equal(lifecycle.signals[0].status, 'TP2 đạt');
+  assert.ok(typeof lifecycle.signals[0].realizedNetR === 'number' && lifecycle.signals[0].realizedNetR! > 2);
+  assert.ok(typeof lifecycle.signals[0].holdingTimeMs === 'number' && lifecycle.signals[0].holdingTimeMs! > 0);
+
+  const ledger = Array.from({ length: 12 }, (_, idx) => ({
+    ...baseSignal,
+    signalId: `SIG-CAL-${idx}`,
+    detectedAt: now - (12 - idx) * 3_600_000,
+    status: (idx % 3 === 0 ? 'SL đạt' : 'TP2 đạt') as 'SL đạt' | 'TP2 đạt',
+    realizedNetR: idx % 3 === 0 ? -1.1 : 2.3,
+  }));
+  const cal = computeCalibrationMetrics(ledger);
+  assert.equal(cal.sampleCount, 12);
+  assert.equal(cal.calibrationStatus, 'READY');
+  assert.ok(cal.brierScore !== null && cal.brierScore >= 0 && cal.brierScore <= 1);
+  assert.ok(cal.logLoss !== null && cal.logLoss > 0);
+  assert.ok(cal.ecePct !== null && cal.ecePct >= 0);
+  assert.ok(cal.profitFactor > 1);
+  assert.ok(cal.expectancyR > 0);
+  assert.equal(cal.reliabilityBins.length, 5);
+});
+
 
 

@@ -30,6 +30,12 @@ export interface DataQualityReport {
   hasOutliers: boolean;
   completenessPct: number;
   status: 'LIVE' | 'STALE' | 'ERROR';
+  statusLevel?: 'LIVE' | 'DELAYED' | 'STALE' | 'DEGRADED' | 'INVALID' | 'OFFLINE';
+  timeframe?: Timeframe;
+  invalidBarsRemoved?: number;
+  gapCount?: number;
+  missingGapBars?: number;
+  candleConfirmationStatus?: 'CLOSED_CANDLE' | 'PREVIEW_ONLY';
   warnings: string[];
   consensusExchanges?: string[];
   crossExchangeSpreadBps?: number;
@@ -43,6 +49,9 @@ export interface MarketTicker {
   baseAsset: string; // e.g. 'BTC'
   quoteAsset: string; // e.g. 'USDT'
   exchange: string;
+  marketType?: 'SPOT' | 'FUTURES_PERP';
+  receiveTimestamp?: number;
+  sourceTimestamp?: number;
   price: number;
   priceChange24hPct: number;
   high24h: number;
@@ -117,6 +126,7 @@ export interface TechnicalMetrics {
   ema21: number;
   ema50: number;
   ema200: number;
+  ema200Ready?: boolean;
   sma20: number;
   rsi14: number;
   macdLine: number;
@@ -130,6 +140,17 @@ export interface TechnicalMetrics {
   bbLower: number;
   bbWidthPct: number;
   vwap: number;
+  sessionVwap?: number;
+  rollingVwap?: number;
+  anchoredVwap?: number;
+  stochastic?: { k: number; d: number };
+  cci20?: number;
+  roc12?: number;
+  momentum10?: number;
+  obvTrend?: 'UP' | 'DOWN' | 'FLAT';
+  mfi14?: number;
+  volumeProfile?: { poc: number; vah: number; val: number };
+  indicatorReadiness?: { ema200: boolean; ichimokuCloud: boolean; adx14: boolean };
   structure: 'TĂNG (HH/HL)' | 'GIẢM (LH/LL)' | 'ĐI NGANG (RANGE)';
   bosDetected: 'TĂNG' | 'GIẢM' | 'KHÔNG';
   chochDetected: 'TĂNG' | 'GIẢM' | 'KHÔNG';
@@ -143,6 +164,8 @@ export interface TechnicalMetrics {
     senkouA: number;
     senkouB: number;
     cloudBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+    chikouBias?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+    cloudReady?: boolean;
   };
   fibonacci?: {
     swingHigh: number;
@@ -195,6 +218,11 @@ export interface QuantMetrics {
   meanReversionZScore: number;
   historicalBullContinuationProb: number;
   historicalBearContinuationProb: number;
+  continuationSampleCount?: number;
+  continuationStatus?: 'READY' | 'INSUFFICIENT_SAMPLE';
+  bullContinuationCi95?: [number, number];
+  bearContinuationCi95?: [number, number];
+  roundTripCostR?: number;
   expectedValueR: number;
   volatilityRegime: 'NÉN BIẾN ĐỘNG' | 'BÌNH THƯỜNG' | 'BÙNG NỔ BIẾN ĐỘNG';
   isCalibrated: boolean;
@@ -210,6 +238,9 @@ export type MarketRegimeType =
   | 'Giảm sâu (Strong Bear)'
   | 'Biến động cao (High Volatility)'
   | 'Nén biến động (Volatility Compression)'
+  | 'Bứt phá xu hướng (Breakout)'
+  | 'Tích lũy / Phân phối (Accumulation / Distribution)'
+  | 'Bất định / Xung đột (Uncertain Regime)'
   | 'Hoảng loạn (Panic)'
   | 'Đầu cơ cực độ (Extreme Speculation)';
 
@@ -344,8 +375,12 @@ export interface TradingSignal {
   takeProfit2: number;
   takeProfit3: number;
   riskReward: number;
+  grossRiskReward?: number;
+  netRiskReward?: number;
+  estimatedCostPct?: number;
   riskLevel: 'THẤP' | 'TRUNG BÌNH' | 'CAO' | 'RẤT CAO';
   estimatedProbabilityPct: number;
+  calibratedWinProbabilityPct?: number | null;
   confidenceScore: number;
   confidenceBreakdown: ConfidenceBreakdown;
   qualityTier: SignalQualityTier;
@@ -367,9 +402,44 @@ export interface TradingSignal {
   maePct: number;
   lastCheckedPrice: number;
   lastCheckedAt: number;
+  realizedNetR?: number;
+  holdingTimeMs?: number;
+  modelVersion?: string;
+  strategyVersion?: string;
+  marketRegime?: MarketRegimeType;
+  candleConfirmationStatus?: 'CLOSED_CANDLE' | 'PREVIEW_ONLY';
+  candleCloseTime?: number;
+  dataTimestamp?: number;
+  mtfRoles?: {
+    higherTf?: Timeframe;
+    lowerTf?: Timeframe;
+    alignment: 'ALIGNED' | 'CONFLICT' | 'NEUTRAL';
+  };
+  supportingFactors?: string[];
+  opposingFactors?: string[];
   coinQuality?: CoinQualityAssessment;
   liquiditySweepEvent?: LiquiditySweepDetection | null;
   wallPersistenceStatus?: string | null;
+}
+
+export interface CalibrationReliabilityBin {
+  label: string;
+  predictedCenterPct: number;
+  actualWinRatePct: number;
+  count: number;
+}
+
+export interface CalibrationMetricsSummary {
+  sampleCount: number;
+  calibrationStatus: 'READY' | 'INSUFFICIENT_SAMPLE';
+  brierScore: number | null;
+  logLoss: number | null;
+  ecePct: number | null;
+  winRatePct: number;
+  profitFactor: number;
+  expectancyR: number;
+  recoveryFactor: number;
+  reliabilityBins: CalibrationReliabilityBin[];
 }
 
 export type AnalysisMode = 'quick_scan' | 'deep_analysis' | 'full_debate' | 'market_wide';
@@ -411,6 +481,8 @@ export interface BacktestConfig {
   initialCapital: number;
   feePct: number;
   slippageBps: number;
+  spreadBps?: number;
+  leverage?: number;
   fundingRatePer8hPct: number;
   riskPerTradePct: number;
   stopLossAtrMult: number;
@@ -427,7 +499,7 @@ export interface BacktestTrade {
   pnlUsd: number;
   pnlPct: number;
   rMultiple: number;
-  exitReason: 'TP' | 'SL' | 'EXIT_SIGNAL' | 'END_OF_DATA';
+  exitReason: 'TP' | 'SL' | 'LIQUIDATION' | 'EXIT_SIGNAL' | 'END_OF_DATA';
 }
 
 export interface WalkForwardValidation {
@@ -448,6 +520,7 @@ export interface MonteCarloRiskSummary {
   p95ReturnPct: number;
   p95MaxDrawdownPct: number;
   profitProbabilityPct: number;
+  convergenceDeltaPct?: number;
 }
 
 export interface BacktestResult {
@@ -462,6 +535,7 @@ export interface BacktestResult {
   profitFactor: number;
   sharpeRatio: number;
   sortinoRatio: number;
+  calmarRatio?: number;
   maxDrawdownPct: number;
   avgWinPct: number;
   avgLossPct: number;
@@ -474,6 +548,9 @@ export interface BacktestResult {
   maxConsecutiveLosses: number;
   exposurePct: number;
   totalFeesPaidUsd: number;
+  fundingPaidUsd?: number;
+  sameBarCollisionCount?: number;
+  liquidationsCount?: number;
   equityCurve: Array<{ time: number; equity: number; drawdownPct: number }>;
   trades: BacktestTrade[];
   auditWarnings: string[];

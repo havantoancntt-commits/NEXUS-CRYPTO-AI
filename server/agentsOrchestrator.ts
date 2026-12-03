@@ -771,8 +771,12 @@ export async function runMultiAgentAnalysis(params: {
     preliminaryGate: {
       direction: preliminarySignal.direction,
       riskReward: preliminarySignal.riskReward,
+      grossRiskReward: preliminarySignal.grossRiskReward,
+      netRiskReward: preliminarySignal.netRiskReward,
       riskGateVerdict: preliminarySignal.riskGateVerdict,
       confidenceScore: preliminarySignal.confidenceScore,
+      candleConfirmationStatus: preliminarySignal.candleConfirmationStatus,
+      ema200Ready: primaryTech.ema200Ready,
     },
     dataQualityStatus: dataQuality.status,
   };
@@ -800,9 +804,9 @@ export async function runMultiAgentAnalysis(params: {
           systemInstruction: `Bạn là Hệ thống Điều phối Đa tác nhân NEXUS CRYPTO INTELLIGENCE AI (15 chuyên gia AI độc lập).
 QUY TẮC BẮT BUỘC:
 1. Trả lời 100% bằng tiếng Việt chuẩn xác, chuyên nghiệp, thuật ngữ tài chính rõ ràng.
-2. Tuyệt đối KHÔNG bịa số liệu giá, On-chain hoặc tin tức ngoài JSON dữ liệu đầu vào.
+2. Tuyệt đối KHÔNG bịa số liệu giá, On-chain hoặc tin tức ngoài JSON dữ liệu đầu vào. Nếu ema200Ready=false không được suy diễn EMA200; nếu candleConfirmationStatus='PREVIEW_ONLY' phải cảnh báo nến chưa đóng.
 3. Contrarian Agent (AG-12) BẮT BUỘC phải tìm luận điểm phản biện sắc bén chống lại hướng giao dịch chính.
-4. Risk Management Agent (AG-11) phải kiểm tra R:R, biến động ATR%, Funding, và sẵn sàng kết luận WAIT hoặc NO TRADE nếu mâu thuẫn cao.
+4. Risk Management Agent (AG-11) nắm quyền phủ quyết tối cao (Risk Gate > AI Consensus): phải kiểm tra Net R:R sau phí/trượt giá, ATR%, Funding, và sẵn sàng kết luận WAIT hoặc NO TRADE nếu mâu thuẫn cao.
 5. Không khẳng định chắc chắn thắng. Nêu rõ điều kiện xác nhận và điều kiện vô hiệu hóa.`,
           responseMimeType: 'application/json',
           responseSchema: {
@@ -910,6 +914,7 @@ QUY TẮC BẮT BUỘC:
         coinQuality: deep.coinQuality,
         microstructure,
         sweepSignal: liquiditySweep,
+        candleCloseTime: deep.preliminarySignal.candleCloseTime,
         verifiedBacktestSample: calibration.sampleSize,
         verifiedBacktestWinRate: calibration.winRatePct,
         aiDirectionOverride: candidateDir,

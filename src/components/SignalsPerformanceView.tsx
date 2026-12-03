@@ -44,7 +44,7 @@ import {
   SignalStatusFilter,
   SignalTimeframeFilter,
 } from '../engine/signalAnalytics';
-import { Timeframe, TradingSignal } from '../engine/types';
+import { CalibrationMetricsSummary, Timeframe, TradingSignal } from '../engine/types';
 import {
   DateRangePreset,
   filterByDateRange,
@@ -69,6 +69,7 @@ export interface SignalStats {
   shortWinRatePct: number | null;
   avgConfidence: number;
   sampleWarning: string | null;
+  calibrationMetrics?: CalibrationMetricsSummary;
 }
 
 interface SignalsPerformanceViewProps {
@@ -289,6 +290,101 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
               </div>
             </div>
           </div>
+
+          {stats?.calibrationMetrics && (
+            <div
+              data-testid="empirical-calibration-card"
+              className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-3 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-stone-100">
+                    {t('Kiểm định Hiệu chuẩn Xác suất & Độ tin cậy Thực nghiệm', 'Empirical Probability Calibration & Statistical Validity')}
+                  </h3>
+                  <p className="text-[11px] text-stone-400">
+                    {t(
+                      'Đo Brier Score, Log Loss, Expected Calibration Error (ECE) và Expectancy (R) trên các tín hiệu đã đóng thực tế.',
+                      'Measures Brier Score, Log Loss, Expected Calibration Error (ECE), and Expectancy (R) across closed real-time signals.'
+                    )}
+                  </p>
+                </div>
+                <span
+                  className={`font-mono text-[11px] font-semibold ${
+                    stats.calibrationMetrics.calibrationStatus === 'READY' ? 'text-emerald-400' : 'text-amber-300'
+                  }`}
+                >
+                  {stats.calibrationMetrics.calibrationStatus === 'READY'
+                    ? t('ĐẠT NGƯỠNG KIỂM ĐỊNH', 'CALIBRATION READY')
+                    : t('CHƯA ĐỦ MẪU', 'INSUFFICIENT SAMPLE')}{' '}
+                  (n={stats.calibrationMetrics.sampleCount})
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 font-mono tabular-nums">
+                <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
+                  <div className="text-stone-400 text-[11px] font-sans">Brier Score</div>
+                  <div className="mt-1 text-sm font-bold text-stone-100">
+                    {stats.calibrationMetrics.brierScore !== null ? stats.calibrationMetrics.brierScore : 'N/A'}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
+                  <div className="text-stone-400 text-[11px] font-sans">Log Loss</div>
+                  <div className="mt-1 text-sm font-bold text-stone-100">
+                    {stats.calibrationMetrics.logLoss !== null ? stats.calibrationMetrics.logLoss : 'N/A'}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
+                  <div className="text-stone-400 text-[11px] font-sans">ECE (%)</div>
+                  <div className="mt-1 text-sm font-bold text-amber-300">
+                    {stats.calibrationMetrics.ecePct !== null ? `${stats.calibrationMetrics.ecePct}%` : 'N/A'}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
+                  <div className="text-stone-400 text-[11px] font-sans">Profit Factor</div>
+                  <div className="mt-1 text-sm font-bold text-emerald-400">
+                    {stats.calibrationMetrics.profitFactor}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
+                  <div className="text-stone-400 text-[11px] font-sans">Expectancy (R)</div>
+                  <div className={`mt-1 text-sm font-bold ${stats.calibrationMetrics.expectancyR >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {stats.calibrationMetrics.expectancyR}R
+                  </div>
+                </div>
+                <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
+                  <div className="text-stone-400 text-[11px] font-sans">Recovery Factor</div>
+                  <div className="mt-1 text-sm font-bold text-stone-200">
+                    {stats.calibrationMetrics.recoveryFactor}
+                  </div>
+                </div>
+              </div>
+
+              {stats.calibrationMetrics.reliabilityBins.length > 0 && (
+                <div className="overflow-x-auto border-t border-stone-800/80 pt-2">
+                  <table className="w-full text-[11px] font-mono tabular-nums">
+                    <thead>
+                      <tr className="text-stone-500 border-b border-stone-800/80">
+                        <th className="text-left py-1 font-sans">{t('Nhóm xác suất dự báo', 'Predicted Prob. Bin')}</th>
+                        <th className="text-right py-1">{t('Dự báo TB', 'Pred. Mean')}</th>
+                        <th className="text-right py-1">{t('Thực tế thắng', 'Empirical Win %')}</th>
+                        <th className="text-right py-1">{t('Số mẫu', 'Samples')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-800/60">
+                      {stats.calibrationMetrics.reliabilityBins.map((bin) => (
+                        <tr key={bin.label} className="text-stone-300">
+                          <td className="py-1 font-semibold text-amber-300">{bin.label}</td>
+                          <td className="py-1 text-right">{bin.predictedCenterPct}%</td>
+                          <td className="py-1 text-right text-emerald-400">{bin.actualWinRatePct}%</td>
+                          <td className="py-1 text-right">{bin.count}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-3">
@@ -805,10 +901,21 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                             </div>
                           </div>
                           <div>
-                            <div className="text-stone-400 text-[11px]">{t('Confidence · R:R · Xác suất', 'Confidence · R:R · Prob.')}</div>
+                            <div className="text-stone-400 text-[11px]">{t('Confidence · Net R:R · Xác suất', 'Confidence · Net R:R · Prob.')}</div>
                             <div className="text-amber-300">
                               {sig.confidenceScore}/100 · 1:{sig.riskReward} · {sig.estimatedProbabilityPct}%
                             </div>
+                            {(sig.grossRiskReward !== undefined || sig.candleConfirmationStatus) && (
+                              <div className="text-[10px] text-stone-400">
+                                {sig.grossRiskReward !== undefined ? `Gross 1:${sig.grossRiskReward}` : ''}
+                                {sig.grossRiskReward !== undefined && sig.candleConfirmationStatus ? ' · ' : ''}
+                                {sig.candleConfirmationStatus
+                                  ? sig.candleConfirmationStatus === 'CLOSED_CANDLE'
+                                    ? t('Nến đã đóng', 'CLOSED CANDLE')
+                                    : t('Nến đang chạy', 'PREVIEW ONLY')
+                                  : ''}
+                              </div>
+                            )}
                           </div>
                           <div>
                             <div className="text-stone-400 text-[11px]">{t('MFE / MAE · Đồng thuận', 'MFE / MAE · Consensus')}</div>
@@ -1073,7 +1180,11 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                               </button>
                             )}
 
-                            {sig.status !== 'Hủy' && !sig.status.startsWith('TP') && sig.status !== 'SL đạt' && (
+                            {sig.status !== 'Hủy' &&
+                              sig.status !== 'Hết hiệu lực' &&
+                              sig.status !== 'Không đủ dữ liệu' &&
+                              !sig.status.startsWith('TP') &&
+                              sig.status !== 'SL đạt' && (
                               <button
                                 type="button"
                                 onClick={() => onCancelSignal(sig.signalId)}

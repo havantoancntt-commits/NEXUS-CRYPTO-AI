@@ -15,6 +15,8 @@ export const BacktestView: React.FC = () => {
     initialCapital: 10000,
     feePct: 0.05,
     slippageBps: 5,
+    spreadBps: 2,
+    leverage: 1,
     fundingRatePer8hPct: 0.01,
     riskPerTradePct: 1.5,
     stopLossAtrMult: 1.8,
@@ -154,6 +156,32 @@ export const BacktestView: React.FC = () => {
               min={0}
               value={config.slippageBps}
               onChange={(e) => setConfig({ ...config, slippageBps: Number(e.target.value) })}
+              className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 font-mono text-stone-100 min-h-[42px]"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="bt-spread" className="block text-stone-400 mb-1">{t('Spread (bps)', 'Spread (bps)')}</label>
+            <input
+              id="bt-spread"
+              type="number"
+              min={0}
+              max={200}
+              value={config.spreadBps ?? 2}
+              onChange={(e) => setConfig({ ...config, spreadBps: Number(e.target.value) })}
+              className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 font-mono text-stone-100 min-h-[42px]"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="bt-leverage" className="block text-stone-400 mb-1">{t('Đòn bẩy (x)', 'Leverage (x)')}</label>
+            <input
+              id="bt-leverage"
+              type="number"
+              min={1}
+              max={25}
+              value={config.leverage ?? 1}
+              onChange={(e) => setConfig({ ...config, leverage: Number(e.target.value) })}
               className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 font-mono text-stone-100 min-h-[42px]"
             />
           </div>
@@ -331,13 +359,18 @@ export const BacktestView: React.FC = () => {
                       </div>
                     </div>
                   </div>
+                  {result.monteCarlo.convergenceDeltaPct !== undefined && (
+                    <div className="text-[11px] text-stone-400 font-mono tabular-nums">
+                      {t('Độ hội tụ P50 (1000 vs 2000 lần):', 'P50 Convergence (1000 vs 2000 runs):')} ±{result.monteCarlo.convergenceDeltaPct}%
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           )}
 
           {(result.riskOfRuinPct !== undefined || result.avgHoldingHours !== undefined) && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs font-mono tabular-nums">
               <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3">
                 <div className="text-stone-400 font-sans">{t('Xác suất Cháy / Suy giảm 50% (RoR)', 'Risk of Ruin (50% DD)')}</div>
                 <div className={`mt-1 text-base font-bold ${(result.riskOfRuinPct ?? 0) > 15 ? 'text-rose-400' : 'text-emerald-400'}`}>
@@ -351,12 +384,26 @@ export const BacktestView: React.FC = () => {
                 </div>
               </div>
               <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3">
-                <div className="text-stone-400 font-sans">Sortino Ratio</div>
-                <div className="mt-1 text-base font-bold text-amber-300">{result.sortinoRatio}</div>
+                <div className="text-stone-400 font-sans">Sortino · Calmar</div>
+                <div className="mt-1 text-base font-bold text-amber-300">
+                  {result.sortinoRatio} · {result.calmarRatio ?? 0}
+                </div>
               </div>
               <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3">
                 <div className="text-stone-400 font-sans">{t('Thua liên tiếp tối đa', 'Max Consecutive Losses')}</div>
                 <div className="mt-1 text-base font-bold text-rose-300">{result.maxConsecutiveLosses}</div>
+              </div>
+              <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3">
+                <div className="text-stone-400 font-sans">{t('Funding ròng (Signed)', 'Net Funding Paid')}</div>
+                <div className={`mt-1 text-base font-bold ${(result.fundingPaidUsd ?? 0) <= 0 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                  {(result.fundingPaidUsd ?? 0) >= 0 ? `$${result.fundingPaidUsd ?? 0}` : `-$${Math.abs(result.fundingPaidUsd ?? 0)}`}
+                </div>
+              </div>
+              <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3">
+                <div className="text-stone-400 font-sans">{t('Va chạm nến · Thanh lý', 'Same-Bar · Liquidations')}</div>
+                <div className="mt-1 text-base font-bold text-stone-200">
+                  {result.sameBarCollisionCount ?? 0} · <span className={(result.liquidationsCount ?? 0) > 0 ? 'text-rose-400' : 'text-emerald-400'}>{result.liquidationsCount ?? 0}</span>
+                </div>
               </div>
             </div>
           )}

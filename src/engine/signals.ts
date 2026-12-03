@@ -8,6 +8,7 @@ import {
   LiquidityMetrics,
   LiquiditySweepDetection,
   MacroContextSummary,
+  MarketRegimeType,
   MarketTicker,
   QuantMetrics,
   SignalDirection,
@@ -31,6 +32,8 @@ export interface SignalBuildInput {
   coinQuality?: CoinQualityAssessment | null;
   microstructure?: OrderBookMicrostructureAnalysis | null;
   sweepSignal?: LiquiditySweepDetection | null;
+  marketRegime?: MarketRegimeType;
+  candleCloseTime?: number;
   verifiedBacktestSample?: number;
   verifiedBacktestWinRate?: number;
   aiDirectionOverride?: SignalDirection;
@@ -58,6 +61,7 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
   const price = ticker.price || primaryTech.currentPrice;
   const now = Date.now();
   const signalId = `SIG-${ticker.baseAsset}-${timeframe.toUpperCase()}-${now.toString(36).toUpperCase()}`;
+  const candleConfirmationStatus = dataQuality.candleConfirmationStatus ?? 'PREVIEW_ONLY';
 
   // Fail-safe on bad or stale data
   if (dataQuality.status === 'ERROR' || dataQuality.isStale || price <= 0 || dataQuality.completenessPct < 60) {
@@ -78,8 +82,12 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
       takeProfit2: price,
       takeProfit3: price,
       riskReward: 0,
+      grossRiskReward: 0,
+      netRiskReward: 0,
+      estimatedCostPct: 0,
       riskLevel: 'RẤT CAO',
       estimatedProbabilityPct: 0,
+      calibratedWinProbabilityPct: null,
       confidenceScore: 0,
       confidenceBreakdown: {
         dataQuality: 0,
@@ -111,30 +119,55 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
       maePct: 0,
       lastCheckedPrice: price,
       lastCheckedAt: now,
+      modelVersion: 'NEXUS-QUANT-2.0',
+      strategyVersion: 'STR-2.0',
+      marketRegime: input.marketRegime,
+      candleConfirmationStatus,
+      candleCloseTime: input.candleCloseTime,
+      dataTimestamp: dataQuality.fetchedAt,
       coinQuality: input.coinQuality ?? undefined,
     };
   }
 
-  // Orthogonal evidence scoring (avoiding double counting correlated indicators)
+  // Orthogonal evidence scoring & MTF role separation
   const techBias = primaryTech.trendScore; // -100..100
   const mtfScore = higherTech ? higherTech.trendScore : techBias * 0.7;
   const mtfAligned = Math.sign(techBias) === Math.sign(mtfScore) && Math.abs(mtfScore) > 15;
+  const mtfConflict = Boolean(higherTech && Math.abs(mtfScore) >= 20 && Math.sign(techBias) !== Math.sign(mtfScore));
 
   let rawDir: 'LONG' | 'SHORT' | 'WAIT' = 'WAIT';
   if (techBias >= 24 && (!higherTech || mtfScore > -15)) rawDir = 'LONG';
   else if (techBias <= -24 && (!higherTech || mtfScore < 15)) rawDir = 'SHORT';
 
-  if (input.aiDirectionOverride === 'LONG' || input.aiDirectionOverride === 'SHORT') {
-    rawDir = input.aiDirectionOverride;
-  } else if (input.aiDirectionOverride === 'WAIT' || input.aiDirectionOverride === 'NO TRADE') {
+  // AI cannot unconditionally override deterministic direction against quantitative evidence / MTF
+  let aiConflictDetected = false;
+  if (input.aiDirectionOverride === 'WAIT' || input.aiDirectionOverride === 'NO TRADE') {
     rawDir = 'WAIT';
+  } else if (input.aiDirectionOverride === 'LONG') {
+    if (rawDir === 'LONG') {
+      rawDir = 'LONG';
+    } else if (rawDir === 'WAIT' && techBias >= 18 && (!higherTech || mtfScore > -10)) {
+      rawDir = 'LONG';
+    } else if (rawDir === 'SHORT') {
+      aiConflictDetected = true;
+      rawDir = 'WAIT';
+    }
+  } else if (input.aiDirectionOverride === 'SHORT') {
+    if (rawDir === 'SHORT') {
+      rawDir = 'SHORT';
+    } else if (rawDir === 'WAIT' && techBias <= -18 && (!higherTech || mtfScore < 10)) {
+      rawDir = 'SHORT';
+    } else if (rawDir === 'LONG') {
+      aiConflictDetected = true;
+      rawDir = 'WAIT';
+    }
   }
 
   const atr = Math.max(primaryTech.atr14, price * 0.004);
   const isLong = rawDir === 'LONG';
   const isShort = rawDir === 'SHORT';
 
-  // Structure-aware Stop Loss & Take Profits
+  // Structure-aware Stop Loss & Structural + Cost-Adjusted Take Profits
   const nearestSupport = primaryTech.supportLevels[0];
   const nearestResistance = primaryTech.resistanceLevels[0];
 
@@ -157,18 +190,48 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
 
   const midEntry = (entryMin + entryMax) / 2;
   const riskDist = Math.max(Math.abs(midEntry - stopLoss), price * 0.002);
+
   if (isLong) {
-    tp1 = midEntry + riskDist * 1.5;
-    tp2 = midEntry + riskDist * 2.4;
-    tp3 = midEntry + riskDist * 3.5;
+    const structAbove = [...primaryTech.resistanceLevels, ...liquidity.buySidePools]
+      .filter((lvl) => Number.isFinite(lvl) && lvl > midEntry + riskDist * 1.15)
+      .sort((a, b) => a - b);
+
+    const tp1Struct = structAbove.find((lvl) => lvl >= midEntry + riskDist * 1.25 && lvl <= midEntry + riskDist * 2.1);
+    tp1 = tp1Struct ? Math.max(midEntry + riskDist * 1.35, tp1Struct * 0.997) : midEntry + riskDist * 1.5;
+
+    const tp2Struct = structAbove.find((lvl) => lvl > tp1 + riskDist * 0.35 && lvl <= midEntry + riskDist * 3.0);
+    tp2 = tp2Struct ? Math.max(tp1 + riskDist * 0.55, tp2Struct * 0.997) : Math.max(tp1 + riskDist * 0.7, midEntry + riskDist * 2.4);
+
+    const tp3Struct = structAbove.find((lvl) => lvl > tp2 + riskDist * 0.45 && lvl <= midEntry + riskDist * 4.5);
+    tp3 = tp3Struct ? Math.max(tp2 + riskDist * 0.65, tp3Struct * 0.997) : Math.max(tp2 + riskDist * 0.9, midEntry + riskDist * 3.5);
   } else if (isShort) {
-    tp1 = midEntry - riskDist * 1.5;
-    tp2 = midEntry - riskDist * 2.4;
-    tp3 = midEntry - riskDist * 3.5;
+    const structBelow = [...primaryTech.supportLevels, ...liquidity.sellSidePools]
+      .filter((lvl) => Number.isFinite(lvl) && lvl < midEntry - riskDist * 1.15 && lvl > 0)
+      .sort((a, b) => b - a);
+
+    const tp1Struct = structBelow.find((lvl) => lvl <= midEntry - riskDist * 1.25 && lvl >= midEntry - riskDist * 2.1);
+    tp1 = tp1Struct ? Math.min(midEntry - riskDist * 1.35, tp1Struct * 1.003) : midEntry - riskDist * 1.5;
+
+    const tp2Struct = structBelow.find((lvl) => lvl < tp1 - riskDist * 0.35 && lvl >= midEntry - riskDist * 3.0);
+    tp2 = tp2Struct ? Math.min(tp1 - riskDist * 0.55, tp2Struct * 1.003) : Math.min(tp1 - riskDist * 0.7, midEntry - riskDist * 2.4);
+
+    const tp3Struct = structBelow.find((lvl) => lvl < tp2 - riskDist * 0.45 && lvl >= midEntry - riskDist * 4.5);
+    tp3 = tp3Struct ? Math.min(tp2 - riskDist * 0.65, tp3Struct * 1.003) : Math.min(tp2 - riskDist * 0.9, midEntry - riskDist * 3.5);
   }
 
+  // Explicit round-trip transaction cost deduction for Net Risk/Reward
+  const feeRoundTripPct = 0.1; // 0.05% entry + 0.05% exit
+  const spreadCostPct = Math.min(0.6, Math.max(0.02, ticker.spreadPct ?? 0.04));
+  const slipRoundTripPct = 0.06;
+  const fundingDragPct = Math.min(0.15, Math.abs(ticker.fundingRate ?? 0) * 100 * 2);
+  const estimatedCostPct = Number((feeRoundTripPct + spreadCostPct + slipRoundTripPct + fundingDragPct).toFixed(3));
+
+  const riskPct = midEntry > 0 ? (riskDist / midEntry) * 100 : 1;
   const rewardDist = Math.abs(tp2 - midEntry);
-  const riskReward = Number((rewardDist / riskDist).toFixed(2));
+  const grossRiskReward = Number((rewardDist / riskDist).toFixed(2));
+  const costInR = riskPct > 0 ? estimatedCostPct / riskPct : 0;
+  const netRiskReward = Number(Math.max(0, grossRiskReward - costInR).toFixed(2));
+  const riskReward = netRiskReward;
 
   // Component scoring (0..100 scale cleanly normalized)
   const dataQualityPts = Math.round((dataQuality.completenessPct / 100) * 15); // max 15
@@ -256,6 +319,7 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
   if (isLong && cvdRegime === 'PHÂN PHỐI SPOT ÂM THẦM') contrarianPenalty -= 8;
   if (isLong && cvdRegime === 'KÉO PHÁI SINH (SHORT SQUEEZE)' && funding > 0.0003) contrarianPenalty -= 6;
   if (isLong && macro?.dataAvailable && macro.macroScore <= 35) contrarianPenalty -= 6;
+  if (aiConflictDetected) contrarianPenalty -= 10;
 
   const adv = quant.advanced;
   if (adv) {
@@ -275,7 +339,7 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
 
   let riskGateVerdict: TradingSignal['riskGateVerdict'] = 'CHẤP NHẬN TÍN HIỆU';
   let riskGateAdjustment = 0;
-  let riskGateNotes = 'Đạt tiêu chuẩn R:R và biến động nằm trong ngưỡng kiểm soát.';
+  let riskGateNotes = `Đạt tiêu chuẩn Net R:R (${netRiskReward}, sau phí/trượt giá ${estimatedCostPct}%) và biến động nằm trong ngưỡng kiểm soát.`;
   let finalDirection: SignalDirection = rawDir;
 
   // Risk Management Veto Gate
@@ -286,12 +350,14 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     riskGateNotes = `Bộ lọc Chống Coin Rác chặn (${coinQuality.score}/100 · ${coinQuality.flags.join(', ')}): ${coinQuality.reasonsVi[0] || 'Thanh khoản hoặc cấu trúc không đạt chuẩn an toàn.'}`;
   } else if (rawDir === 'WAIT') {
     riskGateVerdict = 'CẦN XÁC NHẬN THÊM';
-    riskGateNotes = 'Chưa đủ hợp lưu đa khung thời gian hoặc cấu trúc giá đang trung tính.';
-  } else if (riskReward < 1.5) {
+    riskGateNotes = aiConflictDetected
+      ? 'Xung đột giữa đề xuất AI và bằng chứng kỹ thuật/đa khung — Risk Gate yêu cầu đứng ngoài chờ hợp lưu.'
+      : 'Chưa đủ hợp lưu đa khung thời gian hoặc cấu trúc giá đang trung tính.';
+  } else if (netRiskReward < 1.5) {
     riskGateVerdict = 'KHÔNG GIAO DỊCH';
     riskGateAdjustment = -25;
     finalDirection = 'NO TRADE';
-    riskGateNotes = `Tỷ lệ R:R (${riskReward}) thấp hơn ngưỡng tối thiểu 1.50 — Risk Agent phủ quyết.`;
+    riskGateNotes = `Tỷ lệ Net R:R (${netRiskReward}, Gross ${grossRiskReward} sau trừ chi phí ${estimatedCostPct}%) thấp hơn ngưỡng tối thiểu 1.50 — Risk Agent phủ quyết.`;
   } else if (coinQuality?.isJunk) {
     riskGateVerdict = 'HẠ CẤP TÍN HIỆU';
     riskGateAdjustment = -18;
@@ -348,9 +414,12 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
 
   const confidenceScore = Math.max(0, Math.min(95, rawConfidence));
 
-  // Strict Signal Quality Tiering (Never auto-assign S4 without verified >=30 trade backtest;
-  // HIGH RISK / WAIT are capped at S2; NO TRADE is capped at S1)
   const isModelCalibrated = verifiedBacktestSample >= 30;
+  const calibratedWinProbabilityPct =
+    isModelCalibrated && typeof input.verifiedBacktestWinRate === 'number' && Number.isFinite(input.verifiedBacktestWinRate)
+      ? Number(Math.max(5, Math.min(95, input.verifiedBacktestWinRate)).toFixed(1))
+      : null;
+
   let qualityTier: SignalQualityTier = 'S1';
   if (dataQuality.completenessPct < 60) qualityTier = 'S0';
   else if (finalDirection === 'NO TRADE' || confidenceScore < 42) qualityTier = 'S1';
@@ -421,7 +490,7 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
       : isFinalShort
       ? `Nếu giá quét đáy ${liquidity.sellSidePools[0]?.toFixed(2) ?? 'N/A'} và đóng nến rút chân mạnh, kịch bản Short Squeeze sẽ vô hiệu hóa lệnh bán.`
       : finalDirection === 'NO TRADE'
-      ? `Tỷ lệ R:R (${riskReward}) không đạt ngưỡng an toàn 1.50 — đứng ngoài giúp tránh giao dịch kỳ vọng âm.`
+      ? `Tỷ lệ Net R:R (${netRiskReward}) không đạt ngưỡng an toàn 1.50 — đứng ngoài giúp tránh giao dịch kỳ vọng âm.`
       : finalDirection === 'HIGH RISK'
       ? `Biến động ATR (${primaryTech.atrPct.toFixed(2)}%) vượt ngưỡng an toàn có thể quét Stop Loss hai đầu bất thường.`
       : `Không giao dịch khi biến động nén hoặc xung đột khung thời gian giúp tránh overtrading.`);
@@ -432,6 +501,18 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     aiAgreeingAgents: input.aiAgreeingAgents,
     aiOpposingAgents: input.aiOpposingAgents,
   });
+
+  const supportingFactors: string[] = [];
+  const opposingFactors: string[] = [];
+  if (mtfAligned) supportingFactors.push(`Đồng pha đa khung (${higherTech?.timeframe ?? 'HTF'})`);
+  if (mtfConflict) opposingFactors.push(`Xung đột xu hướng khung lớn (${higherTech?.timeframe ?? 'HTF'})`);
+  if (alignedSweep) supportingFactors.push('Hợp lưu Liquidity Sweep đúng chiều');
+  if (opposingSweep) opposingFactors.push('Xuất hiện Liquidity Sweep ngược chiều');
+  if (primaryTech.ema200Ready) {
+    supportingFactors.push(price > primaryTech.ema200 ? 'Giá nằm trên EMA200 thực' : 'Giá nằm dưới EMA200 thực');
+  }
+  if (aiConflictDetected) opposingFactors.push('AI đề xuất ngược chiều với định lượng kỹ thuật');
+  if (wallPers?.available && wallPers.spoofingRiskScore >= 65) opposingFactors.push('Phát hiện L2 Spoofing');
 
   return {
     signalId,
@@ -453,8 +534,12 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     takeProfit2: Number(tp2.toPrecision(6)),
     takeProfit3: Number(tp3.toPrecision(6)),
     riskReward,
+    grossRiskReward,
+    netRiskReward,
+    estimatedCostPct,
     riskLevel,
     estimatedProbabilityPct: quantProb,
+    calibratedWinProbabilityPct,
     confidenceScore,
     confidenceBreakdown: {
       dataQuality: dataQualityPts,
@@ -493,6 +578,19 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     maePct: 0,
     lastCheckedPrice: price,
     lastCheckedAt: now,
+    modelVersion: 'NEXUS-QUANT-2.0',
+    strategyVersion: 'STR-2.0',
+    marketRegime: input.marketRegime,
+    candleConfirmationStatus,
+    candleCloseTime: input.candleCloseTime,
+    dataTimestamp: dataQuality.fetchedAt,
+    mtfRoles: {
+      higherTf: higherTech?.timeframe,
+      lowerTf: timeframe,
+      alignment: mtfAligned ? 'ALIGNED' : mtfConflict ? 'CONFLICT' : 'NEUTRAL',
+    },
+    supportingFactors,
+    opposingFactors,
     coinQuality: coinQuality ?? undefined,
     liquiditySweepEvent: sweepSig?.detected ? sweepSig : null,
     wallPersistenceStatus: wallPers?.available ? wallPers.dominantVerdict : null,

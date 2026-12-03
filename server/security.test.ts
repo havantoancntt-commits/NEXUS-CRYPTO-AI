@@ -281,3 +281,88 @@ test('Kill Switch blocks trading preview and Stage 3 live execution stays fail-c
   assert.equal(readiness.killSwitchActive, true);
   assert.equal(readiness.liveExecutionEnabled, false);
 });
+
+test('Security headers omit unsafe-eval from CSP and terminal signals reject cancellation mutation', async () => {
+  const { securityHeadersMiddleware } = await import('./securityCore');
+  const headers: Record<string, string> = {};
+  let nextCalled = false;
+  securityHeadersMiddleware(
+    {} as never,
+    {
+      setHeader(name: string, value: string) {
+        headers[name] = value;
+      },
+    } as never,
+    () => {
+      nextCalled = true;
+    }
+  );
+  assert.equal(nextCalled, true);
+  const csp = headers['Content-Security-Policy'] || '';
+  assert.ok(csp.includes("script-src 'self'"));
+  assert.equal(csp.includes('unsafe-eval'), false);
+
+  const storage = await import('./storage');
+  const now = Date.now();
+  const baseSig = {
+    signalId: 'SIG-TERM-1',
+    strategyId: 'STR-1',
+    strategyName: 'Trend',
+    asset: 'BTC',
+    symbol: 'BTCUSDT',
+    exchange: 'Binance',
+    detectedAt: now,
+    referencePrice: 60000,
+    direction: 'LONG' as const,
+    timeframe: '1h' as const,
+    entryZone: { min: 59900, max: 60100 },
+    stopLoss: 59000,
+    takeProfit1: 61500,
+    takeProfit2: 62500,
+    takeProfit3: 64000,
+    riskReward: 2.5,
+    riskLevel: 'THẤP' as const,
+    estimatedProbabilityPct: 70,
+    confidenceScore: 75,
+    confidenceBreakdown: {
+      dataQuality: 14,
+      multiTimeframe: 12,
+      technicalStructure: 16,
+      quantitativeEvidence: 12,
+      liquidityEvidence: 10,
+      derivativesConfirmation: 7,
+      sentimentMacro: 6,
+      contrarianPenalty: -2,
+      riskGateAdjustment: 0,
+    },
+    qualityTier: 'S3' as const,
+    isModelCalibrated: false,
+    calibrationNotice: 'test',
+    sampleSize: 120,
+    agreeingAgents: 10,
+    opposingAgents: 5,
+    mainThesis: 'Bullish',
+    contrarianThesis: 'Risk',
+    confirmationConditions: [],
+    invalidationConditions: [],
+    riskGateVerdict: 'CHẤP NHẬN TÍN HIỆU' as const,
+    riskGateNotes: 'OK',
+    status: 'SL đạt' as const,
+    dataFreshnessSec: 1,
+    dataCompletenessPct: 100,
+    mfePct: 0.4,
+    maePct: -1.6,
+    lastCheckedPrice: 59000,
+    lastCheckedAt: now,
+  };
+  storage.saveSignalRecord(baseSig);
+  const blockedCancel = storage.cancelSignalById('SIG-TERM-1');
+  assert.equal(blockedCancel.conflict, true);
+  assert.equal(blockedCancel.signal?.status, 'SL đạt');
+
+  storage.saveSignalRecord({ ...baseSig, signalId: 'SIG-OPEN-1', status: 'Đang hoạt động' });
+  const allowedCancel = storage.cancelSignalById('SIG-OPEN-1');
+  assert.equal(allowedCancel.conflict, undefined);
+  assert.equal(allowedCancel.signal?.status, 'Hủy');
+});
+

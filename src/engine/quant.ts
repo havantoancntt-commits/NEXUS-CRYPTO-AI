@@ -1,4 +1,5 @@
 import { analyzeAdvancedQuant } from './advancedQuant';
+import { TIMEFRAME_MS } from './candlestick';
 import { LiquidityMetrics, OHLCV, QuantMetrics, TechnicalMetrics, Timeframe } from './types';
 
 export function calcSMA(values: number[], period: number): number[] {
@@ -174,16 +175,199 @@ export function calcBollingerBands(closes: number[], period = 20, mult = 2) {
   return { upper, middle, lower };
 }
 
-export function calcVWAP(candles: OHLCV[]): number {
-  const recent = candles.slice(-48);
+function sumTypicalVwap(slice: OHLCV[], fallbackClose: number): number {
   let pv = 0;
   let vol = 0;
-  for (const c of recent) {
+  for (const c of slice) {
     const typical = (c.high + c.low + c.close) / 3;
     pv += typical * c.volume;
     vol += c.volume;
   }
-  return vol > 0 ? pv / vol : candles[candles.length - 1]?.close ?? 0;
+  return vol > 0 ? pv / vol : fallbackClose;
+}
+
+export function calcRollingVWAP(candles: OHLCV[], timeframe: Timeframe = '15m'): number {
+  if (candles.length === 0) return 0;
+  const intervalMs = TIMEFRAME_MS[timeframe] || TIMEFRAME_MS['15m'];
+  const bars24h = Math.max(14, Math.min(candles.length, Math.round(86_400_000 / intervalMs)));
+  const recent = candles.slice(-bars24h);
+  return sumTypicalVwap(recent, candles[candles.length - 1].close);
+}
+
+export function calcSessionVWAP(candles: OHLCV[], timeframe: Timeframe = '15m'): number {
+  if (candles.length === 0) return 0;
+  const last = candles[candles.length - 1];
+  if (timeframe === '1d' || timeframe === '1w') {
+    return calcRollingVWAP(candles, timeframe);
+  }
+  const utcDayStart = Math.floor(last.time / 86_400_000) * 86_400_000;
+  const sessionBars = candles.filter((c) => c.time >= utcDayStart);
+  if (sessionBars.length >= 2) {
+    const sessionVol = sessionBars.reduce((acc, c) => acc + c.volume, 0);
+    if (sessionVol > 0) {
+      return sumTypicalVwap(sessionBars, last.close);
+    }
+  }
+  return calcRollingVWAP(candles, timeframe);
+}
+
+export function calcAnchoredVWAP(candles: OHLCV[], lookback = 50): number {
+  if (candles.length === 0) return 0;
+  const startOffset = Math.max(0, candles.length - lookback);
+  let minIdx = startOffset;
+  let maxIdx = startOffset;
+  for (let i = startOffset; i < candles.length; i++) {
+    if (candles[i].low < candles[minIdx].low) minIdx = i;
+    if (candles[i].high > candles[maxIdx].high) maxIdx = i;
+  }
+  const anchorIdx = candles[candles.length - 1].close >= (candles[minIdx].low + candles[maxIdx].high) / 2 ? minIdx : maxIdx;
+  return sumTypicalVwap(candles.slice(anchorIdx), candles[candles.length - 1].close);
+}
+
+export function calcVWAP(candles: OHLCV[], timeframe: Timeframe = '15m'): number {
+  return calcSessionVWAP(candles, timeframe);
+}
+
+export function calcStochastic(
+  candles: OHLCV[],
+  kPeriod = 14,
+  dPeriod = 3
+): { k: number; d: number } {
+  if (candles.length < kPeriod) return { k: 50, d: 50 };
+  const kSeries: number[] = [];
+  for (let i = kPeriod - 1; i < candles.length; i++) {
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let j = i - kPeriod + 1; j <= i; j++) {
+      if (candles[j].high > hi) hi = candles[j].high;
+      if (candles[j].low < lo) lo = candles[j].low;
+    }
+    const span = hi - lo;
+    const kVal = span > 0 ? ((candles[i].close - lo) / span) * 100 : 50;
+    kSeries.push(Math.max(0, Math.min(100, kVal)));
+  }
+  const latestK = kSeries[kSeries.length - 1] ?? 50;
+  const dWin = kSeries.slice(-dPeriod);
+  const latestD = dWin.length > 0 ? dWin.reduce((a, b) => a + b, 0) / dWin.length : latestK;
+  return {
+    k: Number(latestK.toFixed(1)),
+    d: Number(latestD.toFixed(1)),
+  };
+}
+
+export function calcCCI(candles: OHLCV[], period = 20): number {
+  if (candles.length < period) return 0;
+  const win = candles.slice(-period);
+  const tps = win.map((c) => (c.high + c.low + c.close) / 3);
+  const smaTp = tps.reduce((a, b) => a + b, 0) / period;
+  const meanDev = tps.reduce((a, b) => a + Math.abs(b - smaTp), 0) / period;
+  if (meanDev <= 1e-12) return 0;
+  const latestTp = tps[tps.length - 1];
+  return Number(((latestTp - smaTp) / (0.015 * meanDev)).toFixed(1));
+}
+
+export function calcMFI(candles: OHLCV[], period = 14): number {
+  if (candles.length <= period) return 50;
+  let posFlow = 0;
+  let negFlow = 0;
+  for (let i = candles.length - period; i < candles.length; i++) {
+    const tp = (candles[i].high + candles[i].low + candles[i].close) / 3;
+    const prevTp = (candles[i - 1].high + candles[i - 1].low + candles[i - 1].close) / 3;
+    const rawFlow = tp * Math.max(0, candles[i].volume);
+    if (tp > prevTp) posFlow += rawFlow;
+    else if (tp < prevTp) negFlow += rawFlow;
+  }
+  if (posFlow === 0 && negFlow === 0) return 50;
+  if (negFlow === 0) return 100;
+  const ratio = posFlow / negFlow;
+  return Number((100 - 100 / (1 + ratio)).toFixed(1));
+}
+
+export function calcOBVTrend(candles: OHLCV[]): 'UP' | 'DOWN' | 'FLAT' {
+  if (candles.length < 12) return 'FLAT';
+  const obv: number[] = [0];
+  for (let i = 1; i < candles.length; i++) {
+    const prev = obv[i - 1];
+    if (candles[i].close > candles[i - 1].close) obv.push(prev + candles[i].volume);
+    else if (candles[i].close < candles[i - 1].close) obv.push(prev - candles[i].volume);
+    else obv.push(prev);
+  }
+  const latest = obv[obv.length - 1];
+  const sma10 = obv.slice(-10).reduce((a, b) => a + b, 0) / 10;
+  const scale = Math.max(1e-9, Math.abs(sma10), candles.slice(-10).reduce((a, c) => a + c.volume, 0) * 0.05);
+  const diffRatio = (latest - sma10) / scale;
+  if (diffRatio > 0.05) return 'UP';
+  if (diffRatio < -0.05) return 'DOWN';
+  return 'FLAT';
+}
+
+export function calcVolumeProfile(candles: OHLCV[], bins = 24): { poc: number; vah: number; val: number } {
+  const win = candles.slice(-Math.min(candles.length, 100));
+  if (win.length === 0) return { poc: 0, vah: 0, val: 0 };
+  let minLo = Infinity;
+  let maxHi = -Infinity;
+  for (const c of win) {
+    if (c.low < minLo) minLo = c.low;
+    if (c.high > maxHi) maxHi = c.high;
+  }
+  if (!Number.isFinite(minLo) || !Number.isFinite(maxHi) || maxHi <= minLo) {
+    const close = win[win.length - 1].close;
+    return { poc: close, vah: close, val: close };
+  }
+  const step = (maxHi - minLo) / bins;
+  const volumes = new Array<number>(bins).fill(0);
+  let totalVol = 0;
+
+  for (const c of win) {
+    const tp = (c.high + c.low + c.close) / 3;
+    const idx = Math.max(0, Math.min(bins - 1, Math.floor((tp - minLo) / step)));
+    const w = c.volume > 0 ? c.volume : 1;
+    volumes[idx] += w;
+    totalVol += w;
+  }
+
+  let pocIdx = 0;
+  for (let i = 1; i < bins; i++) {
+    if (volumes[i] > volumes[pocIdx]) pocIdx = i;
+  }
+
+  let covered = volumes[pocIdx];
+  let loIdx = pocIdx;
+  let hiIdx = pocIdx;
+  const target = totalVol * 0.7;
+  while (covered < target && (loIdx > 0 || hiIdx < bins - 1)) {
+    const leftVol = loIdx > 0 ? volumes[loIdx - 1] : -1;
+    const rightVol = hiIdx < bins - 1 ? volumes[hiIdx + 1] : -1;
+    if (rightVol >= leftVol && hiIdx < bins - 1) {
+      hiIdx++;
+      covered += volumes[hiIdx];
+    } else if (loIdx > 0) {
+      loIdx--;
+      covered += volumes[loIdx];
+    } else {
+      break;
+    }
+  }
+
+  const binMid = (idx: number) => Number((minLo + (idx + 0.5) * step).toFixed(6));
+  return {
+    poc: binMid(pocIdx),
+    vah: Number((minLo + (hiIdx + 1) * step).toFixed(6)),
+    val: Number((minLo + loIdx * step).toFixed(6)),
+  };
+}
+
+function wilsonCi95(wins: number, trials: number): [number, number] {
+  if (trials <= 0) return [0, 100];
+  const z = 1.96;
+  const p = wins / trials;
+  const denom = 1 + (z * z) / trials;
+  const center = (p + (z * z) / (2 * trials)) / denom;
+  const half = (z * Math.sqrt((p * (1 - p) + (z * z) / (4 * trials)) / trials)) / denom;
+  return [
+    Number(Math.max(0, (center - half) * 100).toFixed(1)),
+    Number(Math.min(100, (center + half) * 100).toFixed(1)),
+  ];
 }
 
 function findSwings(candles: OHLCV[], left = 3, right = 3) {
@@ -244,8 +428,8 @@ export function analyzeTechnicals(candles: OHLCV[], timeframe: Timeframe): Techn
   const ema9Arr = calcEMA(closes, 9);
   const ema21Arr = calcEMA(closes, 21);
   const ema50Arr = calcEMA(closes, 50);
-  const ema200Period = n >= 25 ? Math.min(200, Math.max(20, Math.floor(n * 0.85))) : Math.max(5, Math.floor(n * 0.75));
-  const ema200Arr = calcEMA(closes, ema200Period);
+  const ema200Ready = n >= 200;
+  const ema200Arr = ema200Ready ? calcEMA(closes, 200) : [];
   const sma20Arr = calcSMA(closes, 20);
   const rsiArr = calcRSI(closes, 14);
   const macd = calcMACD(closes);
@@ -264,7 +448,7 @@ export function analyzeTechnicals(candles: OHLCV[], timeframe: Timeframe): Techn
   const ema9 = pick(ema9Arr, currentPrice);
   const ema21 = pick(ema21Arr, currentPrice);
   const ema50 = pick(ema50Arr, currentPrice);
-  const ema200 = pick(ema200Arr, currentPrice);
+  const ema200 = ema200Ready ? pick(ema200Arr, currentPrice) : 0;
   const sma20 = pick(sma20Arr, currentPrice);
   const rsi14 = pick(rsiArr, 50);
   const macdLine = pick(macd.macdLine, 0);
@@ -272,12 +456,31 @@ export function analyzeTechnicals(candles: OHLCV[], timeframe: Timeframe): Techn
   const macdHistogram = pick(macd.histogram, 0);
   const atr14 = pick(atrArr, currentPrice * 0.02);
   const atrPct = currentPrice > 0 ? (atr14 / currentPrice) * 100 : 0;
+  const adx14Ready = n > 28;
   const adx14 = pick(adxArr, 20);
   const bbUpper = pick(bb.upper, currentPrice * 1.02);
   const bbMiddle = pick(bb.middle, currentPrice);
   const bbLower = pick(bb.lower, currentPrice * 0.98);
   const bbWidthPct = bbMiddle > 0 ? ((bbUpper - bbLower) / bbMiddle) * 100 : 0;
-  const vwap = calcVWAP(candles);
+
+  const sessionVwap = calcSessionVWAP(candles, timeframe);
+  const rollingVwap = calcRollingVWAP(candles, timeframe);
+  const anchoredVwap = calcAnchoredVWAP(candles);
+  const vwap = sessionVwap;
+
+  const stochastic = calcStochastic(candles, 14, 3);
+  const cci20 = calcCCI(candles, 20);
+  const mfi14 = calcMFI(candles, 14);
+  const obvTrend = calcOBVTrend(candles);
+  const volumeProfile = calcVolumeProfile(candles, 24);
+  const roc12 =
+    n > 12 && closes[n - 13] > 0
+      ? Number((((currentPrice - closes[n - 13]) / closes[n - 13]) * 100).toFixed(2))
+      : 0;
+  const momentum10 =
+    n > 10 && closes[n - 11] > 0
+      ? Number((((currentPrice / closes[n - 11]) - 1) * 100).toFixed(2))
+      : 0;
 
   const { highs, lows } = findSwings(candles, 3, 3);
   let structure: TechnicalMetrics['structure'] = 'ĐI NGANG (RANGE)';
@@ -318,39 +521,66 @@ export function analyzeTechnicals(candles: OHLCV[], timeframe: Timeframe): Techn
     .sort((a, b) => a - b)
     .slice(0, 3);
 
+  // Orthogonal trendScore buckets (max magnitude 100 when ema200Ready)
   let trendScore = 0;
-  if (currentPrice > ema21) trendScore += 18;
-  else trendScore -= 18;
-  if (ema9 > ema21) trendScore += 15;
-  else trendScore -= 15;
-  if (ema21 > ema50) trendScore += 15;
-  else trendScore -= 15;
-  if (currentPrice > ema200) trendScore += 14;
-  else trendScore -= 14;
-  if (macdHistogram > 0) trendScore += 12;
-  else trendScore -= 12;
-  if (rsi14 > 54 && rsi14 < 74) trendScore += 12;
-  else if (rsi14 < 46 && rsi14 > 26) trendScore -= 12;
-  if (structure === 'TĂNG (HH/HL)') trendScore += 14;
-  else if (structure === 'GIẢM (LH/LL)') trendScore -= 14;
+  // 1. EMA Alignment (max ±28)
+  trendScore += currentPrice > ema21 ? 10 : -10;
+  trendScore += ema9 > ema21 ? 9 : -9;
+  trendScore += ema21 > ema50 ? 9 : -9;
+  // 2. Macro 200-EMA only when genuinely warmed up (max ±14)
+  if (ema200Ready && ema200 > 0) {
+    trendScore += currentPrice > ema200 ? 14 : -14;
+  }
+  // 3. Momentum / MACD (max ±18)
+  trendScore += macdHistogram > 0 ? 10 : -10;
+  trendScore += macdLine > 0 ? 8 : -8;
+  // 4. Bounded Oscillator + Volume Flow (max ±16)
+  if (rsi14 > 54 && rsi14 < 74) trendScore += 10;
+  else if (rsi14 < 46 && rsi14 > 26) trendScore -= 10;
+  if (mfi14 > 55 && obvTrend === 'UP') trendScore += 6;
+  else if (mfi14 < 45 && obvTrend === 'DOWN') trendScore -= 6;
+  // 5. Market Structure (max ±16)
+  if (structure === 'TĂNG (HH/HL)') trendScore += 16;
+  else if (structure === 'GIẢM (LH/LL)') trendScore -= 16;
+  // 6. Session VWAP Anchor (max ±8)
+  if (sessionVwap > 0) {
+    trendScore += currentPrice > sessionVwap ? 8 : -8;
+  }
 
   trendScore = Math.max(-100, Math.min(100, trendScore));
 
-  // Ichimoku Cloud summary (9 / 26 / 52)
-  const sliceMid = (len: number) => {
-    const win = candles.slice(-Math.min(candles.length, len));
-    const hi = Math.max(...win.map((c) => c.high));
-    const lo = Math.min(...win.map((c) => c.low));
-    return (hi + lo) / 2;
+  // Ichimoku Cloud with proper 26-bar forward shift (evaluated at t - 26 for bar t)
+  const sliceMidAt = (endIdx: number, len: number) => {
+    const safeEnd = Math.max(0, Math.min(n - 1, endIdx));
+    const startIdx = Math.max(0, safeEnd - len + 1);
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let i = startIdx; i <= safeEnd; i++) {
+      if (candles[i].high > hi) hi = candles[i].high;
+      if (candles[i].low < lo) lo = candles[i].low;
+    }
+    return Number.isFinite(hi) && Number.isFinite(lo) ? (hi + lo) / 2 : currentPrice;
   };
-  const tenkan = sliceMid(9);
-  const kijun = sliceMid(26);
-  const senkouA = (tenkan + kijun) / 2;
-  const senkouB = sliceMid(52);
+  const tenkan = sliceMidAt(n - 1, 9);
+  const kijun = sliceMidAt(n - 1, 26);
+  const cloudReady = n >= 78;
+  const cloudRefIdx = Math.max(0, n - 1 - 26);
+  const senkouA =
+    n >= 52
+      ? (sliceMidAt(cloudRefIdx, 9) + sliceMidAt(cloudRefIdx, 26)) / 2
+      : (tenkan + kijun) / 2;
+  const senkouB = n >= 52 ? sliceMidAt(cloudRefIdx, 52) : sliceMidAt(n - 1, 52);
   const cloudTop = Math.max(senkouA, senkouB);
   const cloudBottom = Math.min(senkouA, senkouB);
   const cloudBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' =
     currentPrice > cloudTop ? 'BULLISH' : currentPrice < cloudBottom ? 'BEARISH' : 'NEUTRAL';
+  const chikouRefClose = candles[Math.max(0, n - 1 - 26)]?.close ?? currentPrice;
+  const chikouBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' =
+    currentPrice > chikouRefClose * 1.003
+      ? 'BULLISH'
+      : currentPrice < chikouRefClose * 0.997
+      ? 'BEARISH'
+      : 'NEUTRAL';
 
   // Fibonacci retracement from 50-bar swing range
   const fibWin = candles.slice(-Math.min(candles.length, 50));
@@ -370,6 +600,7 @@ export function analyzeTechnicals(candles: OHLCV[], timeframe: Timeframe): Techn
     ema21,
     ema50,
     ema200,
+    ema200Ready,
     sma20,
     rsi14,
     macdLine,
@@ -383,6 +614,21 @@ export function analyzeTechnicals(candles: OHLCV[], timeframe: Timeframe): Techn
     bbLower,
     bbWidthPct,
     vwap,
+    sessionVwap,
+    rollingVwap,
+    anchoredVwap,
+    stochastic,
+    cci20,
+    roc12,
+    momentum10,
+    obvTrend,
+    mfi14,
+    volumeProfile,
+    indicatorReadiness: {
+      ema200: ema200Ready,
+      ichimokuCloud: cloudReady,
+      adx14: adx14Ready,
+    },
     structure,
     bosDetected,
     chochDetected,
@@ -396,6 +642,8 @@ export function analyzeTechnicals(candles: OHLCV[], timeframe: Timeframe): Techn
       senkouA: Number(senkouA.toFixed(6)),
       senkouB: Number(senkouB.toFixed(6)),
       cloudBias,
+      chikouBias,
+      cloudReady,
     },
     fibonacci: {
       swingHigh: Number(swingHigh.toFixed(6)),
@@ -505,6 +753,11 @@ export function analyzeQuantMetrics(
       meanReversionZScore: 0,
       historicalBullContinuationProb: 50,
       historicalBearContinuationProb: 50,
+      continuationSampleCount: 0,
+      continuationStatus: 'INSUFFICIENT_SAMPLE',
+      bullContinuationCi95: [0, 100],
+      bearContinuationCi95: [0, 100],
+      roundTripCostR: 0,
       expectedValueR: 0,
       volatilityRegime: 'BÌNH THƯỜNG',
       isCalibrated: false,
@@ -553,12 +806,12 @@ export function analyzeQuantMetrics(
   const lastDev = (closes[closes.length - 1] - lastSma20) / lastSma20;
   const meanReversionZScore = devStd > 0 ? lastDev / devStd : 0;
 
-  // Empirical forward 4-bar continuation rate in sample window (no look-ahead assertion, pure historical stats)
+  // Non-overlapping 4-bar continuation rate (eliminates autocorrelated step=1 overlap bias)
   let upSignals = 0;
   let upWins = 0;
   let downSignals = 0;
   let downWins = 0;
-  for (let i = 5; i < closes.length - 5; i++) {
+  for (let i = 5; i < closes.length - 5; i += 4) {
     const pastMom = closes[i] - closes[i - 4];
     const futRet = closes[i + 4] - closes[i];
     if (pastMom > 0) {
@@ -569,8 +822,13 @@ export function analyzeQuantMetrics(
       if (futRet < 0) downWins++;
     }
   }
-  const historicalBullContinuationProb = upSignals > 5 ? Math.round((upWins / upSignals) * 100) : 50;
-  const historicalBearContinuationProb = downSignals > 5 ? Math.round((downWins / downSignals) * 100) : 50;
+  const historicalBullContinuationProb = upSignals >= 5 ? Math.round((upWins / upSignals) * 100) : 50;
+  const historicalBearContinuationProb = downSignals >= 5 ? Math.round((downWins / downSignals) * 100) : 50;
+  const continuationSampleCount = Math.max(upSignals, downSignals);
+  const continuationStatus: QuantMetrics['continuationStatus'] =
+    upSignals >= 20 || downSignals >= 20 ? 'READY' : 'INSUFFICIENT_SAMPLE';
+  const bullContinuationCi95 = wilsonCi95(upWins, upSignals);
+  const bearContinuationCi95 = wilsonCi95(downWins, downSignals);
 
   const bb = calcBollingerBands(closes, 20, 2);
   const widths: number[] = [];
@@ -586,9 +844,21 @@ export function analyzeQuantMetrics(
   if (curWidth < avgWidth * 0.72) volatilityRegime = 'NÉN BIẾN ĐỘNG';
   else if (curWidth > avgWidth * 1.45 || Math.abs(lastReturn) > std * 2.2) volatilityRegime = 'BÙNG NỔ BIẾN ĐỘNG';
 
+  const atrSeries = calcATR(candles, 14);
+  let lastAtr = closes[closes.length - 1] * 0.015;
+  for (let i = atrSeries.length - 1; i >= 0; i--) {
+    if (Number.isFinite(atrSeries[i]) && atrSeries[i] > 0) {
+      lastAtr = atrSeries[i];
+      break;
+    }
+  }
+  const atrPct = closes[closes.length - 1] > 0 ? (lastAtr / closes[closes.length - 1]) * 100 : 1.5;
+  const roundTripCostPct = 0.18; // 0.10% fee + 0.05% slippage + 0.03% spread
+  const roundTripCostR = Number((roundTripCostPct / Math.max(0.4, atrPct * 1.6)).toFixed(2));
+
   const bestSideProb = Math.max(historicalBullContinuationProb, historicalBearContinuationProb) / 100;
-  const expectedValueR = Number((bestSideProb * 2.0 - (1 - bestSideProb) * 1.0).toFixed(2));
-  const vwap = calcVWAP(candles);
+  const expectedValueR = Number((bestSideProb * 2.0 - (1 - bestSideProb) * 1.0 - roundTripCostR).toFixed(2));
+  const vwap = calcSessionVWAP(candles, timeframe);
   const advanced = analyzeAdvancedQuant({
     candles,
     timeframe,
@@ -607,9 +877,14 @@ export function analyzeQuantMetrics(
     meanReversionZScore: Number(meanReversionZScore.toFixed(2)),
     historicalBullContinuationProb,
     historicalBearContinuationProb,
+    continuationSampleCount,
+    continuationStatus,
+    bullContinuationCi95,
+    bearContinuationCi95,
+    roundTripCostR,
     expectedValueR,
     volatilityRegime,
-    isCalibrated: n >= 120,
+    isCalibrated: n >= 120 && continuationStatus === 'READY',
     advanced,
   };
 }
