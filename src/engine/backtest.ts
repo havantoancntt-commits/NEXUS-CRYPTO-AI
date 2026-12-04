@@ -29,6 +29,89 @@ const ALL_STRATEGIES: BacktestStrategyType[] = [
   'Multi-Timeframe Confluence',
 ];
 
+const EIGHT_HOURS_MS = 28_800_000;
+
+function count8hUtcFundingCrossings(fromTimeMs: number, toTimeMs: number): number {
+  if (!Number.isFinite(fromTimeMs) || !Number.isFinite(toTimeMs) || toTimeMs <= fromTimeMs) {
+    return 0;
+  }
+  return Math.max(
+    0,
+    Math.floor(toTimeMs / EIGHT_HOURS_MS) - Math.floor(fromTimeMs / EIGHT_HOURS_MS)
+  );
+}
+
+export function validateBacktestInputs(candles: OHLCV[], config: BacktestConfig): void {
+  if (!config || typeof config !== 'object') {
+    throw new Error('BacktestConfig không hợp lệ.');
+  }
+  if (!Number.isFinite(config.initialCapital) || config.initialCapital <= 0) {
+    throw new Error(`initialCapital phải là số hữu hạn > 0 (nhận ${config.initialCapital}).`);
+  }
+  if (
+    !Number.isFinite(config.riskPerTradePct) ||
+    config.riskPerTradePct <= 0 ||
+    config.riskPerTradePct > 50
+  ) {
+    throw new Error(`riskPerTradePct phải nằm trong khoảng (0, 50] (nhận ${config.riskPerTradePct}).`);
+  }
+  const lev = config.leverage ?? 1;
+  if (!Number.isFinite(lev) || lev < 1 || lev > 125) {
+    throw new Error(`leverage phải nằm trong khoảng [1, 125] (nhận ${lev}).`);
+  }
+  if (!Number.isFinite(config.feePct) || config.feePct < 0 || config.feePct > 5) {
+    throw new Error(`feePct không hợp lệ: ${config.feePct}.`);
+  }
+  if (!Number.isFinite(config.slippageBps) || config.slippageBps < 0 || config.slippageBps > 1000) {
+    throw new Error(`slippageBps không hợp lệ: ${config.slippageBps}.`);
+  }
+  const spreadBps = config.spreadBps ?? 0;
+  if (!Number.isFinite(spreadBps) || spreadBps < 0 || spreadBps > 1000) {
+    throw new Error(`spreadBps không hợp lệ: ${spreadBps}.`);
+  }
+  if (!Number.isFinite(config.fundingRatePer8hPct) || Math.abs(config.fundingRatePer8hPct) > 5) {
+    throw new Error(`fundingRatePer8hPct không hợp lệ: ${config.fundingRatePer8hPct}.`);
+  }
+  if (!Number.isFinite(config.stopLossAtrMult) || config.stopLossAtrMult <= 0 || config.stopLossAtrMult > 20) {
+    throw new Error(`stopLossAtrMult phải nằm trong (0, 20] (nhận ${config.stopLossAtrMult}).`);
+  }
+  if (!Number.isFinite(config.takeProfitRR) || config.takeProfitRR <= 0 || config.takeProfitRR > 50) {
+    throw new Error(`takeProfitRR phải nằm trong (0, 50] (nhận ${config.takeProfitRR}).`);
+  }
+
+  if (!Array.isArray(candles) || candles.length < 2) {
+    throw new Error('Chuỗi nến backtest phải có ít nhất 2 nến OHLCV hợp lệ.');
+  }
+
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    if (
+      !c ||
+      !Number.isFinite(c.time) ||
+      c.time <= 0 ||
+      !Number.isFinite(c.open) ||
+      !Number.isFinite(c.high) ||
+      !Number.isFinite(c.low) ||
+      !Number.isFinite(c.close) ||
+      c.open <= 0 ||
+      c.high <= 0 ||
+      c.low <= 0 ||
+      c.close <= 0 ||
+      c.high < Math.max(c.open, c.close) ||
+      c.low > Math.min(c.open, c.close) ||
+      !Number.isFinite(c.volume) ||
+      c.volume < 0
+    ) {
+      throw new Error(`Nến OHLCV tại vị trí ${i} chứa giá trị không hợp lệ.`);
+    }
+    if (i > 0 && c.time <= candles[i - 1].time) {
+      throw new Error(
+        `Chuỗi nến backtest không tăng nghiêm ngặt theo thời gian tại vị trí ${i} (${c.time} <= ${candles[i - 1].time}).`
+      );
+    }
+  }
+}
+
 function computeWalkForwardValidation(trades: BacktestTrade[]): WalkForwardValidation | undefined {
   if (trades.length < 5) return undefined;
   const splitIdx = Math.max(2, Math.floor(trades.length * 0.6));
@@ -65,6 +148,9 @@ function computeWalkForwardValidation(trades: BacktestTrade[]): WalkForwardValid
     outOfSampleExpectancyR,
     degradationPct,
     robustnessVerdict,
+    validationMethod: 'CHRONOLOGICAL_OOS_SPLIT_60_40',
+    methodologyNote:
+      'Phân tách 60% In-Sample / 40% Out-of-Sample theo trình tự thời gian với tham số tĩnh (không tối ưu lại tham số trên từng fold).',
   };
 }
 
@@ -162,12 +248,19 @@ function runBacktestCore(
     bb: ReturnType<typeof calcBollingerBands>;
   }
 ): BacktestResult {
+  validateBacktestInputs(candles, config);
+
   const auditWarnings: string[] = [];
   if (candles.length < 60) {
     auditWarnings.push('Số lượng nến lịch sử dưới 60 — kết quả chưa đủ ý nghĩa thống kê.');
   }
   if (config.feePct < 0.02) {
     auditWarnings.push('Phí giao dịch thiết lập thấp (< 0.02%), có thể lạc quan hơn thực tế.');
+  }
+  if (config.fundingRatePer8hPct !== 0) {
+    auditWarnings.push(
+      'Funding áp dụng theo các mốc 8h UTC (00:00 / 08:00 / 16:00 UTC) với giả định fundingRatePer8hPct không đổi.'
+    );
   }
 
   const closes = precomputed?.closes ?? candles.map((c) => c.close);
@@ -179,15 +272,15 @@ function runBacktestCore(
   const bb = precomputed?.bb ?? calcBollingerBands(closes, 20, 2);
 
   const barHours = BAR_HOURS_MAP[config.timeframe] || 1;
-  const barsPer8h = 8 / barHours;
-  const leverage = Math.min(25, Math.max(1, config.leverage ?? 1));
+  const leverage = Math.min(125, Math.max(1, config.leverage ?? 1));
   const spreadBps = Math.max(0, config.spreadBps ?? 0);
 
-  let equity = config.initialCapital;
-  let peakEquity = equity;
+  let freeEquity = config.initialCapital;
+  let peakEquity = freeEquity;
   let maxDrawdownPct = 0;
   let totalFeesPaidUsd = 0;
   let fundingPaidUsd = 0;
+  let fundingIntervalsCharged = 0;
   let sameBarCollisionCount = 0;
   let liquidationsCount = 0;
   let barsInPosition = 0;
@@ -201,17 +294,21 @@ function runBacktestCore(
     entryTime: number;
     entryPrice: number;
     qty: number;
+    reservedMarginUsd: number;
     stopLoss: number;
     takeProfit: number;
     liquidationPrice: number;
     riskUsd: number;
     barsHeld: number;
     entryFeeUsd: number;
+    lastFundingCheckTime: number;
+    accumulatedFundingUsd: number;
   }
 
   let openPos: OpenPos | null = null;
   const execCostMult = (config.slippageBps + spreadBps * 0.5) / 10000;
   const feeMult = config.feePct / 100;
+  const maintenanceMarginRate = 0.005 + feeMult;
 
   const warmup = Math.min(52, Math.max(22, Math.floor(candles.length * 0.15)));
 
@@ -219,10 +316,24 @@ function runBacktestCore(
     const bar = candles[i];
     const nextBar = candles[i + 1];
 
-    // 1. Evaluate open position intrabar (Liquidation -> SL -> TP conservative precedence)
+    // 1. Accrue discrete 8h UTC funding & evaluate intrabar exit (Liquidation -> SL -> TP)
     if (openPos) {
       barsInPosition++;
       openPos.barsHeld++;
+
+      const crossings = count8hUtcFundingCrossings(openPos.lastFundingCheckTime, bar.time);
+      if (crossings > 0) {
+        const stepFunding =
+          openPos.qty *
+          bar.close *
+          (config.fundingRatePer8hPct / 100) *
+          crossings *
+          (openPos.side === 'LONG' ? 1 : -1);
+        openPos.accumulatedFundingUsd += stepFunding;
+        openPos.lastFundingCheckTime = bar.time;
+        fundingIntervalsCharged += crossings;
+      }
+
       let exitPrice: number | null = null;
       let exitReason: BacktestTrade['exitReason'] | null = null;
 
@@ -267,20 +378,20 @@ function runBacktestCore(
             : (openPos.entryPrice - exitPrice) * openPos.qty;
 
         const exitFee = exitPrice * openPos.qty * feeMult;
-        // Signed funding: +rate costs LONG & credits SHORT; -rate credits LONG & costs SHORT
-        const fundingPeriods = openPos.barsHeld / barsPer8h;
-        const signedFundingCost =
-          openPos.entryPrice *
-          openPos.qty *
-          (config.fundingRatePer8hPct / 100) *
-          fundingPeriods *
-          (openPos.side === 'LONG' ? 1 : -1);
+        const signedFundingCost = openPos.accumulatedFundingUsd;
 
-        const equityDelta = grossPnl - exitFee - signedFundingCost;
-        const netPnl = equityDelta - openPos.entryFeeUsd;
+        let postEntryCashDelta = grossPnl - exitFee - signedFundingCost;
+        if (exitReason === 'LIQUIDATION') {
+          // Isolated margin caps loss at allocated initial margin
+          postEntryCashDelta = Math.max(-openPos.reservedMarginUsd, postEntryCashDelta);
+        } else if (freeEquity + openPos.reservedMarginUsd + postEntryCashDelta < 0) {
+          postEntryCashDelta = -(freeEquity + openPos.reservedMarginUsd);
+        }
+
+        const netPnl = postEntryCashDelta - openPos.entryFeeUsd;
         totalFeesPaidUsd += exitFee;
         fundingPaidUsd += signedFundingCost;
-        equity += equityDelta;
+        freeEquity += openPos.reservedMarginUsd + postEntryCashDelta;
         closedBarsTotal += openPos.barsHeld;
 
         const notional = openPos.entryPrice * openPos.qty;
@@ -302,14 +413,29 @@ function runBacktestCore(
       }
     }
 
-    // 2. Track equity & drawdown curve
-    if (equity > peakEquity) peakEquity = equity;
-    const ddPct = peakEquity > 0 ? ((peakEquity - equity) / peakEquity) * 100 : 0;
+    // 2. Track account equity & drawdown curve (freeEquity + reserved margin + unrealized MTM - accrued funding)
+    let totalEquity = freeEquity;
+    if (openPos) {
+      const unrealized =
+        openPos.side === 'LONG'
+          ? (bar.close - openPos.entryPrice) * openPos.qty
+          : (openPos.entryPrice - bar.close) * openPos.qty;
+      totalEquity = Math.max(
+        0,
+        freeEquity + openPos.reservedMarginUsd + unrealized - openPos.accumulatedFundingUsd
+      );
+    }
+    if (totalEquity > peakEquity) peakEquity = totalEquity;
+    const ddPct = peakEquity > 0 ? ((peakEquity - totalEquity) / peakEquity) * 100 : 0;
     if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
-    equityCurve.push({ time: bar.time, equity: Number(equity.toFixed(2)), drawdownPct: Number(ddPct.toFixed(2)) });
+    equityCurve.push({
+      time: bar.time,
+      equity: Number(totalEquity.toFixed(2)),
+      drawdownPct: Number(ddPct.toFixed(2)),
+    });
 
     // 3. Check new entry signal using ONLY data up to index i (zero look-ahead)
-    if (!openPos && equity > 10 && Number.isFinite(atr14[i]) && atr14[i] > 0) {
+    if (!openPos && freeEquity > 10 && Number.isFinite(atr14[i]) && atr14[i] > 0) {
       const c = closes[i];
       const prevC = closes[i - 1];
       const e9 = ema9[i];
@@ -352,29 +478,37 @@ function runBacktestCore(
         const liquidationPrice =
           leverage > 1
             ? signalSide === 'LONG'
-              ? entryPrice * Math.max(0.01, 1 - 0.92 / leverage)
-              : entryPrice * (1 + 0.92 / leverage)
+              ? entryPrice * Math.max(0.01, 1 - 1 / leverage + maintenanceMarginRate)
+              : entryPrice * Math.max(0.01, 1 + 1 / leverage - maintenanceMarginRate)
             : 0;
 
-        const riskUsd = equity * (config.riskPerTradePct / 100);
-        const maxCapMultiplier = Math.max(2, leverage);
-        const qty = slDist > 0 ? Math.min((equity * maxCapMultiplier) / entryPrice, riskUsd / slDist) : 0;
+        const riskUsd = freeEquity * (config.riskPerTradePct / 100);
+        // Strict margin reservation: initialMargin + entryFee <= freeEquity (no implicit 2x leverage on 1x spot)
+        const maxQtyByMarginAndFee = freeEquity / (entryPrice * (1 / leverage + feeMult));
+        const riskQty = slDist > 0 ? riskUsd / slDist : 0;
+        const qty = Math.max(0, Math.min(maxQtyByMarginAndFee, riskQty));
         if (qty > 0) {
           const entryFee = entryPrice * qty * feeMult;
-          equity -= entryFee;
-          totalFeesPaidUsd += entryFee;
-          openPos = {
-            side: signalSide,
-            entryTime: nextBar.time,
-            entryPrice,
-            qty,
-            stopLoss,
-            takeProfit,
-            liquidationPrice,
-            riskUsd,
-            barsHeld: 0,
-            entryFeeUsd: entryFee,
-          };
+          const reservedMarginUsd = (entryPrice * qty) / leverage;
+          if (reservedMarginUsd + entryFee <= freeEquity + 1e-9) {
+            freeEquity = Math.max(0, freeEquity - reservedMarginUsd - entryFee);
+            totalFeesPaidUsd += entryFee;
+            openPos = {
+              side: signalSide,
+              entryTime: nextBar.time,
+              entryPrice,
+              qty,
+              reservedMarginUsd,
+              stopLoss,
+              takeProfit,
+              liquidationPrice,
+              riskUsd,
+              barsHeld: 0,
+              entryFeeUsd: entryFee,
+              lastFundingCheckTime: nextBar.time,
+              accumulatedFundingUsd: 0,
+            };
+          }
         }
       }
     }
@@ -383,6 +517,18 @@ function runBacktestCore(
   // Close remaining position at last candle close
   if (openPos && candles.length > 0) {
     const lastBar = candles[candles.length - 1];
+    const tailCrossings = count8hUtcFundingCrossings(openPos.lastFundingCheckTime, lastBar.time);
+    if (tailCrossings > 0) {
+      const tailFunding =
+        openPos.qty *
+        lastBar.close *
+        (config.fundingRatePer8hPct / 100) *
+        tailCrossings *
+        (openPos.side === 'LONG' ? 1 : -1);
+      openPos.accumulatedFundingUsd += tailFunding;
+      fundingIntervalsCharged += tailCrossings;
+    }
+
     const exitPrice =
       openPos.side === 'LONG' ? lastBar.close * (1 - execCostMult) : lastBar.close * (1 + execCostMult);
     const grossPnl =
@@ -390,18 +536,15 @@ function runBacktestCore(
         ? (exitPrice - openPos.entryPrice) * openPos.qty
         : (openPos.entryPrice - exitPrice) * openPos.qty;
     const exitFee = exitPrice * openPos.qty * feeMult;
-    const fundingPeriods = openPos.barsHeld / barsPer8h;
-    const signedFundingCost =
-      openPos.entryPrice *
-      openPos.qty *
-      (config.fundingRatePer8hPct / 100) *
-      fundingPeriods *
-      (openPos.side === 'LONG' ? 1 : -1);
-    const equityDelta = grossPnl - exitFee - signedFundingCost;
-    const netPnl = equityDelta - openPos.entryFeeUsd;
+    const signedFundingCost = openPos.accumulatedFundingUsd;
+    let postEntryCashDelta = grossPnl - exitFee - signedFundingCost;
+    if (freeEquity + openPos.reservedMarginUsd + postEntryCashDelta < 0) {
+      postEntryCashDelta = -(freeEquity + openPos.reservedMarginUsd);
+    }
+    const netPnl = postEntryCashDelta - openPos.entryFeeUsd;
     totalFeesPaidUsd += exitFee;
     fundingPaidUsd += signedFundingCost;
-    equity += equityDelta;
+    freeEquity += openPos.reservedMarginUsd + postEntryCashDelta;
     closedBarsTotal += openPos.barsHeld;
     const notional = openPos.entryPrice * openPos.qty;
     trades.push({
@@ -415,12 +558,12 @@ function runBacktestCore(
       rMultiple: openPos.riskUsd > 0 ? Number((netPnl / openPos.riskUsd).toFixed(2)) : 0,
       exitReason: 'END_OF_DATA',
     });
-    if (equity > peakEquity) peakEquity = equity;
-    const endDdPct = peakEquity > 0 ? ((peakEquity - equity) / peakEquity) * 100 : 0;
+    if (freeEquity > peakEquity) peakEquity = freeEquity;
+    const endDdPct = peakEquity > 0 ? ((peakEquity - freeEquity) / peakEquity) * 100 : 0;
     if (endDdPct > maxDrawdownPct) maxDrawdownPct = endDdPct;
     equityCurve.push({
       time: lastBar.time,
-      equity: Number(equity.toFixed(2)),
+      equity: Number(freeEquity.toFixed(2)),
       drawdownPct: Number(endDdPct.toFixed(2)),
     });
   }
@@ -472,7 +615,7 @@ function runBacktestCore(
     auditWarnings.push(`Cỡ mẫu chỉ có ${trades.length} lệnh (< 30 lệnh) — chưa đủ độ tin cậy để kết luận hiệu quả dài hạn.`);
   }
 
-  const netReturnUsd = equity - config.initialCapital;
+  const netReturnUsd = freeEquity - config.initialCapital;
   const totalReturnPct = config.initialCapital > 0 ? (netReturnUsd / config.initialCapital) * 100 : 0;
   const startTime = candles[0]?.time ?? 0;
   const endTime = candles[candles.length - 1]?.time ?? 0;
@@ -495,7 +638,7 @@ function runBacktestCore(
   const monteCarlo = computeMonteCarloRisk(trades, config.initialCapital, config.riskPerTradePct);
   if (walkForward?.robustnessVerdict === 'NGUY CƠ OVERFIT') {
     auditWarnings.push(
-      `Walk-Forward Out-of-Sample suy giảm ${walkForward.degradationPct}% win rate — chiến lược có dấu hiệu nhạy cảm với giai đoạn mẫu.`
+      `Kiểm định OOS 60/40 suy giảm ${walkForward.degradationPct}% win rate — chiến lược có dấu hiệu nhạy cảm với giai đoạn mẫu.`
     );
   }
 
@@ -506,7 +649,7 @@ function runBacktestCore(
     endTime,
     totalReturnPct: Number(totalReturnPct.toFixed(2)),
     netReturnUsd: Number(netReturnUsd.toFixed(2)),
-    finalCapital: Number(equity.toFixed(2)),
+    finalCapital: Number(freeEquity.toFixed(2)),
     winRatePct,
     profitFactor: grossLoss > 0 ? Number((grossWin / grossLoss).toFixed(2)) : grossWin > 0 ? 99 : 0,
     sharpeRatio,
@@ -531,6 +674,7 @@ function runBacktestCore(
     exposurePct: candles.length > 0 ? Number(((barsInPosition / candles.length) * 100).toFixed(1)) : 0,
     totalFeesPaidUsd: Number(totalFeesPaidUsd.toFixed(2)),
     fundingPaidUsd: Number(fundingPaidUsd.toFixed(2)),
+    fundingIntervalsCharged,
     sameBarCollisionCount,
     liquidationsCount,
     equityCurve,
@@ -544,11 +688,14 @@ function runBacktestCore(
 }
 
 /**
- * Zero-look-ahead-bias bar-by-bar backtest engine with timeframe-scaled signed funding,
- * spread + slippage costs, leverage liquidation guards, Walk-Forward validation,
- * 2000-run Monte Carlo with convergence check, Calmar Ratio, and same-bar tie disclosure.
+ * Zero-look-ahead-bias bar-by-bar backtest engine with strict config/candle validation,
+ * discrete 8h UTC funding intervals (00:00/08:00/16:00 UTC), strict leverage margin reservation,
+ * spread + slippage costs, isolated maintenance-margin liquidation guards,
+ * 60/40 chronological OOS split, and 2000-run Monte Carlo with convergence check.
  */
 export function runBacktest(candles: OHLCV[], config: BacktestConfig): BacktestResult {
+  validateBacktestInputs(candles, config);
+
   const closes = candles.map((c) => c.close);
   const precomputed = {
     closes,

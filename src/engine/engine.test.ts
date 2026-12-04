@@ -7,6 +7,7 @@ import {
   calcEMA,
   calcRSI,
   calcSessionVWAP,
+  calcVolumeProfile,
 } from './quant';
 import { buildDeterministicSignal } from './signals';
 import {
@@ -54,9 +55,10 @@ import {
   calcKalmanFairValue,
   calcShannonEntropyAndEfficiency,
 } from './advancedQuant';
-import { runBacktest } from './backtest';
+import { runBacktest, validateBacktestInputs } from './backtest';
 import {
   computeCalibrationMetrics,
+  computeChronologicalOosCalibration,
   computePerformanceChartsData,
   computeSignalLedgerSummary,
   computeSignalPriceLadder,
@@ -253,6 +255,7 @@ const healthyQuality: DataQualityReport = {
   hasOutliers: false,
   completenessPct: 100,
   status: 'LIVE',
+  candleConfirmationStatus: 'CLOSED_CANDLE',
   warnings: [],
 };
 
@@ -3262,6 +3265,7 @@ test('53. Synchronized Signal Risk Gate and NexusAlphaCommand integrate live Mac
       hasOutliers: false,
       completenessPct: 100,
       status: 'LIVE',
+      candleConfirmationStatus: 'CLOSED_CANDLE',
       warnings: [],
     },
     fearGreedValue: 62,
@@ -3410,6 +3414,7 @@ test('54. SignalRadar ranks actionable setups above WAIT/NO TRADE, deduplicates 
     maePct: 0,
     lastCheckedPrice: 60000,
     lastCheckedAt: 1_750_000_000_000,
+    candleConfirmationStatus: 'CLOSED_CANDLE',
     ...overrides,
   });
 
@@ -4113,6 +4118,7 @@ test('62. buildDeterministicSignal clamps tight S/R entry zones cleanly and enfo
       hasOutliers: false,
       completenessPct: 100,
       status: 'LIVE',
+      candleConfirmationStatus: 'CLOSED_CANDLE',
       warnings: [],
     },
     fearGreedValue: 55,
@@ -4495,6 +4501,7 @@ test('67. buildDeterministicSignal boosts aligned Sweep + Real Absorption and do
       hasOutliers: false,
       completenessPct: 100,
       status: 'LIVE' as const,
+      candleConfirmationStatus: 'CLOSED_CANDLE' as const,
       warnings: [],
     },
     fearGreedValue: 55,
@@ -4980,7 +4987,9 @@ test('SignalAnalytics & SignalLifecycle compute Brier/LogLoss/ECE calibration me
   }));
   const cal = computeCalibrationMetrics(ledger);
   assert.equal(cal.sampleCount, 12);
-  assert.equal(cal.calibrationStatus, 'READY');
+  assert.equal(cal.calibrationStatus, 'NOT_CALIBRATED');
+  assert.equal(cal.isOutOfSampleCalibrated, false);
+  assert.equal(cal.calibratedWinProbabilityPct, null);
   assert.ok(cal.brierScore !== null && cal.brierScore >= 0 && cal.brierScore <= 1);
   assert.ok(cal.logLoss !== null && cal.logLoss > 0);
   assert.ok(cal.ecePct !== null && cal.ecePct >= 0);
@@ -4988,6 +4997,472 @@ test('SignalAnalytics & SignalLifecycle compute Brier/LogLoss/ECE calibration me
   assert.ok(cal.expectancyR > 0);
   assert.equal(cal.reliabilityBins.length, 5);
 });
+
+test('Priority 2: PREVIEW_ONLY and unconfirmed candles never generate or publish actionable LONG/SHORT signals', () => {
+  const candles = makeTrendingCandles(110, 50000, 140);
+  const tech = analyzeTechnicals(candles, '1h');
+  const liq = analyzeLiquidityAndSMC(candles);
+  const quant = analyzeQuantMetrics(candles, '1h');
+  const price = candles[candles.length - 1].close;
+
+  const baseTicker: MarketTicker = {
+    symbol: 'BTCUSDT',
+    baseAsset: 'BTC',
+    quoteAsset: 'USDT',
+    exchange: 'Binance',
+    price,
+    priceChange24hPct: 3.1,
+    high24h: price * 1.03,
+    low24h: price * 0.97,
+    volume24hQuote: 900_000_000,
+    volume24hBase: 18_000,
+  };
+
+  const previewSig = buildDeterministicSignal({
+    ticker: baseTicker,
+    timeframe: '1h',
+    primaryTech: { ...tech, trendScore: 72 },
+    higherTech: { ...tech, trendScore: 60 },
+    quant,
+    liquidity: liq,
+    dataQuality: {
+      ...healthyQuality,
+      candleConfirmationStatus: 'PREVIEW_ONLY',
+    },
+    fearGreedValue: 55,
+    aiDirectionOverride: 'LONG',
+  });
+
+  assert.equal(previewSig.candleConfirmationStatus, 'PREVIEW_ONLY');
+  assert.equal(previewSig.direction, 'WAIT');
+  assert.equal(previewSig.previewDirection, 'LONG');
+  assert.equal(previewSig.status, 'Chờ xác nhận');
+  assert.ok(previewSig.riskGateNotes.includes('PREVIEW_ONLY'));
+
+  // Omitted candleConfirmationStatus defaults fail-closed to PREVIEW_ONLY
+  const omittedStatusSig = buildDeterministicSignal({
+    ticker: baseTicker,
+    timeframe: '1h',
+    primaryTech: { ...tech, trendScore: 72 },
+    higherTech: { ...tech, trendScore: 60 },
+    quant,
+    liquidity: liq,
+    dataQuality: {
+      source: 'Binance',
+      fetchedAt: Date.now(),
+      latencyMs: 25,
+      freshnessSec: 1,
+      isStale: false,
+      hasMissingValues: false,
+      hasOutliers: false,
+      completenessPct: 100,
+      status: 'LIVE',
+      warnings: [],
+    },
+    fearGreedValue: 55,
+  });
+  assert.equal(omittedStatusSig.candleConfirmationStatus, 'PREVIEW_ONLY');
+  assert.notEqual(omittedStatusSig.direction, 'LONG');
+  assert.notEqual(omittedStatusSig.direction, 'SHORT');
+
+  // Signal Radar publication gate blocks PREVIEW_ONLY even if manually tampered as LONG
+  const tamperedPreview: TradingSignal = {
+    ...previewSig,
+    direction: 'LONG',
+    qualityTier: 'S3',
+    riskGateVerdict: 'CHẤP NHẬN TÍN HIỆU',
+    candleConfirmationStatus: 'PREVIEW_ONLY',
+  };
+  const rankedPreview = scoreAndRankRadarCandidate(tamperedPreview);
+  assert.ok(rankedPreview.setupTagVi.includes('PREVIEW_ONLY'));
+  assert.deepEqual(selectNewSignalsToPublish([rankedPreview], []), []);
+
+  // Confirmed closed-candle signal remains publishable
+  const closedSig = buildDeterministicSignal({
+    ticker: baseTicker,
+    timeframe: '1h',
+    primaryTech: { ...tech, trendScore: 72 },
+    higherTech: { ...tech, trendScore: 60 },
+    quant,
+    liquidity: liq,
+    dataQuality: {
+      ...healthyQuality,
+      candleConfirmationStatus: 'CLOSED_CANDLE',
+    },
+    fearGreedValue: 55,
+  });
+  assert.equal(closedSig.candleConfirmationStatus, 'CLOSED_CANDLE');
+  assert.equal(closedSig.direction, 'LONG');
+  const rankedClosed = scoreAndRankRadarCandidate(closedSig);
+  const publishedClosed = selectNewSignalsToPublish([rankedClosed], []);
+  assert.equal(publishedClosed.length, 1);
+  assert.equal(publishedClosed[0].signalId, closedSig.signalId);
+});
+
+test('Priority 3: Outlier policy distinguishes verified volatility from corrupt glitches, unverified spikes, and cross-exchange anomalies', () => {
+  const nowMs = 1_700_200_000_000;
+  const makePastCandles = (count: number) => {
+    const baseTime = nowMs - (count + 5) * 3_600_000;
+    return makeTrendingCandles(count, 50000, 80).map((c, idx) => ({
+      ...c,
+      time: baseTime + idx * 3_600_000,
+    }));
+  };
+
+  // 1. Verified high volatility candle with volume confirmation stays intact
+  const verifiedVolCandles = makePastCandles(40);
+  verifiedVolCandles[30] = {
+    ...verifiedVolCandles[30],
+    high: verifiedVolCandles[30].close * 1.21,
+    close: verifiedVolCandles[30].close * 1.19,
+    volume: 4200,
+  };
+  const verifiedReport = validateOHLCVSeries(verifiedVolCandles, '1h', { nowMs });
+  assert.equal(verifiedReport.validCandles.length, 40);
+  assert.equal(verifiedReport.corruptBarsRemoved, 0);
+  assert.ok(verifiedReport.verifiedHighVolatilityBars >= 1);
+  assert.equal(verifiedReport.integrityClassification, 'VERIFIED_VOLATILITY');
+  assert.equal(verifiedReport.isIntegrityVerified, true);
+
+  // 2. Corrupt isolated reverting exchange glitch is stripped BEFORE indicators
+  const cleanBaseline = makePastCandles(40);
+  const cleanEma = calcEMA(cleanBaseline.map((c) => c.close), 21);
+  const withGlitch = cleanBaseline.map((c) => ({ ...c }));
+  withGlitch[25] = {
+    ...withGlitch[25],
+    high: withGlitch[24].close * 2.4,
+    close: withGlitch[24].close * 1.9, // +90% spike
+    volume: 100,
+  };
+  const glitchReport = validateOHLCVSeries(withGlitch, '1h', { nowMs });
+  assert.equal(glitchReport.corruptBarsRemoved, 1);
+  assert.equal(glitchReport.validCandles.length, 39);
+  assert.equal(glitchReport.integrityClassification, 'CORRUPT_DATA');
+  const postCleanEma = calcEMA(glitchReport.validCandles.map((c) => c.close), 21);
+  assert.ok(Math.abs(postCleanEma[postCleanEma.length - 1] - cleanEma[cleanEma.length - 1]) / cleanEma[cleanEma.length - 1] < 0.01);
+
+  // 3. Unverified low-volume jump blocks actionable signal generation downstream
+  const unverifiedCandles = makePastCandles(40);
+  unverifiedCandles[30] = {
+    ...unverifiedCandles[30],
+    high: unverifiedCandles[29].close * 1.26,
+    close: unverifiedCandles[29].close * 1.24,
+    volume: 15, // far below 20% of median volume (~1500)
+  };
+  const unverifiedReport = validateOHLCVSeries(unverifiedCandles, '1h', { nowMs });
+  assert.equal(unverifiedReport.hasOutliers, true);
+  assert.equal(unverifiedReport.isIntegrityVerified, false);
+  assert.equal(unverifiedReport.integrityClassification, 'CORRUPT_DATA');
+
+  // 4. Cross-exchange spread anomaly (>150 bps) marks INVALID and forces DATA INSUFFICIENT
+  const spreadReport = validateOHLCVSeries(cleanBaseline, '1h', {
+    nowMs,
+    crossExchangeSpreadBps: 210,
+  });
+  assert.equal(spreadReport.integrityClassification, 'CROSS_EXCHANGE_ANOMALY');
+  assert.equal(spreadReport.isIntegrityVerified, false);
+
+  const spreadStatus = classifyDataStatus({
+    freshnessSec: 2,
+    completenessPct: 100,
+    timeframe: '1h',
+    crossExchangeSpreadBps: 210,
+  });
+  assert.equal(spreadStatus.statusLevel, 'INVALID');
+  assert.equal(spreadStatus.isIntegrityVerified, false);
+
+  const tech = analyzeTechnicals(cleanBaseline, '1h');
+  const quant = analyzeQuantMetrics(cleanBaseline, '1h');
+  const liq = analyzeLiquidityAndSMC(cleanBaseline);
+  const blockedSig = buildDeterministicSignal({
+    ticker: {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price: cleanBaseline[cleanBaseline.length - 1].close,
+      priceChange24hPct: 1.2,
+      high24h: cleanBaseline[cleanBaseline.length - 1].close * 1.02,
+      low24h: cleanBaseline[cleanBaseline.length - 1].close * 0.98,
+      volume24hQuote: 500_000_000,
+      volume24hBase: 10_000,
+    },
+    timeframe: '1h',
+    primaryTech: tech,
+    quant,
+    liquidity: liq,
+    dataQuality: {
+      ...healthyQuality,
+      isIntegrityVerified: false,
+      crossExchangeSpreadBps: 210,
+      integrityClassification: 'CROSS_EXCHANGE_ANOMALY',
+      warnings: spreadReport.warnings,
+    },
+    fearGreedValue: 50,
+  });
+  assert.equal(blockedSig.direction, 'DATA INSUFFICIENT');
+  assert.equal(blockedSig.calibratedWinProbabilityPct, null);
+});
+
+test('Priority 4 & 5: Chronological OOS calibration, metric separation, and null Expected Value without strategy outcomes', () => {
+  const candles = makeTrendingCandles(90, 50000, 90);
+  const quant = analyzeQuantMetrics(candles, '1h');
+  // Priority 5: Never synthesize EV from unsupported +2R/-1R assumptions
+  assert.equal(quant.expectedValueR, null);
+  assert.equal(quant.expectedValueStatus, 'UNVERIFIED_REQUIRES_STRATEGY_OUTCOMES');
+  assert.equal(quant.calibratedProbabilityPct, null);
+  assert.equal(quant.calibrationStatus, 'NOT_CALIBRATED');
+  assert.equal(quant.isCalibrated, false);
+  assert.ok(
+    typeof quant.trendContinuationFreqPct === 'number' &&
+      quant.trendContinuationFreqPct >= 0 &&
+      quant.trendContinuationFreqPct <= 100
+  );
+
+  const tech = analyzeTechnicals(candles, '1h');
+  const liq = analyzeLiquidityAndSMC(candles);
+  const now = Date.now();
+  const makeClosedSig = (idx: number, isWin: boolean, tf: '1h' | '4h' = '1h', modelVersion = 'NEXUS-QUANT-2.0'): TradingSignal => ({
+    signalId: `SIG-OOS-${idx}`,
+    strategyId: 'STR-1',
+    strategyName: 'Trend',
+    asset: 'BTC',
+    symbol: 'BTCUSDT',
+    exchange: 'Binance',
+    detectedAt: now - (100 - idx) * 3_600_000,
+    referencePrice: 50000,
+    direction: 'LONG',
+    timeframe: tf,
+    entryZone: { min: 49900, max: 50100 },
+    stopLoss: 49000,
+    takeProfit1: 51500,
+    takeProfit2: 52500,
+    takeProfit3: 54000,
+    riskReward: 2.2,
+    riskLevel: 'TRUNG BÌNH',
+    estimatedProbabilityPct: 62,
+    forecastProbabilityPct: 62,
+    confidenceScore: 72,
+    confidenceBreakdown: {
+      dataQuality: 14,
+      multiTimeframe: 12,
+      technicalStructure: 16,
+      quantitativeEvidence: 12,
+      liquidityEvidence: 10,
+      derivativesConfirmation: 8,
+      sentimentMacro: 6,
+      contrarianPenalty: 0,
+      riskGateAdjustment: 0,
+    },
+    qualityTier: 'S3',
+    isModelCalibrated: false,
+    calibrationNotice: 'test',
+    sampleSize: 80,
+    agreeingAgents: 11,
+    opposingAgents: 4,
+    mainThesis: 'Test',
+    contrarianThesis: 'Risk',
+    confirmationConditions: [],
+    invalidationConditions: [],
+    riskGateVerdict: 'CHẤP NHẬN TÍN HIỆU',
+    riskGateNotes: 'OK',
+    status: isWin ? 'TP2 đạt' : 'SL đạt',
+    dataFreshnessSec: 1,
+    dataCompletenessPct: 100,
+    mfePct: isWin ? 3.2 : 0.4,
+    maePct: isWin ? -0.5 : -2.0,
+    lastCheckedPrice: 50000,
+    lastCheckedAt: now,
+    modelVersion,
+    candleConfirmationStatus: 'CLOSED_CANDLE',
+  });
+
+  // 10 and 30 historical outcomes must NOT claim calibrated status
+  const ledger30 = Array.from({ length: 30 }, (_, i) => makeClosedSig(i, i % 5 !== 0));
+  const oos30 = computeChronologicalOosCalibration(ledger30, {
+    timeframe: '1h',
+    modelVersion: 'NEXUS-QUANT-2.0',
+    candidateProbabilityPct: 62,
+  });
+  assert.equal(oos30.isOutOfSampleCalibrated, false);
+  assert.equal(oos30.calibrationStatus, 'NOT_CALIBRATED');
+  assert.equal(oos30.calibratedWinProbabilityPct, null);
+  assert.ok(oos30.calibrationNotice.includes('NOT CALIBRATED'));
+
+  // 60 well-calibrated chronological outcomes matching timeframe + modelVersion calibrate OOS cleanly
+  const ledger60 = Array.from({ length: 60 }, (_, i) => makeClosedSig(i, i % 5 < 3)); // exact 60% win rate near 62% pred
+  const oos60 = computeChronologicalOosCalibration(ledger60, {
+    timeframe: '1h',
+    modelVersion: 'NEXUS-QUANT-2.0',
+    candidateProbabilityPct: 62,
+  });
+  assert.equal(oos60.totalMatchingOutcomes, 60);
+  assert.equal(oos60.oosSampleCount, 40);
+  assert.equal(oos60.isOutOfSampleCalibrated, true);
+  assert.equal(oos60.calibrationStatus, 'CALIBRATED_OOS');
+  assert.ok(typeof oos60.calibratedWinProbabilityPct === 'number' && oos60.calibratedWinProbabilityPct >= 45);
+  assert.ok(oos60.oosEcePct !== null && oos60.oosEcePct <= 18);
+
+  // Mismatched timeframe or modelVersion returns NOT_CALIBRATED / null
+  const wrongTf = computeChronologicalOosCalibration(ledger60, {
+    timeframe: '4h',
+    modelVersion: 'NEXUS-QUANT-2.0',
+    candidateProbabilityPct: 62,
+  });
+  assert.equal(wrongTf.isOutOfSampleCalibrated, false);
+  assert.equal(wrongTf.calibratedWinProbabilityPct, null);
+
+  const wrongModel = computeChronologicalOosCalibration(ledger60, {
+    timeframe: '1h',
+    modelVersion: 'LEGACY-V1',
+    candidateProbabilityPct: 62,
+  });
+  assert.equal(wrongModel.isOutOfSampleCalibrated, false);
+  assert.equal(wrongModel.calibratedWinProbabilityPct, null);
+
+  const calibratedSignal = buildDeterministicSignal({
+    ticker: {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price: candles[candles.length - 1].close,
+      priceChange24hPct: 2.0,
+      high24h: candles[candles.length - 1].close * 1.02,
+      low24h: candles[candles.length - 1].close * 0.98,
+      volume24hQuote: 800_000_000,
+      volume24hBase: 16_000,
+    },
+    timeframe: '1h',
+    primaryTech: { ...tech, trendScore: 68 },
+    higherTech: { ...tech, trendScore: 55 },
+    quant,
+    liquidity: liq,
+    dataQuality: healthyQuality,
+    fearGreedValue: 55,
+    oosCalibration: oos60,
+  });
+  assert.equal(calibratedSignal.isModelCalibrated, true);
+  assert.equal(calibratedSignal.calibrationStatus, 'CALIBRATED_OOS');
+  assert.equal(calibratedSignal.calibratedWinProbabilityPct, oos60.calibratedWinProbabilityPct);
+  assert.equal(calibratedSignal.historicalWinRatePct, oos60.historicalStrategyWinRatePct);
+  assert.ok(typeof calibratedSignal.trendContinuationFreqPct === 'number');
+  assert.ok(typeof calibratedSignal.forecastProbabilityPct === 'number');
+});
+
+test('Priority 6: Backtest validates inputs/timestamps, charges discrete 8h UTC funding only, and enforces 1x spot cap', () => {
+  const validCandles = makeTrendingCandles(120, 40000, 100);
+  const baseCfg = {
+    symbol: 'BTCUSDT',
+    strategy: 'Trend Following' as const,
+    timeframe: '1h' as const,
+    initialCapital: 10000,
+    feePct: 0.05,
+    slippageBps: 5,
+    spreadBps: 2,
+    leverage: 1,
+    fundingRatePer8hPct: 0.05,
+    riskPerTradePct: 1.5,
+    stopLossAtrMult: 1.8,
+    takeProfitRR: 2.2,
+    allowShort: false,
+  };
+
+  assert.throws(() => validateBacktestInputs(validCandles, { ...baseCfg, initialCapital: 0 }));
+  assert.throws(() => validateBacktestInputs(validCandles, { ...baseCfg, leverage: 200 }));
+  assert.throws(() => runBacktest(validCandles.slice(0, 1), baseCfg));
+
+  const unsortedCandles = validCandles.map((c) => ({ ...c }));
+  unsortedCandles[10] = { ...unsortedCandles[10], time: unsortedCandles[9].time };
+  assert.throws(() => validateBacktestInputs(unsortedCandles, baseCfg));
+
+  const badOhlc = validCandles.map((c) => ({ ...c }));
+  badOhlc[5] = { ...badOhlc[5], high: badOhlc[5].close * 0.9 };
+  assert.throws(() => validateBacktestInputs(badOhlc, baseCfg));
+
+  // Discrete 8h UTC window check: 80 bars * 5m = 400m < 480m starting right after 00:00 UTC crosses ZERO 8h UTC funding boundaries
+  const anchor8h = Math.floor(1_700_000_000_000 / 28_800_000) * 28_800_000;
+  const intraWindow5m = makeTrendingCandles(80, 40000, 80).map((c, idx) => ({
+    ...c,
+    time: anchor8h + 600_000 + idx * 300_000,
+  }));
+  const noFundingCrossingRes = runBacktest(intraWindow5m, {
+    ...baseCfg,
+    timeframe: '5m',
+    fundingRatePer8hPct: 0.1,
+  });
+  assert.equal(noFundingCrossingRes.fundingIntervalsCharged, 0);
+  assert.equal(noFundingCrossingRes.fundingPaidUsd, 0);
+
+  // 1h candles spanning multiple 8h UTC boundaries with oscillatory cycles trigger >=5 trades & charge discrete funding
+  let wavePrice = 40000;
+  const multiDay1h: OHLCV[] = Array.from({ length: 220 }, (_, idx) => {
+    const cycleDelta = Math.sin(idx * 0.35) * 700 + 75;
+    const open = wavePrice;
+    const close = Math.max(10000, open + cycleDelta);
+    const high = Math.max(open, close) + 260;
+    const low = Math.min(open, close) - 240;
+    wavePrice = close;
+    return {
+      time: anchor8h + idx * 3_600_000,
+      open,
+      high,
+      low,
+      close,
+      volume: 1500 + (idx % 5) * 200,
+    };
+  });
+  const multiDayRes = runBacktest(multiDay1h, {
+    ...baseCfg,
+    stopLossAtrMult: 1.0,
+    takeProfitRR: 1.5,
+  });
+  assert.ok(multiDayRes.totalTrades >= 5, `Expected >=5 trades, got ${multiDayRes.totalTrades}`);
+  assert.ok((multiDayRes.fundingIntervalsCharged ?? 0) > 0);
+  assert.equal(multiDayRes.walkForward?.validationMethod, 'CHRONOLOGICAL_OOS_SPLIT_60_40');
+
+  // 1x spot mode must never implicitly amplify leverage to 2x or trigger liquidation
+  const spotCapRes = runBacktest(multiDay1h, {
+    ...baseCfg,
+    leverage: 1,
+    riskPerTradePct: 45,
+    stopLossAtrMult: 0.5,
+  });
+  assert.equal(spotCapRes.liquidationsCount, 0);
+});
+
+test('Priority 7: Volume Profile refuses synthetic volume on zero-volume candles and exposes full indicator readiness', () => {
+  const zeroVolCandles = makeTrendingCandles(30, 50000, 50).map((c) => ({ ...c, volume: 0 }));
+  const zeroVp = calcVolumeProfile(zeroVolCandles, 24);
+  assert.equal(zeroVp.ready, false);
+  assert.equal(zeroVp.status, 'NOT_READY');
+  assert.equal(zeroVp.poc, 0);
+  assert.equal(zeroVp.vah, 0);
+  assert.equal(zeroVp.val, 0);
+  assert.equal(zeroVp.isApproximation, true);
+
+  const validCandles = makeTrendingCandles(90, 50000, 80);
+  const badBinsVp = calcVolumeProfile(validCandles, 2);
+  assert.equal(badBinsVp.ready, false);
+  assert.equal(badBinsVp.status, 'NOT_READY');
+
+  const readyVp = calcVolumeProfile(validCandles, 24);
+  assert.equal(readyVp.ready, true);
+  assert.equal(readyVp.status, 'READY');
+  assert.equal(readyVp.isApproximation, true);
+  assert.ok(readyVp.val <= readyVp.poc && readyVp.poc <= readyVp.vah);
+
+  const shortTech = analyzeTechnicals(zeroVolCandles, '1h');
+  assert.equal(shortTech.indicatorReadiness?.ema200, false);
+  assert.equal(shortTech.indicatorReadiness?.ichimokuCloud, false);
+  assert.equal(shortTech.indicatorReadiness?.mfi14, false);
+  assert.equal(shortTech.indicatorReadiness?.obvTrend, false);
+  assert.equal(shortTech.indicatorReadiness?.volumeProfile, false);
+  assert.ok(shortTech.notReadyIndicators?.includes('ema200'));
+  assert.ok(shortTech.notReadyIndicators?.includes('ichimokuCloud'));
+  assert.ok(shortTech.notReadyIndicators?.includes('volumeProfile'));
+});
+
 
 
 

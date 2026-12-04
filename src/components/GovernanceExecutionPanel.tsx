@@ -71,6 +71,7 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
     adapterMode: string;
     isDurableProductionDb: boolean;
     schemaFile: string;
+    dbError?: string | null;
     warning?: string | null;
   } | null>(null);
   const [execStatus, setExecStatus] = useState<{
@@ -102,6 +103,7 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
           adapterMode: string;
           isDurableProductionDb: boolean;
           schemaFile: string;
+          dbError?: string | null;
           warning?: string | null;
         }>('/api/storage/status'),
         fetchJsonSafe<{
@@ -302,10 +304,15 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
                 'Configured for durable PostgreSQL/Supabase persistence with strict user-level isolation.'
               )}
           </p>
+          {storageStatus?.dbError && (
+            <div className="rounded-lg border border-rose-500/35 bg-rose-950/20 px-2.5 py-2 font-mono text-[11px] text-rose-200">
+              DB Error: {storageStatus.dbError}
+            </div>
+          )}
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5 font-mono text-[11px] text-stone-400 flex items-center justify-between">
             <span>SQL Migration Blueprint</span>
-            <span className="text-amber-300">{storageStatus?.schemaFile || 'db/schema.sql'} (15 tables)</span>
+            <span className="text-amber-300">{storageStatus?.schemaFile || 'db/schema.sql'} (19 tables)</span>
           </div>
         </div>
       </div>

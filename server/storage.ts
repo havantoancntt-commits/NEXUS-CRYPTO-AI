@@ -13,6 +13,10 @@ import {
   evaluatePriceAlertRules,
 } from '../src/engine/priceAlerts';
 import {
+  ChronologicalOosCalibrationResult,
+  computeChronologicalOosCalibration,
+} from '../src/engine/signalAnalytics';
+import {
   evaluateSignalsWithPrices,
   validatePaperOrderModificationPure,
 } from '../src/engine/signalLifecycle';
@@ -24,6 +28,7 @@ import {
   PaperOrder,
   PortfolioPosition,
   PriceAlertRule,
+  Timeframe,
   TradingSignal,
 } from '../src/engine/types';
 import {
@@ -706,15 +711,36 @@ export function getSignals(): TradingSignal[] {
   return readStore().signals;
 }
 
+function enforceClosedCandleSignalPolicy(signal: TradingSignal): TradingSignal {
+  const isDirectional = signal.direction === 'LONG' || signal.direction === 'SHORT';
+  if (isDirectional && signal.candleConfirmationStatus !== 'CLOSED_CANDLE') {
+    return {
+      ...signal,
+      previewDirection: signal.previewDirection ?? signal.direction,
+      direction: 'WAIT',
+      status: 'Chờ xác nhận',
+      qualityTier: signal.qualityTier === 'S4' || signal.qualityTier === 'S3' ? 'S2' : signal.qualityTier,
+      riskGateVerdict:
+        signal.riskGateVerdict === 'CHẤP NHẬN TÍN HIỆU' || signal.riskGateVerdict === 'HẠ CẤP TÍN HIỆU'
+          ? 'CẦN XÁC NHẬN THÊM'
+          : signal.riskGateVerdict,
+      riskGateNotes: `[PREVIEW_ONLY · KHÔNG GIAO DỊCH] Chặn lưu/phát hành tín hiệu ${signal.direction} khi nến chưa đóng. ${signal.riskGateNotes}`,
+      candleConfirmationStatus: 'PREVIEW_ONLY',
+    };
+  }
+  return signal;
+}
+
 export function saveSignalRecord(signal: TradingSignal) {
+  const safeSignal = enforceClosedCandleSignalPolicy(signal);
   const store = readStore();
-  const exists = store.signals.some((s) => s.signalId === signal.signalId);
+  const exists = store.signals.some((s) => s.signalId === safeSignal.signalId);
   if (!exists) {
-    store.signals.unshift(signal);
+    store.signals.unshift(safeSignal);
     store.signals = store.signals.slice(0, 200);
     writeStore(store);
   }
-  return signal;
+  return safeSignal;
 }
 
 export function saveBatchSignals(signalsToAdd: TradingSignal[]): {
@@ -725,6 +751,10 @@ export function saveBatchSignals(signalsToAdd: TradingSignal[]): {
   const added: TradingSignal[] = [];
 
   for (const sig of signalsToAdd) {
+    // Priority 2: Never batch-publish open-candle PREVIEW_ONLY directional signals
+    if ((sig.direction === 'LONG' || sig.direction === 'SHORT') && sig.candleConfirmationStatus !== 'CLOSED_CANDLE') {
+      continue;
+    }
     const exists = store.signals.some((s) => s.signalId === sig.signalId);
     if (!exists) {
       store.signals.unshift(sig);
@@ -752,9 +782,15 @@ export function getDebateSessions(): DebateSession[] {
   return readStore().debates;
 }
 
-export function getSignalCalibrationStats(): {
+export function getSignalCalibrationStats(opts?: {
+  timeframe?: Timeframe;
+  modelVersion?: string;
+  candidateProbabilityPct?: number;
+}): {
   sampleSize: number;
+  oosSampleCount: number;
   winRatePct?: number;
+  oosCalibration: ChronologicalOosCalibrationResult;
 } {
   const store = readStore();
   const closed = store.signals.filter(
@@ -762,11 +798,16 @@ export function getSignalCalibrationStats(): {
       (s.direction === 'LONG' || s.direction === 'SHORT') &&
       (s.status.startsWith('TP') || s.status === 'SL đạt')
   );
-  if (closed.length === 0) return { sampleSize: 0 };
+  const oosCalibration = computeChronologicalOosCalibration(store.signals, opts);
+  if (closed.length === 0) {
+    return { sampleSize: 0, oosSampleCount: 0, oosCalibration };
+  }
   const wins = closed.filter((s) => s.status.startsWith('TP')).length;
   return {
     sampleSize: closed.length,
+    oosSampleCount: oosCalibration.oosSampleCount,
     winRatePct: Number(((wins / closed.length) * 100).toFixed(1)),
+    oosCalibration,
   };
 }
 

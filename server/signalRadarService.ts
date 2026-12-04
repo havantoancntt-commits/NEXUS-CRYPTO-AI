@@ -161,7 +161,10 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
     selectedSymbols.push(item.symbol);
   }
 
-  const calStats = getSignalCalibrationStats();
+  const calStats = getSignalCalibrationStats({
+    timeframe,
+    modelVersion: 'NEXUS-QUANT-2.0',
+  });
   const btcBenchmarkCandles = btcBenchRes?.candles;
 
   const evaluated = await Promise.allSettled(
@@ -268,11 +271,23 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
         );
       }
 
+      const coinSpreadBps = ticker.crossExchangeSpreadBps ?? tickerQuality.crossExchangeSpreadBps ?? 0;
+      const crossExchangeAnomaly = coinSpreadBps > 150;
+      const isIntegrityVerified =
+        klinesRes.quality.status !== 'ERROR' &&
+        klinesRes.quality.status !== 'STALE' &&
+        (klinesRes.quality.isIntegrityVerified ?? true) &&
+        !crossExchangeAnomaly;
+
       const combinedQuality = {
         ...klinesRes.quality,
         completenessPct: Math.min(klinesRes.quality.completenessPct, tickerQuality.completenessPct),
         consensusExchanges: tickerQuality.consensusExchanges,
-        crossExchangeSpreadBps: tickerQuality.crossExchangeSpreadBps,
+        crossExchangeSpreadBps: coinSpreadBps,
+        integrityClassification: crossExchangeAnomaly
+          ? ('CROSS_EXCHANGE_ANOMALY' as const)
+          : klinesRes.quality.integrityClassification,
+        isIntegrityVerified,
         streamMode: tickerQuality.streamMode,
         candleConfirmationStatus: primarySplit.candleConfirmationStatus,
       };
@@ -294,6 +309,7 @@ async function runLiveRadarScan(timeframe: Timeframe): Promise<LiveSignalRadarRe
         candleCloseTime: primarySplit.lastClosedCandleTime,
         verifiedBacktestSample: calStats.sampleSize,
         verifiedBacktestWinRate: calStats.winRatePct,
+        oosCalibration: calStats.oosCalibration,
       });
 
       return scoreAndRankRadarCandidate(signal, {

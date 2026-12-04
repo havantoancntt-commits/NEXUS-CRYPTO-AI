@@ -81,6 +81,7 @@ import {
   getPriceAlertRules,
   getSignals,
   getStorageAdapterStatus,
+  initStorageAdapter,
   loginAccount,
   modifyPaperOrderProtection,
   placePaperOrderRecord,
@@ -98,6 +99,7 @@ import {
   updatePaperOrdersWithLivePrices,
   updatePriceAlertRuleRecord,
   updateSignalsWithLivePrices,
+  verifyStorageAdapterHealth,
 } from './server/storage';
 import {
   computeTopCoinsVolatility24h,
@@ -119,6 +121,7 @@ function getValidatedSymbolParam(raw: unknown): string | null {
 }
 
 async function startServer() {
+  await initStorageAdapter();
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -393,8 +396,9 @@ async function startServer() {
     });
   });
 
-  app.get('/api/storage/status', (_req, res) => {
-    res.json(getStorageAdapterStatus());
+  app.get('/api/storage/status', async (_req, res) => {
+    const status = await verifyStorageAdapterHealth();
+    res.json(status);
   });
 
   app.get('/api/risk/kill-switch', (_req, res) => {
@@ -561,13 +565,14 @@ async function startServer() {
 
   // ==================== PUBLIC MARKET INTELLIGENCE & BOOTSTRAP ====================
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    const storage = await verifyStorageAdapterHealth();
     res.json({
       status: 'ok',
       timestamp: Date.now(),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
       sourcesHealth: getAllSourcesHealth(),
-      storage: getStorageAdapterStatus(),
+      storage,
       killSwitch: getKillSwitchState(),
     });
   });
@@ -1114,8 +1119,12 @@ async function startServer() {
         const maxPublish = Math.min(5, Math.max(1, Number(req.body?.maxPublish) || 3));
         const radar = await buildLiveSignalRadar(tfParam, true);
 
-        // Mandatory Market Data Freshness Gate before signal issuance
-        if (radar.dataQuality?.status === 'ERROR' || radar.dataQuality?.status === 'STALE') {
+        // Mandatory Market Data Freshness & Integrity Gate before signal issuance
+        if (
+          radar.dataQuality?.status === 'ERROR' ||
+          radar.dataQuality?.status === 'STALE' ||
+          radar.dataQuality?.isIntegrityVerified === false
+        ) {
           appendAuditLog({
             actorUserId: authReq.user!.id,
             actorEmail: authReq.user!.email,
@@ -1139,7 +1148,7 @@ async function startServer() {
         });
         const { added, signals } = saveBatchSignals(chosen);
         for (const sig of added) {
-          if (sig.qualityTier === 'S3' || sig.qualityTier === 'S4') {
+          if (sig.candleConfirmationStatus === 'CLOSED_CANDLE' && (sig.qualityTier === 'S3' || sig.qualityTier === 'S4')) {
             pushAlertWithCooldown(
               {
                 id: `ALT-SIG-${sig.signalId}`,
@@ -1191,7 +1200,11 @@ async function startServer() {
           return;
         }
         const deep = await buildCoinDeepDive(symbol, tfParam);
-        if (deep.dataQuality?.status === 'ERROR' || deep.dataQuality?.status === 'STALE') {
+        if (
+          deep.dataQuality?.status === 'ERROR' ||
+          deep.dataQuality?.status === 'STALE' ||
+          deep.dataQuality?.isIntegrityVerified === false
+        ) {
           res.status(422).json({
             error: `Market data quality for ${symbol} is ${deep.dataQuality.status} — signal publication refused.`,
             dataQuality: deep.dataQuality,
@@ -1200,6 +1213,20 @@ async function startServer() {
         }
 
         const verifiedSig = deep.preliminarySignal;
+        if (
+          verifiedSig.candleConfirmationStatus !== 'CLOSED_CANDLE' ||
+          (verifiedSig.direction !== 'LONG' && verifiedSig.direction !== 'SHORT')
+        ) {
+          res.status(422).json({
+            error:
+              verifiedSig.candleConfirmationStatus !== 'CLOSED_CANDLE'
+                ? `Nến ${symbol} (${tfParam}) đang ở trạng thái PREVIEW_ONLY — không thể khóa hoặc phát hành tín hiệu giao dịch.`
+                : `Tín hiệu ${symbol} (${tfParam}) đang ở trạng thái ${verifiedSig.direction} — không đủ điều kiện phát hành.`,
+            signal: verifiedSig,
+          });
+          return;
+        }
+
         const existing = getSignals();
         const recentDup = existing.find(
           (ex) =>
@@ -1331,7 +1358,9 @@ async function startServer() {
         const history = saveBacktestResultSummary(authReq.user!.id, result);
         res.json({ result, dataQuality: quality, history });
       } catch (err) {
-        res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi chạy Backtest' });
+        const msg = err instanceof Error ? err.message : 'Lỗi chạy Backtest';
+        const isValidation = msg.includes('Invalid backtest') || msg.includes('không hợp lệ');
+        res.status(isValidation ? 400 : 500).json({ error: msg });
       }
     }
   );

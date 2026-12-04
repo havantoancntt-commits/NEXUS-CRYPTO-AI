@@ -150,15 +150,19 @@ function buildDeterministicAgentReports(params: {
         ? `Hurst=${quant.advanced.hurstExponent} (${quant.advanced.hurstRegime}), Kalman Fair=${quant.advanced.kalmanFairValue} (Z=${quant.advanced.kalmanZScore}σ), Độ rõ tín hiệu ${quant.advanced.signalClarityScore}/100, Garman-Klass Vol ${quant.advanced.garmanKlassVolPct}%.`
         : `Biến động năm hóa ${quant.annualizedVolatilityPct}% (${quant.volatilityRegime}), Momentum Z=${quant.momentumZScore}, MeanRev Z=${quant.meanReversionZScore}.`,
       evidence: [
-        `Xác suất tiếp diễn tăng lịch sử: ${quant.historicalBullContinuationProb}% | Giảm: ${quant.historicalBearContinuationProb}% (n=${quant.sampleSize})`,
-        `Sharpe: ${quant.sharpeEstimate} · Expectancy: ${quant.expectedValueR}R${
+        `Tần suất tiếp diễn xu hướng (Hist.): Tăng ${quant.historicalBullContinuationProb}% | Giảm ${quant.historicalBearContinuationProb}% (n=${quant.sampleSize})`,
+        `Sharpe: ${quant.sharpeEstimate} · Expectancy: ${
+          quant.expectedValueR !== null
+            ? `${quant.expectedValueR}R`
+            : 'N/A (Cần kiểm định kết quả chiến lược)'
+        }${
           quant.advanced
             ? ` · CVaR 95%: -${quant.advanced.cvar95Pct}% · Half-Kelly: ${quant.advanced.halfKellyPct}%`
             : ''
         }`,
       ],
       counterEvidence: [
-        quant.isCalibrated ? 'Xác suất dựa trên cửa sổ nến gần nhất, không phải cam kết tương lai.' : 'Cỡ mẫu hạn chế — chưa kiểm định Out-of-Sample đầy đủ.',
+        quant.isCalibrated ? 'Xác suất đã hiệu chuẩn OOS theo khung thời gian.' : 'Chưa hiệu chuẩn Out-of-Sample theo chiến lược — chỉ là tần suất tham khảo.',
       ],
       invalidationCondition: 'Biến động vượt 2.5 độ lệch chuẩn làm lệch phân phối lợi suất.',
       dataAvailable: quant.sampleSize >= 15,
@@ -477,8 +481,8 @@ function buildDeterministicAgentReports(params: {
       stance: quant.isCalibrated ? techStance : 'WAIT',
       confidence: 70,
       thesis: quant.isCalibrated
-        ? `Kiểm toán cỡ mẫu n=${quant.sampleSize} đạt mức cơ bản; cần kiểm tra trượt giá và phí khi thực thi.`
-        : `Cảnh báo kiểm toán: Cỡ mẫu n=${quant.sampleSize} chưa đủ kiểm chứng Out-of-Sample.`,
+        ? `Kiểm toán cỡ mẫu n=${quant.sampleSize} đạt chuẩn Out-of-Sample; cần kiểm tra trượt giá và phí khi thực thi.`
+        : `Cảnh báo kiểm toán (NOT CALIBRATED): Cỡ mẫu n=${quant.sampleSize} chưa có kiểm chứng Out-of-Sample theo chiến lược & khung thời gian.`,
       evidence: ['Đã trừ giả định phí & slippage trong kiểm định.'],
       counterEvidence: ['Tránh overfitting tham số chỉ báo vào một giai đoạn biến động duy nhất.'],
       invalidationCondition: 'Chiến lược vi phạm quy tắc Look-ahead hoặc thiếu Stop Loss.',
@@ -573,7 +577,10 @@ export async function runMultiAgentAnalysis(params: {
     }).microstructure;
   const liquiditySweep = microstructure.liquiditySweep ?? null;
 
-  const calibration = getSignalCalibrationStats();
+  const calibration = getSignalCalibrationStats({
+    timeframe: params.timeframe,
+    modelVersion: 'NEXUS-QUANT-2.0',
+  });
   const baseReports = buildDeterministicAgentReports({
     ticker,
     primaryTech,
@@ -616,8 +623,10 @@ export async function runMultiAgentAnalysis(params: {
           coinQuality: deep.coinQuality,
           microstructure,
           sweepSignal: liquiditySweep,
+          candleCloseTime: deep.preliminarySignal.candleCloseTime,
           verifiedBacktestSample: calibration.sampleSize,
           verifiedBacktestWinRate: calibration.winRatePct,
+          oosCalibration: calibration.oosCalibration,
         })
       : preliminarySignal;
   let unresolvedRisks: string[] = [];
@@ -917,6 +926,7 @@ QUY TẮC BẮT BUỘC:
         candleCloseTime: deep.preliminarySignal.candleCloseTime,
         verifiedBacktestSample: calibration.sampleSize,
         verifiedBacktestWinRate: calibration.winRatePct,
+        oosCalibration: calibration.oosCalibration,
         aiDirectionOverride: candidateDir,
         aiMainThesis: mainThesisVi,
         aiContrarianThesis: contrarianThesisVi,
@@ -1147,10 +1157,14 @@ QUY TẮC BẮT BUỘC:
     finalSignal,
   };
 
-  saveSignalRecord(finalSignal);
-  saveDebateSession(session);
+  const isActionableClosed =
+    (finalSignal.direction === 'LONG' || finalSignal.direction === 'SHORT') &&
+    finalSignal.candleConfirmationStatus === 'CLOSED_CANDLE';
 
-  if (finalSignal.direction === 'LONG' || finalSignal.direction === 'SHORT') {
+  finalSignal = saveSignalRecord(finalSignal);
+  saveDebateSession({ ...session, finalSignal });
+
+  if (isActionableClosed) {
     pushAlertWithCooldown({
       id: `ALT-${finalSignal.signalId}`,
       type: 'SIGNAL_CONFIRMATION',

@@ -38,6 +38,7 @@ export interface SignalLedgerSummary {
   slHitCount: number;
   cancelledCount: number;
   calibratedCount: number;
+  highTierCount: number;
   avgConfidence: number;
   avgRiskReward: number;
   avgMfePct: number;
@@ -125,6 +126,7 @@ export function computeSignalLedgerSummary(signals: TradingSignal[]): SignalLedg
       slHitCount: 0,
       cancelledCount: 0,
       calibratedCount: 0,
+      highTierCount: 0,
       avgConfidence: 0,
       avgRiskReward: 0,
       avgMfePct: 0,
@@ -141,31 +143,35 @@ export function computeSignalLedgerSummary(signals: TradingSignal[]): SignalLedg
   let pendingCount = 0;
   let tpHitCount = 0;
   let slHitCount = 0;
-  let cancelledCount = 0;
-  let calibratedCount = 0;
-  let sumConf = 0;
-  let sumRR = 0;
-  let rrCount = 0;
-  let sumMfe = 0;
-  let sumMae = 0;
-  let sumAgents = 0;
-  let bestMfeSignal: SignalLedgerSummary['bestMfeSignal'] = null;
+    let cancelledCount = 0;
+    let calibratedCount = 0;
+    let highTierCount = 0;
+    let sumConf = 0;
+    let sumRR = 0;
+    let rrCount = 0;
+    let sumMfe = 0;
+    let sumMae = 0;
+    let sumAgents = 0;
+    let bestMfeSignal: SignalLedgerSummary['bestMfeSignal'] = null;
 
-  for (const s of signals) {
-    if (s.direction === 'LONG') longCount += 1;
-    else if (s.direction === 'SHORT') shortCount += 1;
-    else waitCount += 1;
+    for (const s of signals) {
+      if (s.direction === 'LONG') longCount += 1;
+      else if (s.direction === 'SHORT') shortCount += 1;
+      else waitCount += 1;
 
-    const cat = classifySignalStatusCategory(s.status);
-    if (cat === 'ACTIVE') activeCount += 1;
-    else if (cat === 'PENDING') pendingCount += 1;
-    else if (cat === 'HIT_TP') tpHitCount += 1;
-    else if (cat === 'HIT_SL') slHitCount += 1;
-    else cancelledCount += 1;
+      const cat = classifySignalStatusCategory(s.status);
+      if (cat === 'ACTIVE') activeCount += 1;
+      else if (cat === 'PENDING') pendingCount += 1;
+      else if (cat === 'HIT_TP') tpHitCount += 1;
+      else if (cat === 'HIT_SL') slHitCount += 1;
+      else cancelledCount += 1;
 
-    if (s.isModelCalibrated || s.qualityTier === 'S3' || s.qualityTier === 'S4') {
-      calibratedCount += 1;
-    }
+      if (s.isModelCalibrated) {
+        calibratedCount += 1;
+      }
+      if (s.qualityTier === 'S3' || s.qualityTier === 'S4') {
+        highTierCount += 1;
+      }
 
     sumConf += Number.isFinite(s.confidenceScore) ? s.confidenceScore : 0;
     if (Number.isFinite(s.riskReward) && s.riskReward > 0) {
@@ -196,6 +202,7 @@ export function computeSignalLedgerSummary(signals: TradingSignal[]): SignalLedg
     slHitCount,
     cancelledCount,
     calibratedCount,
+    highTierCount,
     avgConfidence: Math.round((sumConf / total) * 10) / 10,
     avgRiskReward: rrCount > 0 ? Math.round((sumRR / rrCount) * 100) / 100 : 0,
     avgMfePct: Math.round((sumMfe / total) * 100) / 100,

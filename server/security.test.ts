@@ -15,6 +15,11 @@ import {
   verifySessionToken,
 } from './securityCore';
 import { evaluateExecutionPreview, getExecutionReadinessStatus } from './exchangeExecutionService';
+import {
+  PostgresStorageAdapter,
+  type PgClientLike,
+  type PgPoolLike,
+} from './postgresAdapter';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-security-test-'));
 process.env.NEXUS_STORE_PATH = path.join(tempDir, 'nexus-test-store.json');
@@ -354,6 +359,7 @@ test('Security headers omit unsafe-eval from CSP and terminal signals reject can
     maePct: -1.6,
     lastCheckedPrice: 59000,
     lastCheckedAt: now,
+    candleConfirmationStatus: 'CLOSED_CANDLE' as const,
   };
   storage.saveSignalRecord(baseSig);
   const blockedCancel = storage.cancelSignalById('SIG-TERM-1');
@@ -365,4 +371,351 @@ test('Security headers omit unsafe-eval from CSP and terminal signals reject can
   assert.equal(allowedCancel.conflict, undefined);
   assert.equal(allowedCancel.signal?.status, 'Hủy');
 });
+
+test('Priority 2 & 4 (Server): saveSignalRecord & saveBatchSignals block PREVIEW_ONLY directional signals and keep OOS NOT_CALIBRATED under 50 samples', async () => {
+  const storage = await import('./storage');
+  const now = Date.now();
+  const makeDirectional = (id: string, status: 'PREVIEW_ONLY' | 'CLOSED_CANDLE', sigStatus: 'Mới phát hiện' | 'TP2 đạt' = 'Mới phát hiện', idx = 0) => ({
+    signalId: id,
+    strategyId: 'STR-1',
+    strategyName: 'Trend',
+    asset: 'BTC',
+    symbol: 'BTCUSDT',
+    exchange: 'Binance',
+    detectedAt: now - (60 - idx) * 60_000,
+    referencePrice: 60000,
+    direction: 'LONG' as const,
+    timeframe: '1h' as const,
+    entryZone: { min: 59900, max: 60100 },
+    stopLoss: 59000,
+    takeProfit1: 61500,
+    takeProfit2: 62500,
+    takeProfit3: 64000,
+    riskReward: 2.5,
+    riskLevel: 'THẤP' as const,
+    estimatedProbabilityPct: 68,
+    forecastProbabilityPct: 68,
+    confidenceScore: 76,
+    confidenceBreakdown: {
+      dataQuality: 14,
+      multiTimeframe: 12,
+      technicalStructure: 16,
+      quantitativeEvidence: 12,
+      liquidityEvidence: 10,
+      derivativesConfirmation: 7,
+      sentimentMacro: 6,
+      contrarianPenalty: -1,
+      riskGateAdjustment: 0,
+    },
+    qualityTier: 'S3' as const,
+    isModelCalibrated: false,
+    calibrationNotice: 'test',
+    sampleSize: 120,
+    agreeingAgents: 10,
+    opposingAgents: 5,
+    mainThesis: 'Bullish',
+    contrarianThesis: 'Risk',
+    confirmationConditions: [],
+    invalidationConditions: [],
+    riskGateVerdict: 'CHẤP NHẬN TÍN HIỆU' as const,
+    riskGateNotes: 'OK',
+    status: sigStatus,
+    dataFreshnessSec: 1,
+    dataCompletenessPct: 100,
+    mfePct: 0.4,
+    maePct: -0.2,
+    lastCheckedPrice: 60000,
+    lastCheckedAt: now,
+    modelVersion: 'NEXUS-QUANT-2.0',
+    candleConfirmationStatus: status,
+  });
+
+  const savedPreview = storage.saveSignalRecord(makeDirectional('SIG-PREV-1', 'PREVIEW_ONLY'));
+  assert.equal(savedPreview.direction, 'WAIT');
+  assert.equal(savedPreview.previewDirection, 'LONG');
+  assert.equal(savedPreview.status, 'Chờ xác nhận');
+
+  const batchResult = storage.saveBatchSignals([
+    makeDirectional('SIG-PREV-BATCH', 'PREVIEW_ONLY'),
+    makeDirectional('SIG-CLOSED-BATCH', 'CLOSED_CANDLE'),
+  ]);
+  assert.equal(batchResult.added.some((s) => s.signalId === 'SIG-PREV-BATCH'), false);
+  assert.equal(batchResult.added.some((s) => s.signalId === 'SIG-CLOSED-BATCH'), true);
+
+  // With < 50 closed matching signals, getSignalCalibrationStats must stay NOT_CALIBRATED
+  const closedSignals = Array.from({ length: 15 }, (_, i) =>
+    makeDirectional(`SIG-HIST-${i}`, 'CLOSED_CANDLE', 'TP2 đạt', i)
+  );
+  storage.saveBatchSignals(closedSignals);
+  const calStats = storage.getSignalCalibrationStats({
+    timeframe: '1h',
+    modelVersion: 'NEXUS-QUANT-2.0',
+    candidateProbabilityPct: 68,
+  });
+  assert.equal(calStats.oosCalibration.isOutOfSampleCalibrated, false);
+  assert.equal(calStats.oosCalibration.calibrationStatus, 'NOT_CALIBRATED');
+  assert.equal(calStats.oosCalibration.calibratedWinProbabilityPct, null);
+});
+
+test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, transactions, snapshot roundtrip, and honest unreachable fallback', async () => {
+  const storage = await import('./storage');
+
+  // 1. Unreachable real PostgreSQL endpoint fails cleanly and reports non-durable mode + dbError
+  const prevDbUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = 'postgres://127.0.0.1:59999/nexus_nonexistent';
+  try {
+    const failedStatus = await storage.initStorageAdapter();
+    assert.equal(failedStatus.dbConfigured, true);
+    assert.equal(failedStatus.dbConnected, false);
+    assert.equal(failedStatus.isDurableProductionDb, false);
+    assert.equal(failedStatus.adapterMode, 'FILESYSTEM_EPHEMERAL');
+    assert.ok(typeof failedStatus.dbError === 'string' && failedStatus.dbError.length > 0);
+
+    const healthCheckStatus = await storage.verifyStorageAdapterHealth();
+    assert.equal(healthCheckStatus.dbConnected, false);
+  } finally {
+    await storage.closeStorageAdapterForTests();
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+  }
+
+  // 2. In-memory PgPoolLike verifies migrations, SELECT 1 ping, BEGIN/COMMIT/ROLLBACK, $1..$n params, and snapshot roundtrip
+  const queries: Array<{ text: string; params: unknown[] | undefined }> = [];
+  const migrations = new Set<string>();
+  const dbTables = {
+    users: new Map<string, Record<string, unknown>>(),
+    sessions: new Map<string, Record<string, unknown>>(),
+    workspaces: new Map<string, unknown>(),
+    signals: new Map<string, { detectedAt: number; payload: unknown }>(),
+    debates: new Map<string, { createdAt: number; payload: unknown }>(),
+    auditLogs: new Map<string, unknown>(),
+    globalState: new Map<string, unknown>(),
+  };
+  let txEvents: string[] = [];
+  let releaseCount = 0;
+  let throwOnPattern: string | null = null;
+
+  const executeSql = async (text: string, params?: unknown[]) => {
+    queries.push({ text, params });
+    const norm = text.trim();
+    if (throwOnPattern && norm.includes(throwOnPattern)) {
+      throw new Error(`Simulated DB error for ${throwOnPattern}`);
+    }
+    if (norm === 'BEGIN' || norm === 'COMMIT' || norm === 'ROLLBACK') {
+      txEvents.push(norm);
+      return { rows: [], rowCount: 0 } as never;
+    }
+    if (norm.startsWith('SELECT 1')) {
+      return { rows: [{ ok: 1 }], rowCount: 1 } as never;
+    }
+    if (norm.includes('SELECT version FROM schema_migrations')) {
+      return {
+        rows: Array.from(migrations).map((version) => ({ version })),
+        rowCount: migrations.size,
+      } as never;
+    }
+    if (norm.includes('INSERT INTO schema_migrations')) {
+      migrations.add(String(params?.[0]));
+      return { rows: [], rowCount: 1 } as never;
+    }
+    if (norm.includes('SELECT COUNT(*)::text AS cnt FROM nexus_users')) {
+      return { rows: [{ cnt: String(dbTables.users.size) }], rowCount: 1 } as never;
+    }
+    if (norm.includes('SELECT COUNT(*)::text AS cnt FROM nexus_signals')) {
+      return { rows: [{ cnt: String(dbTables.signals.size) }], rowCount: 1 } as never;
+    }
+    if (norm.includes('INSERT INTO nexus_users')) {
+      dbTables.users.set(String(params?.[0]), {
+        id: params?.[0],
+        email: params?.[1],
+        display_name: params?.[2],
+        password_hash: params?.[3],
+        role: params?.[4],
+        is_active: params?.[5],
+        created_at: params?.[6],
+      });
+      return { rows: [], rowCount: 1 } as never;
+    }
+    if (norm.includes('DELETE FROM nexus_sessions')) {
+      return { rows: [], rowCount: 0 } as never;
+    }
+    if (norm.includes('INSERT INTO nexus_sessions')) {
+      dbTables.sessions.set(String(params?.[0]), {
+        session_id: params?.[0],
+        user_id: params?.[1],
+        created_at: params?.[2],
+        expires_at: params?.[3],
+        revoked: params?.[4],
+      });
+      return { rows: [], rowCount: 1 } as never;
+    }
+    if (norm.includes('INSERT INTO nexus_user_workspaces')) {
+      dbTables.workspaces.set(String(params?.[0]), JSON.parse(String(params?.[1])));
+      return { rows: [], rowCount: 1 } as never;
+    }
+    if (norm.includes('INSERT INTO nexus_signals')) {
+      dbTables.signals.set(String(params?.[0]), {
+        detectedAt: Number(params?.[5]),
+        payload: JSON.parse(String(params?.[6])),
+      });
+      return { rows: [], rowCount: 1 } as never;
+    }
+    if (norm.includes('INSERT INTO nexus_debates')) {
+      dbTables.debates.set(String(params?.[0]), {
+        createdAt: Number(params?.[2]),
+        payload: JSON.parse(String(params?.[3])),
+      });
+      return { rows: [], rowCount: 1 } as never;
+    }
+    if (norm.includes('INSERT INTO nexus_audit_logs')) {
+      dbTables.auditLogs.set(String(params?.[0]), JSON.parse(String(params?.[4])));
+      return { rows: [], rowCount: 1 } as never;
+    }
+    if (norm.includes('INSERT INTO nexus_global_state')) {
+      dbTables.globalState.set(String(params?.[0]), JSON.parse(String(params?.[1])));
+      return { rows: [], rowCount: 1 } as never;
+    }
+    if (norm.includes('FROM nexus_users')) {
+      return { rows: Array.from(dbTables.users.values()), rowCount: dbTables.users.size } as never;
+    }
+    if (norm.includes('FROM nexus_sessions')) {
+      return { rows: Array.from(dbTables.sessions.values()), rowCount: dbTables.sessions.size } as never;
+    }
+    if (norm.includes('FROM nexus_user_workspaces')) {
+      return {
+        rows: Array.from(dbTables.workspaces.entries()).map(([user_id, workspace_payload]) => ({
+          user_id,
+          workspace_payload,
+        })),
+        rowCount: dbTables.workspaces.size,
+      } as never;
+    }
+    if (norm.includes('FROM nexus_signals')) {
+      return {
+        rows: Array.from(dbTables.signals.values()).map((r) => ({ payload: r.payload })),
+        rowCount: dbTables.signals.size,
+      } as never;
+    }
+    if (norm.includes('FROM nexus_debates')) {
+      return {
+        rows: Array.from(dbTables.debates.values()).map((r) => ({ payload: r.payload })),
+        rowCount: dbTables.debates.size,
+      } as never;
+    }
+    if (norm.includes('FROM nexus_audit_logs')) {
+      return {
+        rows: Array.from(dbTables.auditLogs.values()).map((payload) => ({ payload })),
+        rowCount: dbTables.auditLogs.size,
+      } as never;
+    }
+    if (norm.includes('FROM nexus_global_state')) {
+      return {
+        rows: Array.from(dbTables.globalState.entries()).map(([state_key, payload]) => ({
+          state_key,
+          payload,
+        })),
+        rowCount: dbTables.globalState.size,
+      } as never;
+    }
+    return { rows: [], rowCount: 0 } as never;
+  };
+
+  const mockPool: PgPoolLike = {
+    query: executeSql as never,
+    async connect(): Promise<PgClientLike> {
+      return {
+        query: executeSql as never,
+        release() {
+          releaseCount++;
+        },
+      };
+    },
+    async end() {
+      return;
+    },
+  };
+
+  const adapter = new PostgresStorageAdapter(mockPool, true);
+  assert.equal(await adapter.ping(), true);
+  assert.equal(adapter.getStatus().dbConnected, true);
+
+  const applied1 = await adapter.runMigrations();
+  assert.deepEqual(applied1, ['001_nexus_runtime_core']);
+  const queriesAfterFirstMig = queries.length;
+  const applied2 = await adapter.runMigrations();
+  assert.deepEqual(applied2, ['001_nexus_runtime_core']);
+  // Second migration run must be idempotent (BEGIN + schema_migrations check + SELECT + COMMIT, no app-table DDL re-run)
+  assert.equal(queries.length - queriesAfterFirstMig, 4);
+  assert.equal(
+    queries.slice(queriesAfterFirstMig).some((q) => q.text.includes('CREATE TABLE IF NOT EXISTS nexus_users')),
+    false
+  );
+  assert.equal(await adapter.isDatabaseEmpty(), true);
+
+  const snapshot = {
+    signals: [],
+    debates: [],
+    usersById: {
+      'usr-pg-1': {
+        id: 'usr-pg-1',
+        email: "o'reilly@nexus.io",
+        displayName: "Quant '; DROP TABLE nexus_users;--",
+        passwordHash: 'salt:hash',
+        role: 'TRADER' as const,
+        isActive: true,
+        createdAt: new Date().toISOString(),
+      },
+    },
+    sessionsById: {},
+    userWorkspaces: {
+      'usr-pg-1': {
+        portfolio: [],
+        accountEquityUsd: 25000,
+        paperAccount: { balanceUsd: 25000, initialBalanceUsd: 25000, orders: [] },
+        alerts: [],
+        priceAlertRules: [],
+        backtestResults: [],
+      },
+    },
+    globalAlerts: [],
+    killSwitch: {
+      enabled: true,
+      reason: 'Audit halt test',
+      updatedBy: 'usr-pg-1',
+      updatedAt: new Date().toISOString(),
+      maxDailyLossPct: 5,
+      maxPortfolioDrawdownPct: 15,
+      maxTotalExposureRatio: 3,
+    },
+    auditLogs: [],
+  };
+
+  txEvents = [];
+  await adapter.saveFullSnapshot(snapshot);
+  assert.deepEqual(txEvents, ['BEGIN', 'COMMIT']);
+  assert.equal(await adapter.isDatabaseEmpty(), false);
+
+  // Verify SQL injection attempt stayed strictly in parameterized $1..$7 values, never interpolated into SQL text
+  const userInsert = queries.find((q) => q.text.includes('INSERT INTO nexus_users'));
+  assert.ok(userInsert);
+  assert.equal(userInsert!.text.includes('DROP TABLE'), false);
+  assert.equal(userInsert!.params?.[2], "Quant '; DROP TABLE nexus_users;--");
+
+  const loaded = await adapter.loadFullSnapshot(snapshot.killSwitch);
+  assert.equal(loaded.usersById['usr-pg-1'].email, "o'reilly@nexus.io");
+  assert.equal(loaded.userWorkspaces['usr-pg-1'].accountEquityUsd, 25000);
+  assert.equal(loaded.killSwitch.enabled, true);
+
+  // Verify transaction rollback + client release when query fails mid-transaction
+  txEvents = [];
+  const releaseBeforeErr = releaseCount;
+  throwOnPattern = 'INSERT INTO nexus_global_state';
+  await assert.rejects(() => adapter.saveFullSnapshot(snapshot));
+  assert.deepEqual(txEvents, ['BEGIN', 'ROLLBACK']);
+  assert.equal(releaseCount, releaseBeforeErr + 1);
+  throwOnPattern = null;
+
+  await adapter.close();
+});
+
 

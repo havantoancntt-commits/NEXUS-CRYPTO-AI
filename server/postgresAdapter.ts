@@ -301,7 +301,7 @@ export class PostgresStorageAdapter {
           `INSERT INTO nexus_debates (session_id, symbol, created_at, payload)
            VALUES ($1, $2, $3, $4::jsonb)
            ON CONFLICT (session_id) DO UPDATE SET payload = EXCLUDED.payload`,
-          [deb.id, deb.symbol, deb.timestamp, JSON.stringify(deb)]
+          [deb.sessionId, deb.symbol, deb.completedAt || deb.startedAt, JSON.stringify(deb)]
         );
       }
 

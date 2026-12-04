@@ -314,11 +314,18 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                   }`}
                 >
                   {stats.calibrationMetrics.calibrationStatus === 'READY'
-                    ? t('ĐẠT NGƯỠNG KIỂM ĐỊNH', 'CALIBRATION READY')
-                    : t('CHƯA ĐỦ MẪU', 'INSUFFICIENT SAMPLE')}{' '}
-                  (n={stats.calibrationMetrics.sampleCount})
+                    ? t('CALIBRATED OOS · ĐẠT CHUẨN', 'CALIBRATED OOS · READY')
+                    : stats.calibrationMetrics.calibrationStatus === 'NOT_CALIBRATED'
+                    ? t('NOT CALIBRATED · CHƯA HIỆU CHUẨN OOS', 'NOT CALIBRATED · OOS UNVERIFIED')
+                    : t('INSUFFICIENT SAMPLE · CHƯA ĐỦ MẪU', 'INSUFFICIENT SAMPLE')}{' '}
+                  (n={stats.calibrationMetrics.sampleCount} · OOS={stats.calibrationMetrics.oosSampleCount ?? 0})
                 </span>
               </div>
+              {stats.calibrationMetrics.calibrationNotice && (
+                <div className="text-[11px] text-amber-300/90 font-mono">
+                  {stats.calibrationMetrics.calibrationNotice}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 font-mono tabular-nums">
                 <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5">
@@ -592,7 +599,7 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
               <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
                 {ledgerSummary.totalSignals}{' '}
                 <span className="text-xs font-normal text-amber-300">
-                  ({ledgerSummary.calibratedCount} S3/S4 · {liveTelemetry.inEntryZoneCount} Entry)
+                  ({ledgerSummary.highTierCount} S3/S4 · {liveTelemetry.inEntryZoneCount} Entry)
                 </span>
               </div>
               <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-500">
@@ -901,21 +908,22 @@ export const SignalsPerformanceView: React.FC<SignalsPerformanceViewProps> = ({
                             </div>
                           </div>
                           <div>
-                            <div className="text-stone-400 text-[11px]">{t('Confidence · Net R:R · Xác suất', 'Confidence · Net R:R · Prob.')}</div>
+                            <div className="text-stone-400 text-[11px]">{t('Confidence · Net R:R · Tần suất', 'Confidence · Net R:R · Freq.')}</div>
                             <div className="text-amber-300">
-                              {sig.confidenceScore}/100 · 1:{sig.riskReward} · {sig.estimatedProbabilityPct}%
+                              {sig.confidenceScore}/100 · 1:{sig.riskReward} · {sig.trendContinuationFreqPct ?? sig.estimatedProbabilityPct}%
                             </div>
-                            {(sig.grossRiskReward !== undefined || sig.candleConfirmationStatus) && (
-                              <div className="text-[10px] text-stone-400">
-                                {sig.grossRiskReward !== undefined ? `Gross 1:${sig.grossRiskReward}` : ''}
-                                {sig.grossRiskReward !== undefined && sig.candleConfirmationStatus ? ' · ' : ''}
-                                {sig.candleConfirmationStatus
-                                  ? sig.candleConfirmationStatus === 'CLOSED_CANDLE'
-                                    ? t('Nến đã đóng', 'CLOSED CANDLE')
-                                    : t('Nến đang chạy', 'PREVIEW ONLY')
-                                  : ''}
-                              </div>
-                            )}
+                            <div className="text-[10px] text-stone-400">
+                              {sig.grossRiskReward !== undefined ? `Gross 1:${sig.grossRiskReward} · ` : ''}
+                              {sig.isModelCalibrated && sig.calibratedWinProbabilityPct != null
+                                ? `OOS ${sig.calibratedWinProbabilityPct}%`
+                                : 'NOT CALIBRATED'}
+                              {sig.candleConfirmationStatus
+                                ? sig.candleConfirmationStatus === 'CLOSED_CANDLE'
+                                  ? ` · ${t('Nến đã đóng', 'CLOSED CANDLE')}`
+                                  : ` · ${t('PREVIEW_ONLY', 'PREVIEW_ONLY')}`
+                                : ''}
+                              {sig.previewDirection ? ` (Preview ${sig.previewDirection})` : ''}
+                            </div>
                           </div>
                           <div>
                             <div className="text-stone-400 text-[11px]">{t('MFE / MAE · Đồng thuận', 'MFE / MAE · Consensus')}</div>

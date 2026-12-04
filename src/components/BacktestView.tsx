@@ -285,7 +285,7 @@ export const BacktestView: React.FC = () => {
                 <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-2.5">
                   <div className="flex items-center justify-between border-b border-stone-800/80 pb-2">
                     <span className="text-sm font-semibold text-stone-100">
-                      {t('Kiểm định Walk-Forward (In-Sample vs Out-of-Sample)', 'Walk-Forward Validation (In-Sample vs Out-of-Sample)')}
+                      {t('Kiểm định Chronological Out-of-Sample (60% IS / 40% OOS · Tham số tĩnh)', 'Chronological Out-of-Sample Split (60% IS / 40% OOS · Static Params)')}
                     </span>
                     <span
                       className={`font-mono font-semibold ${
@@ -320,6 +320,11 @@ export const BacktestView: React.FC = () => {
                   <div className="text-[11px] text-stone-400 font-mono tabular-nums">
                     {t('Chênh lệch Win Rate OOS:', 'OOS Win Rate Delta:')} {result.walkForward.degradationPct > 0 ? `-${result.walkForward.degradationPct}%` : `+${Math.abs(result.walkForward.degradationPct)}%`}
                   </div>
+                  {result.walkForward.methodologyNote && (
+                    <div className="text-[11px] text-stone-400 leading-relaxed">
+                      {result.walkForward.methodologyNote}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -394,7 +399,9 @@ export const BacktestView: React.FC = () => {
                 <div className="mt-1 text-base font-bold text-rose-300">{result.maxConsecutiveLosses}</div>
               </div>
               <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3">
-                <div className="text-stone-400 font-sans">{t('Funding ròng (Signed)', 'Net Funding Paid')}</div>
+                <div className="text-stone-400 font-sans">
+                  {t(`Funding ròng (${result.fundingIntervalsCharged ?? 0} kỳ 8h UTC)`, `Net Funding (${result.fundingIntervalsCharged ?? 0} × 8h UTC)`)}
+                </div>
                 <div className={`mt-1 text-base font-bold ${(result.fundingPaidUsd ?? 0) <= 0 ? 'text-emerald-400' : 'text-amber-300'}`}>
                   {(result.fundingPaidUsd ?? 0) >= 0 ? `$${result.fundingPaidUsd ?? 0}` : `-$${Math.abs(result.fundingPaidUsd ?? 0)}`}
                 </div>

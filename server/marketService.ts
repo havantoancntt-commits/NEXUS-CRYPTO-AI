@@ -44,6 +44,7 @@ import {
 import { getAllLiveTicks, getStreamHealth } from './liveStream';
 import { fetchMacroContext, getMacroServiceTelemetry } from './macroService';
 import { evaluateSymbolMicrostructure } from './microstructureService';
+import { getSignalCalibrationStats } from './storage';
 
 interface CacheEntry<T> {
   data: T;
@@ -189,6 +190,8 @@ export function buildDataQuality(
     timeframe: meta?.timeframe,
     hasMissingValues: meta?.hasMissingValues ?? completenessPct < 100,
     hasOutliers: meta?.hasOutliers ?? false,
+    corruptBarsRemoved: meta?.corruptBarsRemoved,
+    crossExchangeSpreadBps: meta?.crossExchangeSpreadBps,
     offline: completenessPct <= 0,
   });
   const streamHealth = getStreamHealth();
@@ -205,8 +208,13 @@ export function buildDataQuality(
     statusLevel: classified.statusLevel,
     timeframe: meta?.timeframe,
     invalidBarsRemoved: meta?.invalidBarsRemoved,
+    corruptBarsRemoved: meta?.corruptBarsRemoved,
+    outlierCount: meta?.outlierCount,
+    verifiedHighVolatilityBars: meta?.verifiedHighVolatilityBars,
     gapCount: meta?.gapCount,
     missingGapBars: meta?.missingGapBars,
+    integrityClassification: meta?.integrityClassification,
+    isIntegrityVerified: classified.isIntegrityVerified && (meta?.isIntegrityVerified ?? true),
     candleConfirmationStatus: meta?.candleConfirmationStatus,
     warnings,
     consensusExchanges: meta?.consensusExchanges,
@@ -725,8 +733,13 @@ export async function fetchKlines(
               hasMissingValues: report.hasMissingValues,
               hasOutliers: report.hasOutliers,
               invalidBarsRemoved: report.invalidBarsRemoved,
+              corruptBarsRemoved: report.corruptBarsRemoved,
+              outlierCount: report.outlierCount,
+              verifiedHighVolatilityBars: report.verifiedHighVolatilityBars,
               gapCount: report.gapCount,
               missingGapBars: report.missingGapBars,
+              integrityClassification: report.integrityClassification,
+              isIntegrityVerified: report.isIntegrityVerified,
               warnings: report.warnings,
             },
           };
@@ -764,8 +777,13 @@ export async function fetchKlines(
               hasMissingValues: report.hasMissingValues,
               hasOutliers: report.hasOutliers,
               invalidBarsRemoved: report.invalidBarsRemoved,
+              corruptBarsRemoved: report.corruptBarsRemoved,
+              outlierCount: report.outlierCount,
+              verifiedHighVolatilityBars: report.verifiedHighVolatilityBars,
               gapCount: report.gapCount,
               missingGapBars: report.missingGapBars,
+              integrityClassification: report.integrityClassification,
+              isIntegrityVerified: report.isIntegrityVerified,
               warnings: ['Dùng nến Bybit dự phòng do Binance Klines chậm/gián đoạn.', ...report.warnings],
             },
           };
@@ -806,8 +824,13 @@ export async function fetchKlines(
           hasMissingValues: report.hasMissingValues,
           hasOutliers: report.hasOutliers,
           invalidBarsRemoved: report.invalidBarsRemoved,
+          corruptBarsRemoved: report.corruptBarsRemoved,
+          outlierCount: report.outlierCount,
+          verifiedHighVolatilityBars: report.verifiedHighVolatilityBars,
           gapCount: report.gapCount,
           missingGapBars: report.missingGapBars,
+          integrityClassification: report.integrityClassification,
+          isIntegrityVerified: report.isIntegrityVerified,
           warnings: ['Dùng nến OKX dự phòng.', ...report.warnings],
         },
       };
@@ -835,7 +858,7 @@ export async function fetchKlines(
           stale.latencyMs,
           75,
           [`Dùng nến cache do lỗi API: ${err instanceof Error ? err.message : 'Lỗi mạng'}`],
-          { timeframe: interval }
+          { timeframe: interval, isIntegrityVerified: false }
         ),
       };
     }
@@ -847,7 +870,7 @@ export async function fetchKlines(
         0,
         0,
         [`Không tải được biểu đồ ${safeSym} (${interval}): ${err instanceof Error ? err.message : 'Lỗi'}`],
-        { timeframe: interval }
+        { timeframe: interval, isIntegrityVerified: false }
       ),
     };
   }
@@ -1648,12 +1671,32 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
     perpSource: perpKlinesRes.source,
   });
 
+  const coinSpreadBps = ticker.crossExchangeSpreadBps ?? tickerQuality.crossExchangeSpreadBps ?? 0;
+  const crossExchangeAnomaly = coinSpreadBps > 150;
+  const isIntegrityVerified =
+    klinesRes.quality.status !== 'ERROR' &&
+    klinesRes.quality.status !== 'STALE' &&
+    (klinesRes.quality.isIntegrityVerified ?? true) &&
+    !crossExchangeAnomaly;
+
   const combinedQuality: DataQualityReport = {
     ...klinesRes.quality,
     completenessPct: Math.min(klinesRes.quality.completenessPct, tickerQuality.completenessPct),
-    warnings: [...new Set([...tickerQuality.warnings, ...klinesRes.quality.warnings])],
+    warnings: [
+      ...new Set([
+        ...tickerQuality.warnings,
+        ...klinesRes.quality.warnings,
+        ...(crossExchangeAnomaly
+          ? [`Chênh lệch giá liên sàn ${ticker.symbol} bất thường (${coinSpreadBps.toFixed(1)} bps > 150 bps).`]
+          : []),
+      ]),
+    ],
     consensusExchanges: tickerQuality.consensusExchanges,
-    crossExchangeSpreadBps: tickerQuality.crossExchangeSpreadBps,
+    crossExchangeSpreadBps: coinSpreadBps,
+    integrityClassification: crossExchangeAnomaly
+      ? 'CROSS_EXCHANGE_ANOMALY'
+      : klinesRes.quality.integrityClassification,
+    isIntegrityVerified,
     sourcesHealth: getAllSourcesHealth(),
     streamMode: tickerQuality.streamMode,
     timeframe,
@@ -1667,6 +1710,11 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
     candles: analysisCandles,
     liquidity,
     cvdLiquidation,
+  });
+
+  const calStats = getSignalCalibrationStats({
+    timeframe,
+    modelVersion: 'NEXUS-QUANT-2.0',
   });
 
   const preliminarySignal = buildDeterministicSignal({
@@ -1684,6 +1732,9 @@ export async function buildCoinDeepDive(symbol: string, timeframe: Timeframe = '
     microstructure,
     sweepSignal: liquiditySweep,
     candleCloseTime: primarySplit.lastClosedCandleTime,
+    verifiedBacktestSample: calStats.sampleSize,
+    verifiedBacktestWinRate: calStats.winRatePct,
+    oosCalibration: calStats.oosCalibration,
   });
 
   const relevantNews = news

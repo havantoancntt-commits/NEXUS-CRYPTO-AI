@@ -230,7 +230,7 @@ export function validateOHLCVSeries(
 
   let corruptBarsRemoved = 0;
   let verifiedHighVolatilityBars = 0;
-  let outlierCount = 0;
+  let unverifiedOutlierBars = 0;
   const cleanedCandles: OHLCV[] = [];
 
   for (let i = 0; i < chronological.length; i++) {
@@ -255,11 +255,10 @@ export function validateOHLCVSeries(
       }
 
       const isUnsupportedExtremeJump = barJumpPct > 0.65 && !hasVolumeSupport;
-      const isZeroVolExtremeWick = wickRangePct > 0.55 && curr.volume <= 0;
+      const isZeroVolAnomaly = (wickRangePct > 0.35 || barJumpPct > 0.2) && curr.volume <= 0;
 
-      if (isIsolatedRevertingGlitch || isUnsupportedExtremeJump || isZeroVolExtremeWick) {
+      if (isIsolatedRevertingGlitch || isUnsupportedExtremeJump || isZeroVolAnomaly) {
         corruptBarsRemoved++;
-        outlierCount++;
         continue; // Do NOT feed corrupt exchange spikes into indicators or signals
       }
 
@@ -267,7 +266,9 @@ export function validateOHLCVSeries(
         if (hasVolumeSupport) {
           verifiedHighVolatilityBars++;
         } else {
-          outlierCount++;
+          // Integrity of this anomalous candle cannot be established: keep record audited,
+          // mark outlier and block actionable signal generation downstream.
+          unverifiedOutlierBars++;
         }
       }
     }
@@ -297,18 +298,19 @@ export function validateOHLCVSeries(
           Math.min(100, Math.round((cleanedCandles.length / Math.max(1, effectiveDenominator)) * 100))
         );
 
+  const outlierCount = corruptBarsRemoved + unverifiedOutlierBars;
   const hasMissingValues =
     invalidBarsRemoved > 0 ||
     futureTimestampsRemoved > 0 ||
     missingGapBars > 0 ||
     cleanedCandles.length < Math.min(20, expectedCount);
-  const hasOutliers = outlierCount > 0;
+  const hasOutliers = unverifiedOutlierBars > 0;
   const spreadBps = opts?.crossExchangeSpreadBps ?? 0;
   const crossExchangeAnomaly = Number.isFinite(spreadBps) && spreadBps > 150;
 
   let integrityClassification: IntegrityClassification = 'CLEAN';
   if (crossExchangeAnomaly) integrityClassification = 'CROSS_EXCHANGE_ANOMALY';
-  else if (corruptBarsRemoved > 0 || hasOutliers || invalidBarsRemoved > Math.max(2, candles.length * 0.1)) {
+  else if (corruptBarsRemoved > 0 || unverifiedOutlierBars > 0 || invalidBarsRemoved > Math.max(2, candles.length * 0.1)) {
     integrityClassification = 'CORRUPT_DATA';
   } else if (missingGapBars > 3 || completenessPct < 75) {
     integrityClassification = 'MISSING_OR_DELAYED';
@@ -320,6 +322,7 @@ export function validateOHLCVSeries(
   const isIntegrityVerified =
     cleanedCandles.length >= 15 &&
     !crossExchangeAnomaly &&
+    unverifiedOutlierBars === 0 &&
     completenessPct >= 60 &&
     corruptRatio <= 0.15;
 
@@ -343,8 +346,8 @@ export function validateOHLCVSeries(
   }
   if (crossExchangeAnomaly) {
     warnings.push(`Chênh lệch giá liên sàn bất thường (${spreadBps.toFixed(1)} bps > 150 bps) — chặn phát hành tín hiệu.`);
-  } else if (outlierCount > corruptBarsRemoved) {
-    warnings.push(`Phát hiện ${outlierCount - corruptBarsRemoved} biến động giá thiếu xác nhận thanh khoản.`);
+  } else if (unverifiedOutlierBars > 0) {
+    warnings.push(`Phát hiện ${unverifiedOutlierBars} biến động giá thiếu xác nhận thanh khoản — chặn phát hành tín hiệu.`);
   }
 
   return {
