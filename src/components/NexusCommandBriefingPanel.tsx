@@ -8,7 +8,7 @@ import {
   ResponsiveContainer,
   Tooltip,
 } from 'recharts';
-import { ArrowRight, Cpu, Crosshair, ShieldCheck, Sparkles } from 'lucide-react';
+import { ArrowRight, Compass, Cpu, Crosshair, ShieldCheck } from 'lucide-react';
 import {
   computeNexusAlphaCommand,
   NexusCommandPillar,
@@ -23,6 +23,7 @@ import {
   ScannerRow,
 } from '../engine/types';
 import { useLocale } from '../i18n/LocaleContext';
+import { fetchJsonSafe } from '../utils/api';
 import { formatPct, formatPrice } from '../utils/format';
 
 interface NexusCommandBriefingPanelProps {
@@ -73,15 +74,15 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
   useEffect(() => {
     let cancelled = false;
     Promise.allSettled([
-      fetch('/api/market/onchain-flow').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/market/sentiment').then((r) => (r.ok ? r.json() : null)),
+      fetchJsonSafe<OnChainFlowSummary>('/api/market/onchain-flow'),
+      fetchJsonSafe<MarketSentimentAnalysis>('/api/market/sentiment'),
     ]).then(([ocRes, sentRes]) => {
       if (cancelled) return;
       if (ocRes.status === 'fulfilled' && ocRes.value) {
-        setOnChain(ocRes.value as OnChainFlowSummary);
+        setOnChain(ocRes.value);
       }
       if (sentRes.status === 'fulfilled' && sentRes.value) {
-        setSentiment(sentRes.value as MarketSentimentAnalysis);
+        setSentiment(sentRes.value);
       }
     });
     return () => {
@@ -123,7 +124,7 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-stone-800/80 pb-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />
+            <Compass className="w-5 h-5 text-amber-400 shrink-0" />
             <h3 className="text-base sm:text-lg font-bold text-stone-100">
               {t('NEXUS Alpha Command Briefing · Hội tụ 6 Trụ cột Độc quyền', 'NEXUS Alpha Command Briefing · 6-Pillar Confluence')}
             </h3>
@@ -342,7 +343,7 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
                     <button
                       type="button"
                       onClick={() => onOpenCoin(setup.symbol)}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-stone-700 bg-[#12100E] px-2.5 py-2 text-xs font-medium text-stone-200 hover:border-amber-500/50 hover:text-amber-200 min-h-[36px]"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-stone-700 bg-[#12100E] px-2.5 py-2 text-xs font-medium text-stone-200 hover:border-amber-500/50 hover:text-amber-200 min-h-[44px] sm:min-h-[36px]"
                     >
                       <span>{t('Soi L2 & Chart', 'Inspect L2 & Chart')}</span>
                       <ArrowRight className="w-3.5 h-3.5" />
@@ -350,7 +351,7 @@ export const NexusCommandBriefingPanel: React.FC<NexusCommandBriefingPanelProps>
                     <button
                       type="button"
                       onClick={() => onQuickDebate(setup.symbol)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg nexus-cta-gold px-2.5 py-2 text-xs font-semibold min-h-[36px]"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg nexus-cta-gold px-2.5 py-2 text-xs font-semibold min-h-[44px] sm:min-h-[36px]"
                       aria-label={t(`Tranh luận 15 AI cho ${setup.baseAsset}`, `Run 15 AI debate for ${setup.baseAsset}`)}
                     >
                       <Cpu className="w-3.5 h-3.5" />

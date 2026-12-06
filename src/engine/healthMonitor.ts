@@ -36,13 +36,20 @@ export function computeHealthMonitorSummary(
   sources: DataSourceHealth[],
   sseConnected = true
 ): HealthMonitorSummary {
-  const wsSource = sources.find((s) => s.id === 'binance_ws') ?? null;
+  const wsSource =
+    sources.find((s) => s.id === 'binance_ws' && s.status === 'ONLINE') ??
+    sources.find((s) => s.id === 'bybit_ws' && s.status === 'ONLINE') ??
+    sources.find((s) => s.id === 'okx_ws' && s.status === 'ONLINE') ??
+    sources.find((s) => s.id === 'binance_ws' || s.id === 'bybit_ws' || s.id === 'okx_ws') ??
+    null;
   const wsStatus: DataSourceHealth['status'] = wsSource?.status ?? (sseConnected ? 'DEGRADED' : 'OFFLINE');
   const wsLatencyMs = wsSource && Number.isFinite(wsSource.latencyMs) ? Math.max(0, Math.round(wsSource.latencyMs)) : 0;
   const wsLatencyTier = classifyLatencyTier(wsStatus, wsLatencyMs);
   const wsRecordsCount = wsSource?.recordsCount ?? 0;
 
-  const thirdPartySources = sources.filter((s) => s.id !== 'binance_ws');
+  const thirdPartySources = sources.filter(
+    (s) => s.id !== 'binance_ws' && s.id !== 'bybit_ws' && s.id !== 'okx_ws'
+  );
   let onlineCount = 0;
   let degradedCount = 0;
   let offlineCount = 0;

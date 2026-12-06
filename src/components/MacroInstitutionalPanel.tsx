@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 import { MacroAssetQuote, MacroContextSummary } from '../engine/types';
 import { useLocale } from '../i18n/LocaleContext';
+import { fetchJsonSafe } from '../utils/api';
 import { formatCompactUsd } from '../utils/format';
 
 interface MacroInstitutionalPanelProps {
@@ -83,11 +84,15 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
     if (forceRefresh) setRefreshing(true);
     else if (!macro) setLoading(true);
     try {
-      const res = await fetch(`/api/market/macro${forceRefresh ? '?refresh=1' : ''}`);
-      if (!res.ok) return;
-      const data = (await res.json()) as MacroContextSummary;
+      const data = await fetchJsonSafe<MacroContextSummary>(
+        `/api/market/macro${forceRefresh ? '?refresh=1' : ''}`,
+        undefined,
+        t('Không thể tải dữ liệu Vĩ mô & ETF', 'Unable to load Macro & ETF feeds')
+      );
       setMacro(data);
       onMacroUpdated?.(data);
+    } catch {
+      // Preserve last verified macro snapshot without surfacing raw error text
     } finally {
       setLoading(false);
       setRefreshing(false);

@@ -11,6 +11,7 @@ import {
 import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
 import { AuthUserProfile } from './AuthSecurityModal';
+import { CoinSearchPicker } from './CoinSearchPicker';
 
 interface KillSwitchState {
   enabled: boolean;
@@ -364,16 +365,13 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
             <option value="BYBIT">Bybit V5</option>
             <option value="OKX">OKX V5</option>
           </select>
-          <select
-            aria-label="Symbol"
+          <CoinSearchPicker
+            compact
+            testId="gov-symbol-picker"
             value={simSymbol}
-            onChange={(e) => setSimSymbol(e.target.value)}
-            className="rounded-lg border border-stone-700 bg-[#0A0908] px-2.5 py-2 text-stone-100 min-h-[38px]"
-          >
-            {['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'].map((s) => (
-              <option key={s} value={s}>{s}</option>
-            ))}
-          </select>
+            onChange={setSimSymbol}
+            priceMap={priceMap}
+          />
           <select
             aria-label="Side"
             value={simSide}

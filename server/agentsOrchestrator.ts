@@ -4,16 +4,20 @@ import {
   reconcileAgentReportsWithSignal,
 } from '../src/engine/agentReconciliation';
 import { AGENTS_CATALOG } from '../src/engine/agentsCatalog';
+import { computePerpSpotBasisBps } from '../src/engine/earlyAlpha';
 import { analyzeNewsHeadlinesSentiment } from '../src/engine/newsSentiment';
 import { OrderBookMicrostructureAnalysis } from '../src/engine/orderbookDepth';
 import { buildDeterministicSignal } from '../src/engine/signals';
+import { getLiveTick } from './liveStream';
 import {
   AgentId,
   AgentReport,
   AnalysisMode,
+  CalibratedDecisionGateResult,
   CvdAndLiquidationOverview,
   DebateRound,
   DebateSession,
+  DebateStreamEvent,
   GroundingCitation,
   LiquidityMetrics,
   MacroContextSummary,
@@ -25,6 +29,7 @@ import {
   TechnicalMetrics,
   Timeframe,
 } from '../src/engine/types';
+import { evaluateCalibratedDecisionGate } from './decisionGateService';
 import { buildCoinDeepDive } from './marketService';
 import { evaluateSymbolMicrostructure } from './microstructureService';
 import { fetchLiveOnChainFlow } from './onChainFlowService';
@@ -37,6 +42,7 @@ import {
 import {
   fetchGroundedMacroContext,
   formatGeminiErrorVi,
+  generateContentStreamWithRetryFallback,
   generateContentWithRetryFallback,
   getGeminiClient,
   safeParseAiJson,
@@ -108,6 +114,9 @@ function buildDeterministicAgentReports(params: {
 
   const mapDef = (id: AgentId) => AGENTS_CATALOG.find((a) => a.id === id)!;
 
+  const liveSnap = getLiveTick(ticker.symbol);
+  const basisBps = computePerpSpotBasisBps(ticker.markPrice, ticker.indexPrice);
+
   const reports: AgentReport[] = [
     {
       agentId: 'AGENT_01_MARKET_INTEL',
@@ -115,8 +124,13 @@ function buildDeterministicAgentReports(params: {
       agentName: mapDef('AGENT_01_MARKET_INTEL').nameVi,
       stance: ticker.priceChange24hPct > 1.5 ? 'LONG' : ticker.priceChange24hPct < -1.5 ? 'SHORT' : 'WAIT',
       confidence: 65,
-      thesis: `${ticker.baseAsset} biến động 24h đạt ${ticker.priceChange24hPct.toFixed(2)}% với thanh khoản $${(ticker.volume24hQuote / 1e6).toFixed(1)}M.`,
-      evidence: [`Biên độ 24h: ${ticker.low24h.toLocaleString('en-US')} – ${ticker.high24h.toLocaleString('en-US')}`],
+      thesis: `${ticker.baseAsset} biến động 24h ${ticker.priceChange24hPct.toFixed(2)}%, thanh khoản $${(ticker.volume24hQuote / 1e6).toFixed(1)}M · đồng thuận ${ticker.consensusSources ?? 1} sàn (lệch ${(ticker.crossExchangeSpreadBps ?? 0).toFixed(1)} bps)${liveSnap?.leadVenue ? ` · ${liveSnap.leadVenue} dẫn nhịp` : ''}.`,
+      evidence: [
+        `Biên độ 24h: ${ticker.low24h.toLocaleString('en-US')} – ${ticker.high24h.toLocaleString('en-US')}`,
+        ...(liveSnap?.velocity1mPct !== null && liveSnap?.velocity1mPct !== undefined
+          ? [`Xung lực băng giá 1m (Tape Velocity): ${liveSnap.velocity1mPct >= 0 ? '+' : ''}${liveSnap.velocity1mPct}%`]
+          : []),
+      ],
       counterEvidence: ['Cần đối chiếu tương quan với BTC trước khi mở rộng rủi ro Altcoin.'],
       invalidationCondition: 'Đảo chiều dòng tiền toàn thị trường hoặc BTC mất hỗ trợ H4.',
       dataAvailable: true,
@@ -248,14 +262,14 @@ function buildDeterministicAgentReports(params: {
           : 40,
       thesis:
         ticker.fundingRate !== undefined || cvdSummary?.available
-          ? `Funding ${(funding * 100).toFixed(4)}%/8h${ticker.openInterestUsd ? `, OI ~$${(ticker.openInterestUsd / 1e6).toFixed(1)}M` : ''}${ticker.longShortRatio ? `, L/S=${ticker.longShortRatio}` : ''}.${
+          ? `Funding ${(funding * 100).toFixed(4)}%/8h${basisBps !== null ? `, Basis ${basisBps >= 0 ? '+' : ''}${basisBps} bps` : ''}${ticker.openInterestUsd ? `, OI ~$${(ticker.openInterestUsd / 1e6).toFixed(1)}M` : ''}${ticker.longShortRatio ? `, L/S=${ticker.longShortRatio}` : ''}.${
               cvdSummary?.available
                 ? ` Phân kỳ CVD Spot vs Perp: ${cvdSummary.regime} (Spot ${cvdSummary.spotSlopePct >= 0 ? '+' : ''}${cvdSummary.spotSlopePct}% vs Perp ${cvdSummary.perpSlopePct >= 0 ? '+' : ''}${cvdSummary.perpSlopePct}%).`
                 : ''
             }`
           : 'Không có hợp đồng Futures USDT cho cặp này trên Binance Futures.',
       evidence: [
-        ticker.fundingRate !== undefined ? 'Mark/Index chênh lệch kiểm soát tốt' : 'Chỉ giao dịch Spot',
+        basisBps !== null ? `Mark/Index Basis thực tế: ${basisBps >= 0 ? '+' : ''}${basisBps} bps` : ticker.fundingRate !== undefined ? 'Mark/Index chênh lệch kiểm soát tốt' : 'Chỉ giao dịch Spot',
         ...(cvdSummary?.available
           ? [
               `CVD ròng (Spot vs Perp): $${(cvdSummary.spotCvdUsd / 1e6).toFixed(2)}M vs $${(cvdSummary.perpCvdUsd / 1e6).toFixed(2)}M`,
@@ -546,8 +560,17 @@ export async function runMultiAgentAnalysis(params: {
   symbol: string;
   timeframe: Timeframe;
   mode: AnalysisMode;
+  onProgress?: (event: DebateStreamEvent) => void;
 }): Promise<DebateSession> {
   const startedAt = Date.now();
+  params.onProgress?.({
+    phase: 'market_data',
+    stepNumber: 1,
+    totalSteps: 4,
+    labelVi: `Đang hợp nhất dữ liệu đa sàn & On-chain cho ${params.symbol} (${params.timeframe.toUpperCase()})...`,
+    labelEn: `Fusing multi-exchange OHLCV, L2 depth & on-chain feeds for ${params.symbol} (${params.timeframe.toUpperCase()})...`,
+  });
+
   const [deep, onChainFlow] = await Promise.all([
     buildCoinDeepDive(params.symbol, params.timeframe),
     fetchLiveOnChainFlow().catch(() => null),
@@ -576,6 +599,15 @@ export async function runMultiAgentAnalysis(params: {
       cvdLiquidation,
     }).microstructure;
   const liquiditySweep = microstructure.liquiditySweep ?? null;
+
+  params.onProgress?.({
+    phase: 'quant_microstructure',
+    stepNumber: 2,
+    totalSteps: 4,
+    labelVi: 'Đang chạy kiểm định L2 Microstructure, Kalman Quant & Risk Gate 15 Agents...',
+    labelEn: 'Running L2 microstructure, Kalman Quant & 15-Agent Risk Gate...',
+    detail: `Spot $${ticker.price} · Quant n=${quant.sampleSize} · Risk Gate ${preliminarySignal.riskGateVerdict}`,
+  });
 
   const calibration = getSignalCalibrationStats({
     timeframe: params.timeframe,
@@ -606,6 +638,7 @@ export async function runMultiAgentAnalysis(params: {
   let modelUsed: string | undefined;
   let thinkingLevelUsed: string | undefined;
   let groundingSources: GroundingCitation[] = [];
+  let decisionGate: CalibratedDecisionGateResult | undefined;
   let rounds: DebateRound[] = [];
   let finalSignal =
     calibration.sampleSize > 0
@@ -661,12 +694,22 @@ export async function runMultiAgentAnalysis(params: {
     }
   }
 
+  const orchestratorLiveTick = getLiveTick(ticker.symbol);
+  const perpBasisBps = computePerpSpotBasisBps(ticker.markPrice, ticker.indexPrice);
   const contextPayload = {
     symbol: ticker.symbol,
     timeframe: params.timeframe,
     price: ticker.price,
     change24hPct: ticker.priceChange24hPct,
     volume24hUsd: Math.round(ticker.volume24hQuote),
+    crossVenueConsensus: {
+      sources: ticker.consensusSources ?? 1,
+      spreadBps: ticker.crossExchangeSpreadBps ?? 0,
+      venuePrices: ticker.venuePrices ?? null,
+      leadVenue: orchestratorLiveTick?.leadVenue ?? null,
+      velocity1mPct: orchestratorLiveTick?.velocity1mPct ?? null,
+    },
+    perpBasisBps,
     fundingRatePct: ticker.fundingRate !== undefined ? Number((ticker.fundingRate * 100).toFixed(4)) : null,
     openInterestUsd: ticker.openInterestUsd ? Math.round(ticker.openInterestUsd) : null,
     longShortRatio: ticker.longShortRatio ?? null,
@@ -791,7 +834,28 @@ export async function runMultiAgentAnalysis(params: {
   };
 
   if (ai && dataQuality.status !== 'ERROR') {
+    params.onProgress?.({
+      phase: 'decision_gate',
+      stepNumber: 3,
+      totalSteps: 4,
+      labelVi: 'Đang chạy Cổng Quyết định Hiệu chuẩn (gemini-decision-1) & Suy luận XHIGH...',
+      labelEn: 'Evaluating Calibrated Decision Gate (gemini-decision-1) & deep reasoning...',
+    });
+
     try {
+      // Run zero-token calibrated decision classification in parallel with context preparation
+      decisionGate = await evaluateCalibratedDecisionGate(contextPayload);
+      if (decisionGate.available) {
+        params.onProgress?.({
+          phase: 'decision_gate',
+          stepNumber: 3,
+          totalSteps: 4,
+          labelVi: `Decision Gate: Khả thi ${decisionGate.tradeViabilityProbPct ?? '—'}% · Chế độ ${decisionGate.macroRegime ?? '—'}`,
+          labelEn: `Decision Gate: Viability ${decisionGate.tradeViabilityProbPct ?? '—'}% · Regime ${decisionGate.macroRegime ?? '—'}`,
+          decisionGate,
+        });
+      }
+
       const modeDesc =
         params.mode === 'quick_scan'
           ? 'QUICK SCAN (Tổng hợp nhanh 4 vòng cốt lõi)'
@@ -801,68 +865,73 @@ export async function runMultiAgentAnalysis(params: {
 
       const thinkingLevel =
         params.mode === 'full_debate'
-          ? ThinkingLevel.HIGH
+          ? ThinkingLevel.XHIGH
           : params.mode === 'deep_analysis'
-          ? ThinkingLevel.MEDIUM
+          ? ThinkingLevel.HIGH
           : ThinkingLevel.LOW;
 
-      const aiCall = await generateContentWithRetryFallback(ai, {
-        thinkingLevel,
-        contents: `Hãy thực hiện ${modeDesc} cho tài sản ${ticker.symbol} khung ${params.timeframe} dựa trên dữ liệu thực tế sau:\n${JSON.stringify(contextPayload)}`,
-        config: {
-          systemInstruction: `Bạn là Hệ thống Điều phối Đa tác nhân NEXUS CRYPTO INTELLIGENCE AI (15 chuyên gia AI độc lập).
+      params.onProgress?.({
+        phase: 'gemini_thinking',
+        stepNumber: 4,
+        totalSteps: 4,
+        labelVi: `Đang suy luận sâu Gemini 4 (${thinkingLevel}) cho 15 Agents...`,
+        labelEn: `Streaming Gemini 4 (${thinkingLevel}) multi-agent reasoning...`,
+      });
+
+      const promptText = `Hãy thực hiện ${modeDesc} cho tài sản ${ticker.symbol} khung ${params.timeframe} dựa trên dữ liệu thực tế sau:\n${JSON.stringify({
+        ...contextPayload,
+        calibratedDecisionGate: decisionGate?.available ? decisionGate : undefined,
+      })}`;
+      const sysInst = `Bạn là Hệ thống Điều phối Đa tác nhân NEXUS CRYPTO INTELLIGENCE AI (15 chuyên gia AI độc lập).
 QUY TẮC BẮT BUỘC:
 1. Trả lời 100% bằng tiếng Việt chuẩn xác, chuyên nghiệp, thuật ngữ tài chính rõ ràng.
 2. Tuyệt đối KHÔNG bịa số liệu giá, On-chain hoặc tin tức ngoài JSON dữ liệu đầu vào. Nếu ema200Ready=false không được suy diễn EMA200; nếu candleConfirmationStatus='PREVIEW_ONLY' phải cảnh báo nến chưa đóng.
 3. Contrarian Agent (AG-12) BẮT BUỘC phải tìm luận điểm phản biện sắc bén chống lại hướng giao dịch chính.
 4. Risk Management Agent (AG-11) nắm quyền phủ quyết tối cao (Risk Gate > AI Consensus): phải kiểm tra Net R:R sau phí/trượt giá, ATR%, Funding, và sẵn sàng kết luận WAIT hoặc NO TRADE nếu mâu thuẫn cao.
-5. Không khẳng định chắc chắn thắng. Nêu rõ điều kiện xác nhận và điều kiện vô hiệu hóa.`,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              finalDirection: {
-                type: Type.STRING,
-                description: 'Một trong: LONG, SHORT, WAIT, NO TRADE',
-              },
-              mainThesisVi: { type: Type.STRING },
-              contrarianThesisVi: { type: Type.STRING },
-              agreeingCount: { type: Type.INTEGER },
-              opposingCount: { type: Type.INTEGER },
-              confirmationConditions: { type: Type.ARRAY, items: { type: Type.STRING } },
-              invalidationConditions: { type: Type.ARRAY, items: { type: Type.STRING } },
-              unresolvedRisks: { type: Type.ARRAY, items: { type: Type.STRING } },
-              rounds: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    roundNumber: { type: Type.INTEGER },
-                    titleVi: { type: Type.STRING },
-                    summary: { type: Type.STRING },
-                    conflicts: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          topic: { type: Type.STRING },
-                          sideA: { type: Type.STRING },
-                          sideB: { type: Type.STRING },
-                          severity: { type: Type.STRING },
-                        },
-                      },
+5. Không khẳng định chắc chắn thắng. Nêu rõ điều kiện xác nhận và điều kiện vô hiệu hóa.`;
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          finalDirection: {
+            type: Type.STRING,
+            description: 'Một trong: LONG, SHORT, WAIT, NO TRADE',
+          },
+          mainThesisVi: { type: Type.STRING },
+          contrarianThesisVi: { type: Type.STRING },
+          agreeingCount: { type: Type.INTEGER },
+          opposingCount: { type: Type.INTEGER },
+          confirmationConditions: { type: Type.ARRAY, items: { type: Type.STRING } },
+          invalidationConditions: { type: Type.ARRAY, items: { type: Type.STRING } },
+          unresolvedRisks: { type: Type.ARRAY, items: { type: Type.STRING } },
+          rounds: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                roundNumber: { type: Type.INTEGER },
+                titleVi: { type: Type.STRING },
+                summary: { type: Type.STRING },
+                conflicts: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      topic: { type: Type.STRING },
+                      sideA: { type: Type.STRING },
+                      sideB: { type: Type.STRING },
+                      severity: { type: Type.STRING },
                     },
-                    entries: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          agentCode: { type: Type.STRING },
-                          agentName: { type: Type.STRING },
-                          action: { type: Type.STRING },
-                          argument: { type: Type.STRING },
-                        },
-                      },
+                  },
+                },
+                entries: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      agentCode: { type: Type.STRING },
+                      agentName: { type: Type.STRING },
+                      action: { type: Type.STRING },
+                      argument: { type: Type.STRING },
                     },
                   },
                 },
@@ -870,13 +939,50 @@ QUY TẮC BẮT BUỘC:
             },
           },
         },
-      });
+      };
 
-      const { response } = aiCall;
-      modelUsed = aiCall.modelUsed;
-      thinkingLevelUsed = aiCall.thinkingLevelUsed;
+      let rawText = '{}';
+      if (params.onProgress) {
+        let lastEmittedChars = 0;
+        const streamed = await generateContentStreamWithRetryFallback(ai, {
+          thinkingLevel,
+          contents: promptText,
+          config: {
+            systemInstruction: sysInst,
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+          onTextChunk: (_chunk, totalChars) => {
+            if (totalChars - lastEmittedChars >= 240) {
+              lastEmittedChars = totalChars;
+              params.onProgress?.({
+                phase: 'gemini_thinking',
+                stepNumber: 4,
+                totalSteps: 4,
+                labelVi: `Đang tổng hợp luận điểm đa tác nhân (${totalChars.toLocaleString('en-US')} ký tự)...`,
+                labelEn: `Streaming multi-agent debate synthesis (${totalChars.toLocaleString('en-US')} chars)...`,
+              });
+            }
+          },
+        });
+        rawText = streamed.fullText.trim();
+        modelUsed = streamed.modelUsed;
+        thinkingLevelUsed = streamed.thinkingLevelUsed;
+      } else {
+        const aiCall = await generateContentWithRetryFallback(ai, {
+          thinkingLevel,
+          contents: promptText,
+          config: {
+            systemInstruction: sysInst,
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        });
+        rawText = (aiCall.response.text ?? '{}').trim();
+        modelUsed = aiCall.modelUsed;
+        thinkingLevelUsed = aiCall.thinkingLevelUsed;
+      }
 
-      const rawText = (response.text ?? '{}').trim();
       const rawObj = safeParseAiJson(rawText);
       if (!rawObj) {
         throw new Error('Malformed JSON payload from Gemini agent coordinator');
@@ -972,10 +1078,11 @@ QUY TẮC BẮT BUỘC:
                 typeof r.roundNumber === 'number' && Number.isFinite(r.roundNumber)
                   ? Math.max(1, Math.min(12, Math.round(r.roundNumber)))
                   : idx + 1,
-              titleVi: sanitizeAiString(r.titleVi, 120) || `Vòng ${idx + 1}`,
+              titleVi: sanitizeAiString(r.titleVi, 220) || `Vòng ${idx + 1}`,
               timestamp: Date.now(),
-              participants: entries.map((e) => e.agentCode),
-              summary: sanitizeAiString(r.summary, 400) || '',
+              participants:
+                entries.length > 0 ? entries.map((e) => e.agentCode) : ['AG-01', 'AG-11', 'AG-15'],
+              summary: sanitizeAiString(r.summary, 500) || '',
               conflicts,
               entries,
             };
@@ -1151,6 +1258,7 @@ QUY TẮC BẮT BUỘC:
     modelUsed,
     thinkingLevelUsed,
     groundingSources: groundingSources.length > 0 ? groundingSources : undefined,
+    decisionGate,
     agentReports: reconciledReports,
     rounds,
     unresolvedRisks,
@@ -1162,7 +1270,8 @@ QUY TẮC BẮT BUỘC:
     finalSignal.candleConfirmationStatus === 'CLOSED_CANDLE';
 
   finalSignal = saveSignalRecord(finalSignal);
-  saveDebateSession({ ...session, finalSignal });
+  const savedSession = { ...session, finalSignal };
+  saveDebateSession(savedSession);
 
   if (isActionableClosed) {
     pushAlertWithCooldown({
@@ -1193,5 +1302,70 @@ QUY TẮC BẮT BUỘC:
     });
   }
 
-  return session;
+  params.onProgress?.({
+    phase: 'complete',
+    stepNumber: 4,
+    totalSteps: 4,
+    labelVi: `Hoàn tất phiên phản biện ${ticker.symbol} (${finalSignal.direction})`,
+    labelEn: `Completed debate for ${ticker.symbol} (${finalSignal.direction})`,
+    session: savedSession,
+  });
+
+  return savedSession;
+}
+
+export async function runCalibratedDecisionGateForSymbol(
+  symbol: string,
+  timeframe: Timeframe
+): Promise<{
+  symbol: string;
+  timeframe: Timeframe;
+  spotPrice: number;
+  candleConfirmationStatus: string;
+  riskGateVerdict: string;
+  decisionGate: CalibratedDecisionGateResult;
+}> {
+  const deep = await buildCoinDeepDive(symbol, timeframe);
+  const payload: Record<string, unknown> = {
+    symbol: deep.ticker.symbol,
+    timeframe,
+    spotPrice: deep.ticker.price,
+    change24hPct: deep.ticker.priceChange24hPct,
+    fundingRatePct:
+      deep.ticker.fundingRate !== undefined ? Number((deep.ticker.fundingRate * 100).toFixed(4)) : null,
+    openInterestUsd: deep.ticker.openInterestUsd ?? null,
+    technicalStructure: deep.primaryTech.structure,
+    rsi14: Number(deep.primaryTech.rsi14.toFixed(1)),
+    adx14: Number(deep.primaryTech.adx14.toFixed(1)),
+    atrPct: Number(deep.primaryTech.atrPct.toFixed(2)),
+    quant: deep.quant.advanced ?? deep.quant,
+    microstructure: deep.microstructure
+      ? {
+          obiFullPct: deep.microstructure.obiFullPct,
+          micropriceSkewBps: deep.microstructure.micropriceSkewBps,
+          wallVerdict: deep.microstructure.wallPersistence?.dominantVerdict ?? null,
+          spoofingRiskScore: deep.microstructure.wallPersistence?.spoofingRiskScore ?? null,
+          sweepDetected: deep.microstructure.liquiditySweep?.detected ?? false,
+        }
+      : null,
+    macroScore: deep.macroContext?.macroScore ?? null,
+    macroRegime: deep.macroContext?.macroRegime ?? null,
+    preliminarySignal: {
+      direction: deep.preliminarySignal.direction,
+      netRiskReward: deep.preliminarySignal.netRiskReward,
+      riskGateVerdict: deep.preliminarySignal.riskGateVerdict,
+      candleConfirmationStatus: deep.preliminarySignal.candleConfirmationStatus,
+    },
+    dataQualityStatus: deep.dataQuality.status,
+  };
+
+  const decisionGate = await evaluateCalibratedDecisionGate(payload);
+  return {
+    symbol: deep.ticker.symbol,
+    timeframe,
+    spotPrice: deep.ticker.price,
+    candleConfirmationStatus: deep.preliminarySignal.candleConfirmationStatus ?? 'PREVIEW_ONLY',
+    riskGateVerdict: deep.preliminarySignal.riskGateVerdict,
+    decisionGate,
+  };
 }

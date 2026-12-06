@@ -9,3 +9,5 @@ coverage/
 data/*.json
 data/*.tmp
 .playwright-cli/
+dev-dist/
+public/assets/aistudio/

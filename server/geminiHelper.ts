@@ -24,6 +24,22 @@ export function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+export function getDecisionsGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey.trim().length < 10) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
 function extractRawErrorMessage(err: unknown): string {
   if (!err) return '';
   if (typeof err === 'string') return err;
@@ -175,6 +191,68 @@ export async function generateContentWithRetryFallback(
   }
 
   throw lastError instanceof Error ? lastError : new Error('Gemini API unavailable');
+}
+
+export async function generateContentStreamWithRetryFallback(
+  ai: GoogleGenAI,
+  options: GeminiRetryOptions & { onTextChunk?: (chunkText: string, accumulatedChars: number) => void }
+): Promise<{ fullText: string; modelUsed: string; thinkingLevelUsed?: string }> {
+  const primary = options.primaryModel || PRIMARY_GEMINI_MODEL;
+  const fallback = options.fallbackModel || FALLBACK_GEMINI_MODEL;
+  const attempts: Array<{ model: string; delayBeforeMs: number }> = [
+    { model: primary, delayBeforeMs: 0 },
+    { model: fallback, delayBeforeMs: 450 },
+  ];
+
+  let lastError: unknown;
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    if (attempt.delayBeforeMs > 0) {
+      await sleep(attempt.delayBeforeMs);
+    }
+
+    const supportsThinking = attempt.model === 'gemini-4-hydrogen' || attempt.model === 'gemini-4-neon';
+    const effectiveConfig: GenerateContentParameters['config'] | undefined =
+      options.config || (supportsThinking && options.thinkingLevel)
+        ? {
+            ...(options.config ?? {}),
+            ...(supportsThinking && options.thinkingLevel
+              ? { thinkingConfig: { thinkingLevel: options.thinkingLevel } }
+              : {}),
+          }
+        : undefined;
+
+    let fullText = '';
+    try {
+      const stream = await ai.models.generateContentStream({
+        model: attempt.model,
+        contents: options.contents,
+        config: effectiveConfig,
+      });
+      for await (const chunk of stream) {
+        const piece = chunk.text ?? '';
+        if (piece) {
+          fullText += piece;
+          options.onTextChunk?.(piece, fullText.length);
+        }
+      }
+      if (!fullText.trim()) {
+        throw new Error('Empty stream payload returned from Gemini');
+      }
+      return {
+        fullText,
+        modelUsed: attempt.model,
+        thinkingLevelUsed: supportsThinking && options.thinkingLevel ? String(options.thinkingLevel) : undefined,
+      };
+    } catch (err) {
+      lastError = err;
+      if (fullText.length > 0 || !isTransientGeminiError(err) || i === attempts.length - 1) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Gemini stream unavailable');
 }
 
 interface MacroGroundingCacheEntry {

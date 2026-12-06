@@ -8,7 +8,15 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
+import {
+  CoinDirectoryItem,
+  CoinSector,
+  POPULAR_COIN_BY_BASE,
+  scoreCoinMatch,
+  stripMultiplierPrefix,
+} from '../engine/coinDirectory';
 import {
   filterScannerRowsByQualityMode,
   partitionScannerRowsByQuality,
@@ -56,6 +64,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [subTab, setSubTab] = useState<'table' | 'heatmap'>(requestedSubTab || 'table');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterMode>('ALL');
+  const [sectorFilter, setSectorFilter] = useState<CoinSector | 'ALL'>('ALL');
   const [qualityMode, setQualityMode] = useState<ScannerQualityFilterMode>('HIDE_JUNK');
   const [sortBy, setSortBy] = useState<SortField>('volume');
 
@@ -78,27 +87,64 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   );
 
   const filtered = useMemo(() => {
-    const q = search.trim().toUpperCase();
-    return qualityFilteredRows
-      .filter((r) => {
-        if (q && !r.ticker.symbol.includes(q) && !r.ticker.baseAsset.includes(q)) return false;
-        if (filter === 'LONG') return r.preliminaryBias === 'LONG';
-        if (filter === 'SHORT') return r.preliminaryBias === 'SHORT';
-        if (filter === 'BREAKOUT') return r.breakoutScore >= 68;
-        if (filter === 'HIGH_VOL') return r.volatilityPct >= 6;
-        if (filter === 'HIGH_LIQ') return r.liquidityScore >= 75;
-        if (filter === 'HIGH_RISK') return r.riskFlag === 'CAO';
-        return true;
-      })
-      .sort((a, b) => {
-        if (sortBy === 'volume') return b.ticker.volume24hQuote - a.ticker.volume24hQuote;
-        if (sortBy === 'change') return Math.abs(b.ticker.priceChange24hPct) - Math.abs(a.ticker.priceChange24hPct);
-        if (sortBy === 'breakout') return b.breakoutScore - a.breakoutScore;
-        if (sortBy === 'confidence') return b.confidenceEstimate - a.confidenceEstimate;
-        if (sortBy === 'quality') return (b.coinQuality?.score ?? 80) - (a.coinQuality?.score ?? 80);
-        return compareScannerVolatilityDesc(a, b);
-      });
-  }, [qualityFilteredRows, search, filter, sortBy]);
+    const qTrimmed = search.trim();
+    const scoredEntries: Array<{ row: ScannerRow; matchScore: number }> = [];
+
+    for (const r of qualityFilteredRows) {
+      const base = r.ticker.baseAsset.toUpperCase();
+      const meta =
+        POPULAR_COIN_BY_BASE.get(base) ?? POPULAR_COIN_BY_BASE.get(stripMultiplierPrefix(base));
+
+      if (sectorFilter !== 'ALL' && meta?.sector !== sectorFilter) continue;
+      if (filter === 'LONG' && r.preliminaryBias !== 'LONG') continue;
+      if (filter === 'SHORT' && r.preliminaryBias !== 'SHORT') continue;
+      if (filter === 'BREAKOUT' && r.breakoutScore < 68) continue;
+      if (filter === 'HIGH_VOL' && r.volatilityPct < 6) continue;
+      if (filter === 'HIGH_LIQ' && r.liquidityScore < 75) continue;
+      if (filter === 'HIGH_RISK' && r.riskFlag !== 'CAO') continue;
+
+      let matchScore = 1;
+      if (qTrimmed) {
+        const dirItem: CoinDirectoryItem = {
+          symbol: r.ticker.symbol,
+          baseAsset: base,
+          name: meta?.name ?? base,
+          sector: meta?.sector ?? 'MARKET',
+          aliases: meta?.aliases ?? [],
+          popularityRank: meta?.popularityRank ?? 9999,
+          marketCapRank: r.marketCapRank,
+          marketCapUsd: r.marketCapUsd,
+          price: r.ticker.price,
+          priceChange24hPct: r.ticker.priceChange24hPct,
+          volume24hQuote: r.ticker.volume24hQuote,
+          consensusSources: r.ticker.consensusSources,
+          isJunk: r.coinQuality?.isJunk,
+          qualityScore: r.coinQuality?.score,
+          hasLiveFeed: r.ticker.price > 0,
+        };
+        matchScore = scoreCoinMatch(dirItem, qTrimmed);
+        if (matchScore <= 0) continue;
+      }
+
+      scoredEntries.push({ row: r, matchScore });
+    }
+
+    scoredEntries.sort((entryA, entryB) => {
+      if (qTrimmed && entryB.matchScore !== entryA.matchScore) {
+        return entryB.matchScore - entryA.matchScore;
+      }
+      const a = entryA.row;
+      const b = entryB.row;
+      if (sortBy === 'volume') return b.ticker.volume24hQuote - a.ticker.volume24hQuote;
+      if (sortBy === 'change') return Math.abs(b.ticker.priceChange24hPct) - Math.abs(a.ticker.priceChange24hPct);
+      if (sortBy === 'breakout') return b.breakoutScore - a.breakoutScore;
+      if (sortBy === 'confidence') return b.confidenceEstimate - a.confidenceEstimate;
+      if (sortBy === 'quality') return (b.coinQuality?.score ?? 80) - (a.coinQuality?.score ?? 80);
+      return compareScannerVolatilityDesc(a, b);
+    });
+
+    return scoredEntries.map((e) => e.row);
+  }, [qualityFilteredRows, search, sectorFilter, filter, sortBy]);
 
   return (
     <div className="space-y-4">
@@ -180,9 +226,22 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('Tìm mã tài sản (BTC, ETH, SOL, LINK...)', 'Search ticker (BTC, ETH, SOL, LINK...)')}
-              className="w-full rounded-lg border border-stone-700 bg-[#0A0908] pl-9 pr-3 py-2.5 text-sm text-stone-100 placeholder:text-stone-500 focus:border-amber-500 focus:outline-none min-h-[44px]"
+              placeholder={t(
+                'Tìm thông minh (BTC, Solana, MATIC, AI, Meme, Ripple...)',
+                'Smart search (BTC, Solana, MATIC, AI, Meme, Ripple...)'
+              )}
+              className="w-full rounded-lg border border-stone-700 bg-[#0A0908] pl-9 pr-9 py-2.5 text-sm text-stone-100 placeholder:text-stone-500 focus:border-amber-500 focus:outline-none min-h-[44px]"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label={t('Xóa từ khóa tìm kiếm', 'Clear search')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-stone-400 hover:text-stone-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <ArrowUpDown className="w-4 h-4 text-stone-400 shrink-0" />
@@ -291,6 +350,44 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               }`}
             >
               {f.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Sector / Category Quick Filter */}
+        <div
+          data-testid="scanner-sector-bar"
+          className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+        >
+          <span className="text-[11px] text-stone-500 font-medium whitespace-nowrap shrink-0 mr-1">
+            {t('Nhóm ngành:', 'Sector:')}
+          </span>
+          {(
+            [
+              { id: 'ALL', label: t('Tất cả ngành', 'All Sectors') },
+              { id: 'MAJOR', label: 'Top Bluechip' },
+              { id: 'LAYER1', label: 'Layer 1' },
+              { id: 'LAYER2', label: 'Layer 2' },
+              { id: 'DEFI', label: 'DeFi' },
+              { id: 'AI', label: 'AI & DePIN' },
+              { id: 'MEME', label: 'Meme' },
+              { id: 'RWA', label: 'RWA' },
+              { id: 'GAMING', label: 'Gaming' },
+              { id: 'INFRA', label: 'Infra' },
+            ] as const
+          ).map((sec) => (
+            <button
+              key={sec.id}
+              type="button"
+              data-testid={`scanner-sector-${sec.id}`}
+              onClick={() => setSectorFilter(sec.id)}
+              className={`px-2.5 py-1.5 text-[11px] font-medium rounded-md whitespace-nowrap shrink-0 transition-colors min-h-[32px] ${
+                sectorFilter === sec.id
+                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45'
+                  : 'bg-[#0A0908] text-stone-400 border border-stone-800 hover:text-stone-200'
+              }`}
+            >
+              {sec.label}
             </button>
           ))}
         </div>

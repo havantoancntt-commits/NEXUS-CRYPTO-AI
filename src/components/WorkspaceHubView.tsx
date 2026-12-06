@@ -53,6 +53,7 @@ import {
 import { useLocale } from '../i18n/LocaleContext';
 import { BrowserPushPermission } from '../utils/notifications';
 import { AuthUserProfile } from './AuthSecurityModal';
+import { CoinSearchPicker } from './CoinSearchPicker';
 import { GovernanceExecutionPanel } from './GovernanceExecutionPanel';
 import { PaperOrderDraft, PaperTradingView } from './PaperTradingView';
 import { PortfolioAllocationChart } from './PortfolioAllocationChart';
@@ -869,12 +870,13 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
             )}
 
             <form onSubmit={handleAddPos} className="grid grid-cols-2 sm:grid-cols-7 gap-2 text-xs">
-              <input
-                aria-label={t('Mã coin', 'Symbol')}
-                value={newSym}
-                onChange={(e) => setNewSym(e.target.value)}
-                placeholder="BTCUSDT"
-                className="rounded-lg border border-stone-700 bg-[#0A0908] px-2.5 py-2 text-stone-100 min-h-[40px]"
+              <CoinSearchPicker
+                compact
+                testId="portfolio-symbol-picker"
+                value={newSym || 'BTCUSDT'}
+                onChange={(sym) => setNewSym(sym)}
+                scannerRows={scannerRows}
+                priceMap={priceMap}
               />
               <select
                 aria-label={t('Chiều vị thế', 'Position Side')}

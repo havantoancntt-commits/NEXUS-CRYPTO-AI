@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   Activity,
@@ -34,12 +34,15 @@ const WorkspaceHubView = lazy(() =>
 import { useLocale } from './i18n/LocaleContext';
 import { computePaperAccountSummary, PaperAccountSummary } from './engine/paperTrading';
 import { PortfolioRiskSummary } from './engine/portfolio';
+import { EarlyAlphaLiveTickOverlay } from './engine/earlyAlpha';
 import {
   AlertEvent,
   AnalysisMode,
   DataQualityReport,
   DataSourceHealth,
   DebateSession,
+  DebateStreamEvent,
+  EarlyAlphaSnapshot,
   GlobalMarketOverview,
   MacroContextSummary,
   MarketRegimeResult,
@@ -61,7 +64,37 @@ import {
   playAlertChime,
   requestBrowserNotificationPermission,
 } from './utils/notifications';
-import { fetchJsonSafe, setAccessTokenGetter, setUnauthorizedHandler } from './utils/api';
+import {
+  bumpAuthSessionEpoch,
+  fetchJsonSafe,
+  humanizeApiErrorMessage,
+  isBackendCircuitOpen,
+  noteBackendProxyUnavailable,
+  postSseStream,
+  resetBackendCircuitBreaker,
+  setAccessTokenGetter,
+  setUnauthorizedHandler,
+  updateRealtimeStreamTelemetry,
+} from './utils/api';
+import {
+  DirectMarketWebSocketController,
+  DirectTickUpdate,
+  fetchDirectMultiExchangeTickers,
+} from './utils/directMarketFallback';
+import { computeAdaptivePollMs, computeJitteredBackoffMs } from './utils/syncCore';
+import {
+  broadcastLiveTicks,
+  readSyncSnapshot,
+  subscribeCrossTabSync,
+} from './utils/syncStore';
+import { subscribeStreamLeadership } from './utils/tabLeaderSync';
+import {
+  useNetworkHint,
+  useOnlineStatus,
+  usePageVisibility,
+  useSyncTelemetry,
+} from './hooks/usePWAInstall';
+import { useSmartEarlyWarnings } from './hooks/useSmartEarlyWarnings';
 
 type PrimaryTab = 'overview' | 'scanner' | 'signals' | 'agents' | 'workspace';
 
@@ -128,8 +161,12 @@ export default function App() {
   }, [soundEnabled]);
 
   const [dataQuality, setDataQuality] = useState<DataQualityReport | null>(null);
+  const [earlyAlpha, setEarlyAlpha] = useState<EarlyAlphaSnapshot | null>(null);
+  const [liveTicksMap, setLiveTicksMap] = useState<Record<string, EarlyAlphaLiveTickOverlay>>({});
   const [sourcesHealth, setSourcesHealth] = useState<DataSourceHealth[]>([]);
   const [sseConnected, setSseConnected] = useState(false);
+  const [isStreamLeader, setIsStreamLeader] = useState(true);
+  const [debateStreamProgress, setDebateStreamProgress] = useState<DebateStreamEvent | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -143,13 +180,23 @@ export default function App() {
   const [scannerSubTab, setScannerSubTab] = useState<'table' | 'heatmap'>('table');
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const accessTokenRef = useRef<string | null>(null);
+  const isAuthenticatedRef = useRef(false);
   const [authInfo, setAuthInfo] = useState<AuthBootstrapInfo | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const hasLoadedOnceRef = useRef(false);
 
+  const isOnline = useOnlineStatus();
+  const isVisible = usePageVisibility();
+  const networkHint = useNetworkHint();
+  const syncTelemetry = useSyncTelemetry();
+
   useEffect(() => {
     accessTokenRef.current = accessToken;
   }, [accessToken]);
+
+  useEffect(() => {
+    isAuthenticatedRef.current = Boolean(authInfo?.authenticated);
+  }, [authInfo?.authenticated]);
 
   useEffect(() => {
     setAccessTokenGetter(() => accessTokenRef.current);
@@ -180,80 +227,276 @@ export default function App() {
     if (soundEnabledRef.current) {
       playAlertChime();
     }
-    for (const al of incoming) {
+    for (const al of incoming.slice(0, 2)) {
       void dispatchBrowserPushNotification(al);
     }
     setPushToasts((prev) => {
       const existingIds = new Set(prev.map((x) => x.id));
-      const fresh = incoming.filter((x) => !existingIds.has(x.id));
-      return [...fresh, ...prev].slice(0, 4);
+      const existingPairs = new Set(prev.map((x) => `${x.symbol}:${x.type}`));
+      const fresh = incoming.filter(
+        (x) => !existingIds.has(x.id) && !existingPairs.has(`${x.symbol}:${x.type}`)
+      );
+      return [...fresh, ...prev].slice(0, 2);
     });
-    for (const al of incoming) {
+    for (const al of incoming.slice(0, 2)) {
       setTimeout(() => {
         setPushToasts((prev) => prev.filter((x) => x.id !== al.id));
-      }, 9000);
+      }, 5500);
     }
   }, []);
 
+  const {
+    smartSnapshot,
+    tickBuffers,
+    earlyAlerts,
+    preferences: smartPreferences,
+    updatePreferences: updateSmartPreferences,
+    ackEarlyAlert,
+    deleteEarlyAlert,
+    clearReadEarlyAlerts,
+  } = useSmartEarlyWarnings({
+    scannerRows,
+    btcTicker,
+    liveTicksMap,
+    sourcesHealth,
+    onTriggerPushAlerts: enqueuePushAlerts,
+  });
+
+  const combinedAlerts = useMemo(() => {
+    const map = new Map<string, AlertEvent>();
+    for (const al of earlyAlerts) map.set(al.id, al);
+    for (const al of alerts) {
+      if (!map.has(al.id)) map.set(al.id, al);
+    }
+    return Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
+  }, [earlyAlerts, alerts]);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const applyBootstrapPayload = useCallback((data: any, isCachedHydration = false) => {
+    if (!data || !data.overview) return;
+    const ov = data.overview;
+    setBtcTicker(ov.btcTicker || null);
+    setEthTicker(ov.ethTicker || null);
+    setGlobal(ov.global || null);
+    setRegime(ov.regime || null);
+    setDataQuality(ov.dataQuality || null);
+    if (ov.earlyAlpha) setEarlyAlpha(ov.earlyAlpha);
+    setAdvancingPct(ov.advancingPct ?? 50);
+    setTickersCount(ov.tickersCount ?? 0);
+    setScannerRows(ov.scannerRows || []);
+
+    if (Array.isArray(data.signals)) setSignals(data.signals);
+    if (data.stats !== undefined) setSignalStats(data.stats || null);
+    if (Array.isArray(data.debates)) setDebates(data.debates);
+    if (Array.isArray(data.news)) setNews(data.news);
+    if (data.macro !== undefined) {
+      setMacro(data.macro || null);
+    }
+    if (data.portfolio) {
+      setPositions(data.portfolio.positions || []);
+      setAccountEquityUsd(data.portfolio.accountEquityUsd || 10000);
+      setPriceMap(data.portfolio.priceMap || {});
+      setRiskSummary(data.portfolio.riskSummary || null);
+    }
+    if (data.paperTrading) {
+      setPaperAccount(data.paperTrading.account);
+      setPaperSummary(data.paperTrading.summary);
+    }
+    if (Array.isArray(data.priceAlertRules)) {
+      setPriceAlertRules(data.priceAlertRules);
+    }
+    if (Array.isArray(data.alerts)) setAlerts(data.alerts);
+    const nextSources = data.sourcesHealth || ov.dataQuality?.sourcesHealth;
+    if (Array.isArray(nextSources) && nextSources.length > 0) {
+      setSourcesHealth(nextSources);
+    }
+    if (data.authStatus && !isCachedHydration) {
+      isAuthenticatedRef.current = Boolean(data.authStatus.authenticated);
+      setAuthInfo(data.authStatus);
+    }
+    if ((ov.tickersCount ?? 0) > 0 || (ov.scannerRows?.length ?? 0) > 0) {
+      hasLoadedOnceRef.current = true;
+    }
+    setBannerError(null);
+  }, []);
+
+  const applyLiveTicksBatch = useCallback(
+    (
+      ticks?: Record<
+        string,
+        {
+          price: number;
+          priceChange24hPct: number;
+          volumeQuote: number;
+          crossExchangeSpreadBps?: number;
+          consensusSources?: number;
+          leadVenue?: 'Binance' | 'Bybit' | 'OKX' | null;
+          velocity1mPct?: number | null;
+          venuePrices?: Partial<Record<'Binance' | 'Bybit' | 'OKX', number>>;
+        }
+      >,
+      streamHealth?: DataSourceHealth
+    ) => {
+      if (ticks) {
+        const now = Date.now();
+        setLiveTicksMap((prev) => {
+          const next = { ...prev };
+          for (const [sym, tk] of Object.entries(ticks)) {
+            if (!tk || !Number.isFinite(tk.price) || tk.price <= 0) continue;
+            next[sym] = {
+              price: tk.price,
+              velocity1mPct: tk.velocity1mPct ?? prev[sym]?.velocity1mPct ?? null,
+              leadVenue: tk.leadVenue ?? prev[sym]?.leadVenue ?? null,
+              consensusSources: tk.consensusSources ?? prev[sym]?.consensusSources,
+              crossExchangeSpreadBps:
+                tk.crossExchangeSpreadBps ?? prev[sym]?.crossExchangeSpreadBps,
+              venuePrices: tk.venuePrices ?? prev[sym]?.venuePrices,
+              updatedAt: now,
+            };
+          }
+          return next;
+        });
+
+        if (ticks.BTCUSDT && ticks.BTCUSDT.price > 0) {
+          hasLoadedOnceRef.current = true;
+          setLoading(false);
+          setBannerError(null);
+          setBtcTicker((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  price: ticks.BTCUSDT.price,
+                  priceChange24hPct: ticks.BTCUSDT.priceChange24hPct,
+                  volume24hQuote: Math.max(prev.volume24hQuote, ticks.BTCUSDT.volumeQuote),
+                  consensusSources: ticks.BTCUSDT.consensusSources ?? prev.consensusSources,
+                  crossExchangeSpreadBps:
+                    ticks.BTCUSDT.crossExchangeSpreadBps ?? prev.crossExchangeSpreadBps,
+                  venuePrices: ticks.BTCUSDT.venuePrices ?? prev.venuePrices,
+                }
+              : {
+                  symbol: 'BTCUSDT',
+                  baseAsset: 'BTC',
+                  quoteAsset: 'USDT',
+                  exchange: streamHealth?.name || 'Live Stream',
+                  marketType: 'SPOT',
+                  receiveTimestamp: now,
+                  sourceTimestamp: now,
+                  price: ticks.BTCUSDT.price,
+                  priceChange24hPct: ticks.BTCUSDT.priceChange24hPct,
+                  high24h: ticks.BTCUSDT.price,
+                  low24h: ticks.BTCUSDT.price,
+                  volume24hQuote: ticks.BTCUSDT.volumeQuote,
+                  volume24hBase:
+                    ticks.BTCUSDT.price > 0 ? ticks.BTCUSDT.volumeQuote / ticks.BTCUSDT.price : 0,
+                  consensusSources: ticks.BTCUSDT.consensusSources,
+                  crossExchangeSpreadBps: ticks.BTCUSDT.crossExchangeSpreadBps,
+                  venuePrices: ticks.BTCUSDT.venuePrices,
+                }
+          );
+        }
+        if (ticks.ETHUSDT && ticks.ETHUSDT.price > 0) {
+          setEthTicker((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  price: ticks.ETHUSDT.price,
+                  priceChange24hPct: ticks.ETHUSDT.priceChange24hPct,
+                  volume24hQuote: Math.max(prev.volume24hQuote, ticks.ETHUSDT.volumeQuote),
+                  consensusSources: ticks.ETHUSDT.consensusSources ?? prev.consensusSources,
+                  crossExchangeSpreadBps:
+                    ticks.ETHUSDT.crossExchangeSpreadBps ?? prev.crossExchangeSpreadBps,
+                  venuePrices: ticks.ETHUSDT.venuePrices ?? prev.venuePrices,
+                }
+              : {
+                  symbol: 'ETHUSDT',
+                  baseAsset: 'ETH',
+                  quoteAsset: 'USDT',
+                  exchange: streamHealth?.name || 'Live Stream',
+                  marketType: 'SPOT',
+                  receiveTimestamp: now,
+                  sourceTimestamp: now,
+                  price: ticks.ETHUSDT.price,
+                  priceChange24hPct: ticks.ETHUSDT.priceChange24hPct,
+                  high24h: ticks.ETHUSDT.price,
+                  low24h: ticks.ETHUSDT.price,
+                  volume24hQuote: ticks.ETHUSDT.volumeQuote,
+                  volume24hBase:
+                    ticks.ETHUSDT.price > 0 ? ticks.ETHUSDT.volumeQuote / ticks.ETHUSDT.price : 0,
+                  consensusSources: ticks.ETHUSDT.consensusSources,
+                  crossExchangeSpreadBps: ticks.ETHUSDT.crossExchangeSpreadBps,
+                  venuePrices: ticks.ETHUSDT.venuePrices,
+                }
+          );
+        }
+        setScannerRows((prev) =>
+          prev.map((row) => {
+            const tk = ticks[row.ticker.symbol];
+            if (!tk) return row;
+            return {
+              ...row,
+              ticker: {
+                ...row.ticker,
+                price: tk.price,
+                priceChange24hPct: tk.priceChange24hPct,
+                high24h: Math.max(row.ticker.high24h, tk.price),
+                low24h: row.ticker.low24h > 0 ? Math.min(row.ticker.low24h, tk.price) : tk.price,
+                volume24hQuote: Math.max(row.ticker.volume24hQuote, tk.volumeQuote),
+                consensusSources: tk.consensusSources ?? row.ticker.consensusSources,
+                crossExchangeSpreadBps:
+                  tk.crossExchangeSpreadBps ?? row.ticker.crossExchangeSpreadBps,
+                venuePrices: tk.venuePrices ?? row.ticker.venuePrices,
+              },
+            };
+          })
+        );
+        setPriceMap((prev) => {
+          const next = { ...prev };
+          for (const [sym, tk] of Object.entries(ticks)) {
+            next[sym] = tk.price;
+          }
+          return next;
+        });
+      }
+      if (streamHealth) {
+        setSourcesHealth((prev) => {
+          const idx = prev.findIndex((s) => s.id === streamHealth.id);
+          if (idx === -1) return [streamHealth, ...prev];
+          const copy = [...prev];
+          copy[idx] = streamHealth;
+          return copy;
+        });
+      }
+    },
+    []
+  );
+
   const loadAll = useCallback(async (isManual = false) => {
-    if (isManual) setRefreshing(true);
+    if (isManual) {
+      setRefreshing(true);
+      resetBackendCircuitBreaker();
+    }
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const data = await fetchJsonSafe<any>(
-        '/api/bootstrap',
+        `/api/bootstrap${isManual ? '?refresh=1' : ''}`,
         undefined,
         'Không thể tải dữ liệu thị trường từ máy chủ'
       );
-      const ov = data.overview;
-      setBtcTicker(ov.btcTicker || null);
-      setEthTicker(ov.ethTicker || null);
-      setGlobal(ov.global || null);
-      setRegime(ov.regime || null);
-      setDataQuality(ov.dataQuality || null);
-      setAdvancingPct(ov.advancingPct ?? 50);
-      setTickersCount(ov.tickersCount ?? 0);
-      setScannerRows(ov.scannerRows || []);
-
-      setSignals(data.signals || []);
-      setSignalStats(data.stats || null);
-      setDebates(data.debates || []);
-      setNews(data.news || []);
-      if (data.macro !== undefined) {
-        setMacro(data.macro || null);
-      }
-      if (data.portfolio) {
-        setPositions(data.portfolio.positions || []);
-        setAccountEquityUsd(data.portfolio.accountEquityUsd || 10000);
-        setPriceMap(data.portfolio.priceMap || {});
-        setRiskSummary(data.portfolio.riskSummary || null);
-      }
-      if (data.paperTrading) {
-        setPaperAccount(data.paperTrading.account);
-        setPaperSummary(data.paperTrading.summary);
-      }
-      if (Array.isArray(data.priceAlertRules)) {
-        setPriceAlertRules(data.priceAlertRules);
-      }
-      setAlerts(data.alerts || []);
-      setSourcesHealth(data.sourcesHealth || ov.dataQuality?.sourcesHealth || []);
-      if (data.authStatus) {
-        setAuthInfo(data.authStatus);
-      }
-      hasLoadedOnceRef.current = true;
-      setBannerError(null);
+      applyBootstrapPayload(data, false);
     } catch (err) {
       // During silent background polling when live UI data is already present, avoid flashing transient proxy errors
       if (isManual || !hasLoadedOnceRef.current) {
-        setBannerError(err instanceof Error ? err.message : 'Lỗi kết nối máy chủ');
+        const rawMsg = err instanceof Error ? err.message : 'Lỗi kết nối máy chủ';
+        setBannerError(humanizeApiErrorMessage(rawMsg, 0, 'Không thể tải dữ liệu thị trường'));
       }
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [applyBootstrapPayload]);
 
   const refreshPrivateAccountState = useCallback(async () => {
-    if (!accessTokenRef.current) return;
+    if (!accessTokenRef.current && !isAuthenticatedRef.current) return;
     try {
       const [paperRes, alertsRes, rulesRes] = await Promise.all([
         fetchJsonSafe<{ account: PaperAccountState; summary: PaperAccountSummary }>('/api/paper-trading'),
@@ -274,12 +517,15 @@ export default function App() {
   const handleAuthenticated = useCallback(
     (payload: { user: AuthUserProfile; token: string; adminClaimed: boolean }) => {
       accessTokenRef.current = payload.token;
+      isAuthenticatedRef.current = true;
       setAccessToken(payload.token);
+      bumpAuthSessionEpoch();
       setAuthInfo((prev) => ({
         authenticated: true,
         user: payload.user,
         adminClaimed: payload.adminClaimed,
         envPasscodeConfigured: prev?.envPasscodeConfigured ?? false,
+        authTransport: 'bearer',
         storage: prev?.storage,
       }));
       void loadAll(false);
@@ -287,14 +533,39 @@ export default function App() {
     [loadAll]
   );
 
+  const handlePasswordRotated = useCallback(
+    (payload: { user: AuthUserProfile; token: string }) => {
+      accessTokenRef.current = payload.token;
+      isAuthenticatedRef.current = true;
+      setAccessToken(payload.token);
+      bumpAuthSessionEpoch();
+      setAuthInfo((prev) =>
+        prev
+          ? { ...prev, authenticated: true, user: payload.user, activeSessionsCount: 1 }
+          : {
+              authenticated: true,
+              user: payload.user,
+              adminClaimed: true,
+              envPasscodeConfigured: false,
+              activeSessionsCount: 1,
+            }
+      );
+    },
+    []
+  );
+
   const handleLoggedOut = useCallback(() => {
     accessTokenRef.current = null;
+    isAuthenticatedRef.current = false;
     setAccessToken(null);
+    bumpAuthSessionEpoch();
     setAuthInfo((prev) => ({
       authenticated: false,
       user: null,
       adminClaimed: prev?.adminClaimed ?? true,
       envPasscodeConfigured: prev?.envPasscodeConfigured ?? false,
+      authTransport: null,
+      activeSessionsCount: 0,
       storage: prev?.storage,
     }));
     setPositions([]);
@@ -311,12 +582,13 @@ export default function App() {
   const checkHealthStatus = useCallback(async () => {
     setCheckingHealth(true);
     try {
+      resetBackendCircuitBreaker();
       const health = await fetchJsonSafe<{ sourcesHealth?: DataSourceHealth[] }>(
         '/api/health',
         undefined,
         'Không thể kiểm tra sức khỏe nguồn dữ liệu'
       );
-      if (Array.isArray(health.sourcesHealth)) {
+      if (Array.isArray(health.sourcesHealth) && health.sourcesHealth.length > 0) {
         setSourcesHealth(health.sourcesHealth);
       }
     } catch {
@@ -326,25 +598,241 @@ export default function App() {
     }
   }, []);
 
+  // 1. Instant IndexedDB SWR Hydration + Cross-Tab BroadcastChannel Sync
   useEffect(() => {
-    loadAll(false);
-    const timer = setInterval(() => loadAll(false), 45_000);
-    const healthTimer = setInterval(() => void checkHealthStatus(), 30_000);
+    let active = true;
+    void readSyncSnapshot('/api/bootstrap', 24 * 3_600_000).then((snap) => {
+      if (!active || !snap?.data) return;
+      applyBootstrapPayload(snap.data, true);
+      setLoading(false);
+    });
 
-    // Real-time Server-Sent Events stream for sub-second WebSocket ticks
+    const unsubCrossTab = subscribeCrossTabSync((msg) => {
+      if (msg.type === 'SNAPSHOT_UPDATED' && msg.key === '/api/bootstrap') {
+        applyBootstrapPayload(msg.data, true);
+        setLoading(false);
+      } else if (msg.type === 'LIVE_TICKS') {
+        applyLiveTicksBatch(msg.ticks);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubCrossTab();
+    };
+  }, [applyBootstrapPayload, applyLiveTicksBatch]);
+
+  // 2. Visibility + Network-Adaptive Bootstrap, Health Sync & PWA Wake-Up Scheduler
+  useEffect(() => {
+    const onWakeOrOnline = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      resetBackendCircuitBreaker();
+      void loadAll(false);
+      void checkHealthStatus();
+    };
+    window.addEventListener('online', onWakeOrOnline);
+    window.addEventListener('pageshow', onWakeOrOnline);
+
+    void loadAll(false);
+    const streamActive = syncTelemetry.sseConnected || syncTelemetry.directWsConnected;
+    const bootstrapDelay = computeAdaptivePollMs({
+      baseIntervalMs: 45_000,
+      isVisible,
+      isOnline,
+      streamConnected: streamActive,
+      saveData: networkHint.saveData,
+      effectiveType: networkHint.effectiveType,
+    });
+    const healthDelay = computeAdaptivePollMs({
+      baseIntervalMs: 35_000,
+      isVisible,
+      isOnline,
+      streamConnected: streamActive,
+      saveData: networkHint.saveData,
+      effectiveType: networkHint.effectiveType,
+    });
+
+    const bootTimer = bootstrapDelay ? setInterval(() => void loadAll(false), bootstrapDelay) : null;
+    const healthTimer = healthDelay ? setInterval(() => void checkHealthStatus(), healthDelay) : null;
+
+    return () => {
+      window.removeEventListener('online', onWakeOrOnline);
+      window.removeEventListener('pageshow', onWakeOrOnline);
+      if (bootTimer) clearInterval(bootTimer);
+      if (healthTimer) clearInterval(healthTimer);
+    };
+  }, [
+    loadAll,
+    checkHealthStatus,
+    isVisible,
+    isOnline,
+    syncTelemetry.sseConnected,
+    syncTelemetry.directWsConnected,
+    networkHint.saveData,
+    networkHint.effectiveType,
+  ]);
+
+  // 2.5 Web Locks API Cross-Tab Stream Leader Election (prevents duplicate SSE/WS across multiple open PWA tabs)
+  useEffect(() => {
+    if (!isOnline || !isVisible) {
+      setIsStreamLeader(false);
+      return;
+    }
+    const sub = subscribeStreamLeadership('nexus-stream-leader-v1', setIsStreamLeader);
+    return () => {
+      sub.release();
+    };
+  }, [isOnline, isVisible]);
+
+  // 3. Real-Time Multi-Layer Transport: Backend SSE -> 3s Hang Watchdog -> Multi-Exchange Direct WS -> REST Tick Backup
+  useEffect(() => {
+    if (!isOnline || !isVisible || !isStreamLeader) {
+      setSseConnected(false);
+      updateRealtimeStreamTelemetry({ sseConnected: false, directWsConnected: false });
+      return;
+    }
+
+    let disposed = false;
     let es: EventSource | null = null;
-    if (typeof EventSource !== 'undefined') {
+    let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let sseWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+    let sseStallTimer: ReturnType<typeof setTimeout> | null = null;
+    let restTickPollTimer: ReturnType<typeof setInterval> | null = null;
+    let sseFailures = 0;
+    let sseHasDeliveredFrame = false;
+    let directWsActive = false;
+
+    const clearSseTimers = () => {
+      if (sseWatchdogTimer) {
+        clearTimeout(sseWatchdogTimer);
+        sseWatchdogTimer = null;
+      }
+      if (sseStallTimer) {
+        clearTimeout(sseStallTimer);
+        sseStallTimer = null;
+      }
+    };
+
+    const directWs = new DirectMarketWebSocketController(
+      (ticks, streamHealth) => {
+        if (disposed) return;
+        applyLiveTicksBatch(ticks, streamHealth);
+        broadcastLiveTicks(ticks);
+      },
+      (connected) => {
+        if (disposed) return;
+        directWsActive = connected;
+        updateRealtimeStreamTelemetry({ directWsConnected: connected });
+      }
+    );
+
+    const scheduleSseRetry = () => {
+      if (disposed || sseReconnectTimer) return;
+      const retryMs = computeJitteredBackoffMs(sseFailures, 15_000, 90_000);
+      sseReconnectTimer = setTimeout(() => {
+        sseReconnectTimer = null;
+        openSse();
+      }, retryMs);
+    };
+
+    const failOverToDirectWs = (reason: 'hang' | 'error' | 'circuit' | 'stall') => {
+      if (disposed) return;
+      sseHasDeliveredFrame = false;
+      setSseConnected(false);
+      updateRealtimeStreamTelemetry({ sseConnected: false });
+      directWs.start();
+      if (reason === 'error' || reason === 'stall') {
+        noteBackendProxyUnavailable(false);
+      }
+    };
+
+    const armSseStallWatchdog = () => {
+      if (sseStallTimer) clearTimeout(sseStallTimer);
+      sseStallTimer = setTimeout(() => {
+        if (disposed) return;
+        if (es) {
+          try {
+            es.close();
+          } catch {
+            // Ignore
+          }
+          es = null;
+        }
+        sseFailures += 1;
+        failOverToDirectWs('stall');
+        scheduleSseRetry();
+      }, 20_000);
+    };
+
+    const openSse = () => {
+      if (disposed || typeof EventSource === 'undefined') {
+        directWs.start();
+        return;
+      }
+      clearSseTimers();
+      if (es) {
+        try {
+          es.close();
+        } catch {
+          // Ignore
+        }
+        es = null;
+      }
+
+      // If REST bootstrap already hit a 404/proxy outage, engage Edge WS immediately without waiting 3s
+      if (isBackendCircuitOpen()) {
+        failOverToDirectWs('circuit');
+      }
+
+      sseHasDeliveredFrame = false;
       es = new EventSource('/api/stream/market');
+
+      // Watchdog: if SSE hangs in CONNECTING or delivers zero frames within 3s on mobile/PWA, start Direct WS right away
+      sseWatchdogTimer = setTimeout(() => {
+        if (disposed || sseHasDeliveredFrame) return;
+        failOverToDirectWs('hang');
+      }, 3_000);
+
       es.onopen = () => {
-        setSseConnected(true);
+        if (disposed) return;
+        sseFailures = 0;
+        armSseStallWatchdog();
       };
+
       es.onerror = () => {
-        if (es?.readyState === EventSource.CLOSED) {
-          setSseConnected(false);
+        if (disposed) return;
+        sseFailures += 1;
+        clearSseTimers();
+        failOverToDirectWs('error');
+
+        if (es && (sseFailures >= 2 || es.readyState === EventSource.CLOSED || isBackendCircuitOpen())) {
+          try {
+            es.close();
+          } catch {
+            // Ignore
+          }
+          es = null;
+          scheduleSseRetry();
         }
       };
+
       es.onmessage = (ev) => {
+        if (disposed) return;
+        sseFailures = 0;
+        sseHasDeliveredFrame = true;
+        if (sseWatchdogTimer) {
+          clearTimeout(sseWatchdogTimer);
+          sseWatchdogTimer = null;
+        }
+        armSseStallWatchdog();
+        directWs.stop();
+        directWsActive = false;
         setSseConnected(true);
+        updateRealtimeStreamTelemetry({
+          sseConnected: true,
+          directWsConnected: false,
+          backendReachable: true,
+        });
         try {
           const payload = JSON.parse(ev.data) as {
             ticks?: Record<string, { price: number; priceChange24hPct: number; volumeQuote: number }>;
@@ -357,65 +845,9 @@ export default function App() {
             newAlerts?: AlertEvent[];
             privateStateDirty?: boolean;
           };
-          const ticks = payload.ticks;
-          if (ticks) {
-            if (ticks.BTCUSDT) {
-              setBtcTicker((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      price: ticks.BTCUSDT.price,
-                      priceChange24hPct: ticks.BTCUSDT.priceChange24hPct,
-                      volume24hQuote: Math.max(prev.volume24hQuote, ticks.BTCUSDT.volumeQuote),
-                    }
-                  : prev
-              );
-            }
-            if (ticks.ETHUSDT) {
-              setEthTicker((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      price: ticks.ETHUSDT.price,
-                      priceChange24hPct: ticks.ETHUSDT.priceChange24hPct,
-                      volume24hQuote: Math.max(prev.volume24hQuote, ticks.ETHUSDT.volumeQuote),
-                    }
-                  : prev
-              );
-            }
-            setScannerRows((prev) =>
-              prev.map((row) => {
-                const t = ticks[row.ticker.symbol];
-                if (!t) return row;
-                return {
-                  ...row,
-                  ticker: {
-                    ...row.ticker,
-                    price: t.price,
-                    priceChange24hPct: t.priceChange24hPct,
-                    high24h: Math.max(row.ticker.high24h, t.price),
-                    low24h: row.ticker.low24h > 0 ? Math.min(row.ticker.low24h, t.price) : t.price,
-                    volume24hQuote: Math.max(row.ticker.volume24hQuote, t.volumeQuote),
-                  },
-                };
-              })
-            );
-            setPriceMap((prev) => {
-              const next = { ...prev };
-              for (const [sym, t] of Object.entries(ticks)) {
-                next[sym] = t.price;
-              }
-              return next;
-            });
-          }
-          if (payload.streamHealth) {
-            setSourcesHealth((prev) => {
-              const idx = prev.findIndex((s) => s.id === payload.streamHealth!.id);
-              if (idx === -1) return [payload.streamHealth!, ...prev];
-              const copy = [...prev];
-              copy[idx] = payload.streamHealth!;
-              return copy;
-            });
+          applyLiveTicksBatch(payload.ticks, payload.streamHealth);
+          if (payload.ticks && Object.keys(payload.ticks).length > 0) {
+            broadcastLiveTicks(payload.ticks);
           }
           if (payload.signals) setSignals(payload.signals);
           if (payload.stats) setSignalStats(payload.stats);
@@ -430,23 +862,70 @@ export default function App() {
             setAlerts(payload.alerts);
           }
           if (payload.newAlerts && payload.newAlerts.length > 0) {
-            enqueuePushAlerts(payload.newAlerts);
+            const actionableToasts = payload.newAlerts.filter(
+              (a) => a.type !== 'EARLY_WARNING' && a.type !== 'LIQUIDITY_ANOMALY'
+            );
+            if (actionableToasts.length > 0) {
+              enqueuePushAlerts(actionableToasts);
+            }
           }
-          if (payload.privateStateDirty && accessTokenRef.current) {
+          if (payload.privateStateDirty && (accessTokenRef.current || isAuthenticatedRef.current)) {
             void refreshPrivateAccountState();
           }
         } catch {
           // Ignore malformed SSE event
         }
       };
-    }
+    };
+
+    const onStreamWake = () => {
+      if (disposed || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+      if (!sseHasDeliveredFrame) {
+        directWs.reconnectNow();
+      }
+    };
+    window.addEventListener('online', onStreamWake);
+    window.addEventListener('pageshow', onStreamWake);
+
+    // Emergency REST tick sync if carrier/corporate firewall blocks both SSE and WebSocket ports
+    restTickPollTimer = setInterval(() => {
+      if (disposed || sseHasDeliveredFrame || directWsActive) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void fetchDirectMultiExchangeTickers()
+        .then(({ tickers, quality }) => {
+          if (disposed || sseHasDeliveredFrame || directWsActive || tickers.length === 0) return;
+          const batch: Record<string, DirectTickUpdate> = {};
+          for (const t of tickers.slice(0, 60)) {
+            batch[t.symbol] = {
+              symbol: t.symbol,
+              price: t.price,
+              priceChange24hPct: t.priceChange24hPct,
+              volumeQuote: t.volume24hQuote,
+            };
+          }
+          applyLiveTicksBatch(batch, quality.sourcesHealth?.[0]);
+          broadcastLiveTicks(batch);
+          updateRealtimeStreamTelemetry({
+            mode: 'DIRECT_EDGE_REST',
+            lastSyncedAt: Date.now(),
+          });
+        })
+        .catch(() => undefined);
+    }, 12_000);
+
+    openSse();
 
     return () => {
-      clearInterval(timer);
-      clearInterval(healthTimer);
-      es?.close();
+      disposed = true;
+      window.removeEventListener('online', onStreamWake);
+      window.removeEventListener('pageshow', onStreamWake);
+      clearSseTimers();
+      if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
+      if (restTickPollTimer) clearInterval(restTickPollTimer);
+      if (es) es.close();
+      directWs.stop();
     };
-  }, [loadAll, checkHealthStatus, enqueuePushAlerts, refreshPrivateAccountState]);
+  }, [isOnline, isVisible, isStreamLeader, applyLiveTicksBatch, enqueuePushAlerts, refreshPrivateAccountState]);
 
   const handleOpenCoin = (symbol: string) => {
     setSelectedCoin(symbol);
@@ -460,7 +939,45 @@ export default function App() {
   ): Promise<DebateSession | null> => {
     setIsAnalyzing(true);
     setBannerError(null);
+    setDebateStreamProgress({
+      phase: 'market_data',
+      stepNumber: 1,
+      totalSteps: 4,
+      labelVi: `Đang khởi tạo luồng phân tích ${symbol} (${timeframe.toUpperCase()})...`,
+      labelEn: `Initializing real-time agent stream for ${symbol} (${timeframe.toUpperCase()})...`,
+    });
     try {
+      let streamedSession: DebateSession | null = null;
+      let streamError: string | null = null;
+
+      const streamRes = await postSseStream<DebateStreamEvent>(
+        '/api/agents/analyze/stream',
+        { symbol, timeframe, mode },
+        (evt) => {
+          setDebateStreamProgress(evt);
+          if (evt.phase === 'complete' && evt.session) {
+            streamedSession = evt.session;
+          } else if (evt.phase === 'error' && evt.error) {
+            streamError = evt.error;
+          }
+        }
+      );
+
+      if (streamError) {
+        throw new Error(streamError);
+      }
+
+      if (streamedSession) {
+        setDebates((prev) => [streamedSession!, ...prev]);
+        await loadAll(false);
+        return streamedSession;
+      }
+
+      // If SSE endpoint returned non-SSE/404 or auth rejection cleanly
+      if (!streamRes.ok && streamRes.status !== 404) {
+        throw new Error(streamRes.message);
+      }
+
       const session = await fetchJsonSafe<DebateSession>(
         '/api/agents/analyze',
         {
@@ -478,6 +995,7 @@ export default function App() {
       return null;
     } finally {
       setIsAnalyzing(false);
+      setDebateStreamProgress(null);
     }
   };
 
@@ -491,6 +1009,10 @@ export default function App() {
   };
 
   const handleAckAlerts = async (id?: string) => {
+    if (!id || id.startsWith('ALT-EW-')) {
+      ackEarlyAlert(id);
+      if (id?.startsWith('ALT-EW-')) return;
+    }
     try {
       const json = await fetchJsonSafe<{ alerts?: AlertEvent[] }>(
         '/api/alerts/ack',
@@ -705,6 +1227,10 @@ export default function App() {
   };
 
   const handleDeleteAlert = async (id: string) => {
+    if (id.startsWith('ALT-EW-')) {
+      deleteEarlyAlert(id);
+      return;
+    }
     try {
       const json = await fetchJsonSafe<{ alerts?: AlertEvent[] }>(
         `/api/alerts/${id}`,
@@ -718,6 +1244,7 @@ export default function App() {
   };
 
   const handleClearReadAlerts = async () => {
+    clearReadEarlyAlerts();
     try {
       const json = await fetchJsonSafe<{ alerts?: AlertEvent[] }>(
         '/api/alerts/clear-read',
@@ -944,6 +1471,8 @@ export default function App() {
       <HealthMonitorBar
         sourcesHealth={sourcesHealth}
         sseConnected={sseConnected}
+        syncMode={syncTelemetry.mode}
+        lastSyncedAt={syncTelemetry.lastSyncedAt}
         isChecking={checkingHealth}
         onCheckHealth={checkHealthStatus}
         onOpenDataWorkspace={() => {
@@ -954,7 +1483,7 @@ export default function App() {
       />
 
       {/* Main Content Container */}
-      <main className="mx-auto max-w-7xl px-4 py-5 space-y-4">
+      <main className="mx-auto max-w-7xl px-4 pt-5 pb-20 space-y-4">
         {bannerError && (
           <div
             role="alert"
@@ -1017,6 +1546,7 @@ export default function App() {
                 <CoinAnalysisView
                   symbol={selectedCoin}
                   livePrice={priceMap[selectedCoin]}
+                  priceMap={priceMap}
                   onBack={() => setSelectedCoin(null)}
                   onRunAgentAnalysis={handleRunAgentAnalysis}
                   isAnalyzing={isAnalyzing}
@@ -1036,6 +1566,16 @@ export default function App() {
                   global={global}
                   regime={regime}
                   dataQuality={dataQuality}
+                  earlyAlpha={earlyAlpha}
+                  smartSnapshot={smartSnapshot}
+                  tickBuffers={tickBuffers}
+                  smartPreferences={smartPreferences}
+                  onUpdateSmartPreferences={updateSmartPreferences}
+                  soundEnabled={soundEnabled}
+                  onToggleSound={() => setSoundEnabled((prev) => !prev)}
+                  onAckAlert={handleAckAlerts}
+                  liveTicks={liveTicksMap}
+                  sourcesHealth={sourcesHealth}
                   advancingPct={advancingPct}
                   tickersCount={tickersCount}
                   scannerRows={scannerRows}
@@ -1044,7 +1584,7 @@ export default function App() {
                   news={news}
                   macro={macro}
                   onMacroUpdated={setMacro}
-                  alerts={alerts}
+                  alerts={combinedAlerts}
                   onOpenCoin={handleOpenCoin}
                   onNavigate={(tab) => setActiveTab(tab)}
                   onOpenHeatmap={() => {
@@ -1159,6 +1699,7 @@ export default function App() {
                     debates={debates}
                     onRunDebate={handleRunAgentAnalysis}
                     isAnalyzing={isAnalyzing}
+                    streamProgress={debateStreamProgress}
                   />
                 </Suspense>
               ) : (
@@ -1170,7 +1711,7 @@ export default function App() {
                     global={global}
                     sourcesHealth={sourcesHealth}
                     news={news}
-                    alerts={alerts}
+                    alerts={combinedAlerts}
                     positions={positions}
                     accountEquityUsd={accountEquityUsd}
                     priceMap={priceMap}
@@ -1303,12 +1844,14 @@ export default function App() {
         open={commandOpen}
         onClose={() => setCommandOpen(false)}
         scannerRows={scannerRows}
+        priceMap={priceMap}
         onExecute={handleCommandAction}
       />
 
       <PushToastStack
         toasts={pushToasts}
         onDismiss={(id) => setPushToasts((prev) => prev.filter((x) => x.id !== id))}
+        onDismissAll={() => setPushToasts([])}
         onOpenCoin={handleOpenCoin}
         onOpenPaperTrade={handleOpenPaperTrade}
       />
@@ -1318,6 +1861,7 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
         authInfo={authInfo}
         onAuthenticated={handleAuthenticated}
+        onPasswordRotated={handlePasswordRotated}
         onLoggedOut={handleLoggedOut}
       />
 

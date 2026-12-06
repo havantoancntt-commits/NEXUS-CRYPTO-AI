@@ -7,6 +7,7 @@ import {
   Search,
   TrendingDown,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import {
   applyLiveTicksToHeatmapCoins,
@@ -83,7 +84,9 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
   useEffect(() => {
     void loadHeatmap(false);
     const timer = setInterval(() => {
-      void loadHeatmap(false);
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void loadHeatmap(false);
+      }
     }, 60_000);
     return () => clearInterval(timer);
   }, [loadHeatmap]);
@@ -434,9 +437,19 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={t('Lọc coin theo mã hoặc tên (BTC, SOL, SUI...)', 'Filter by ticker or name (BTC, SOL, SUI...)')}
-                className="w-full rounded-lg border border-stone-700 bg-[#0A0908] pl-9 pr-3 py-2 text-xs text-stone-100 placeholder:text-stone-500 focus:border-amber-500 focus:outline-none min-h-[38px]"
+                placeholder={t('Tìm theo mã, tên, alias (SOL, Ripple, AI, Vàng...)', 'Filter by ticker, name, alias (SOL, Ripple, AI...)')}
+                className="w-full rounded-lg border border-stone-700 bg-[#0A0908] pl-9 pr-8 py-2 text-xs text-stone-100 placeholder:text-stone-500 focus:border-amber-500 focus:outline-none min-h-[38px]"
               />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label={t('Xóa lọc bản đồ nhiệt', 'Clear heatmap filter')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-stone-400 hover:text-stone-100"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-1 overflow-x-auto max-w-full rounded-lg border border-stone-800 bg-[#0A0908] p-1">

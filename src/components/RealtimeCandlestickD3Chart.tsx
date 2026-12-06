@@ -20,12 +20,15 @@ import {
   detectUnmitigatedFVGs,
   formatChartAxisPrice,
 } from '../engine/candlestick';
+import { clampAxisBadgeY, formatCandleCountdown } from '../engine/chartLiveOverlay';
 import { calcEMA } from '../engine/quant';
 import { DataQualityReport, MarketTicker, OHLCV, ScannerRow, Timeframe } from '../engine/types';
+import { useOnlineStatus, usePageVisibility } from '../hooks/usePWAInstall';
 import { useLocale } from '../i18n/LocaleContext';
-import { fetchJsonSafe } from '../utils/api';
+import { fetchJsonSafe, humanizeApiErrorMessage } from '../utils/api';
 import { formatPct, formatPrice } from '../utils/format';
 import { PriceFlashValue } from './PriceFlashValue';
+import { CoinSearchPicker } from './CoinSearchPicker';
 
 interface KlinesResponse {
   symbol: string;
@@ -75,6 +78,8 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
   onOpenCoin,
 }) => {
   const { locale, t, fmtFullDateTime } = useLocale();
+  const isOnline = useOnlineStatus();
+  const isVisible = usePageVisibility();
 
   const [selectedSymbol, setSelectedSymbol] = useState<string>('BTCUSDT');
   const [timeframe, setTimeframe] = useState<Timeframe>('15m');
@@ -99,9 +104,15 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [chartWidth, setChartWidth] = useState<number>(880);
+  const lastRetryAtRef = useRef<number>(0);
 
-  const loadKlines = useCallback(async (sym: string, tf: Timeframe) => {
-    setLoading(true);
+  const hasCandlesRef = useRef(false);
+  useEffect(() => {
+    hasCandlesRef.current = rawCandles.length > 0;
+  }, [rawCandles.length]);
+
+  const loadKlines = useCallback(async (sym: string, tf: Timeframe, silent = false) => {
+    if (!silent && !hasCandlesRef.current) setLoading(true);
     setError(null);
     try {
       const res = await fetchJsonSafe<KlinesResponse>(
@@ -112,19 +123,33 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
       setRawCandles(res.candles || []);
       setQuality(res.quality || null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi kết nối dữ liệu nến');
+      if (!hasCandlesRef.current) {
+        const msg = err instanceof Error ? err.message : 'Lỗi kết nối dữ liệu nến';
+        setError(humanizeApiErrorMessage(msg, 0, 'Không thể tải dữ liệu biểu đồ nến'));
+      }
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadKlines(selectedSymbol, timeframe);
+    hasCandlesRef.current = false;
+    void loadKlines(selectedSymbol, timeframe, false);
     const intervalId = setInterval(() => {
-      void loadKlines(selectedSymbol, timeframe);
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void loadKlines(selectedSymbol, timeframe, true);
+      }
     }, 30_000);
     return () => clearInterval(intervalId);
   }, [selectedSymbol, timeframe, loadKlines]);
+
+  useEffect(() => {
+    if (!isOnline || !isVisible || rawCandles.length > 0 || loading) return;
+    const now = Date.now();
+    if (now - lastRetryAtRef.current < 4_000) return;
+    lastRetryAtRef.current = now;
+    void loadKlines(selectedSymbol, timeframe, false);
+  }, [isOnline, isVisible, rawCandles.length, loading, selectedSymbol, timeframe, loadKlines]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -625,11 +650,29 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
         livePriceY !== null && Math.abs(yPriceScale(d) - livePriceY) < 15 ? 0 : 1
       );
 
-    // Live Price Horizontal Guide Line + Right-Axis Badge
+    // Live Price Horizontal Guide Line + Right-Axis Badge with Candle Countdown
     if (last) {
       const liveY = yPriceScale(last.close);
       const isUp = last.close >= last.open;
       const lineColor = isUp ? '#10B981' : '#F43F5E';
+      const lastCandleX = (xScale(candles.length - 1) ?? 0) + halfBand;
+
+      // Subtle glowing halo on live active candle close
+      root
+        .append('circle')
+        .attr('cx', lastCandleX)
+        .attr('cy', liveY)
+        .attr('r', 7)
+        .attr('fill', lineColor)
+        .attr('fill-opacity', 0.24);
+      root
+        .append('circle')
+        .attr('cx', lastCandleX)
+        .attr('cy', liveY)
+        .attr('r', 2.8)
+        .attr('fill', lineColor)
+        .attr('stroke', '#0A0908')
+        .attr('stroke-width', 1.2);
 
       root
         .append('line')
@@ -642,25 +685,41 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
         .attr('stroke-dasharray', '4,3')
         .attr('opacity', 0.85);
 
-      const tagG = root.append('g').attr('transform', `translate(${innerW + 1}, ${liveY - 9})`);
+      const clampedBadgeY = clampAxisBadgeY(liveY, priceH, 28);
+      const tagG = root
+        .append('g')
+        .attr('data-testid', 'candlestick-live-axis-pill')
+        .attr('transform', `translate(${innerW + 1}, ${clampedBadgeY - 14})`);
       tagG
         .append('rect')
         .attr('width', margin.right - 2)
-        .attr('height', 18)
+        .attr('height', 28)
         .attr('rx', 3)
         .attr('fill', lineColor)
         .attr('stroke', '#0A0908')
         .attr('stroke-width', 1.2);
       tagG
         .append('text')
-        .attr('x', 7)
-        .attr('y', 12.5)
+        .attr('x', 6)
+        .attr('y', 12)
         .attr('text-anchor', 'start')
         .attr('fill', '#041016')
         .attr('font-size', '10px')
         .attr('font-weight', '700')
         .attr('font-family', 'JetBrains Mono, ui-monospace, monospace')
         .text(formatCompactAxisPrice(last.close));
+      tagG
+        .append('text')
+        .attr('data-testid', 'candlestick-countdown')
+        .attr('x', 6)
+        .attr('y', 23.5)
+        .attr('text-anchor', 'start')
+        .attr('fill', '#041016')
+        .attr('fill-opacity', 0.85)
+        .attr('font-size', '9px')
+        .attr('font-weight', '600')
+        .attr('font-family', 'JetBrains Mono, ui-monospace, monospace')
+        .text(formatCandleCountdown(last.time, timeframe));
     }
 
     // Bottom Time Axis (sparse ticks, edge-safe)
@@ -766,6 +825,25 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
     locale,
   ]);
 
+  // Lightweight 1-second candle countdown updater (updates only the SVG text node without redrawing chart)
+  const lastCandleTime = domain.lastCandle?.time;
+  useEffect(() => {
+    if (!lastCandleTime || !svgRef.current) return;
+    const updateCountdownText = () => {
+      const el = svgRef.current?.querySelector('[data-testid="candlestick-countdown"]');
+      if (el) {
+        el.textContent = formatCandleCountdown(lastCandleTime, timeframe);
+      }
+    };
+    updateCountdownText();
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        updateCountdownText();
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lastCandleTime, timeframe]);
+
   const handleExportPng = () => {
     const svgEl = svgRef.current;
     if (!svgEl) return;
@@ -852,7 +930,7 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {/* Major Symbol Switcher */}
           <div
-            className="flex items-center gap-1 overflow-x-auto"
+            className="flex items-center gap-1 overflow-x-auto max-w-full"
             role="group"
             aria-label={t('Chọn cặp tiền biểu đồ nến', 'Select candlestick pair')}
           >
@@ -873,6 +951,16 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
               </button>
             ))}
           </div>
+          <CoinSearchPicker
+            value={selectedSymbol}
+            onChange={setSelectedSymbol}
+            scannerRows={scannerRows}
+            priceMap={priceMap}
+            align="right"
+            compact
+            testId="candlestick-coin-picker"
+            className="w-[155px] sm:w-[175px] shrink-0"
+          />
 
           {/* Timeframe Switcher */}
           <div

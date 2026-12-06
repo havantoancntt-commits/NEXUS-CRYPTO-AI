@@ -27,6 +27,7 @@ export interface SessionTokenPayload {
 export interface AuthenticatedRequest extends Request {
   user?: AuthUser;
   sessionId?: string;
+  authTransport?: 'bearer' | 'cookie';
 }
 
 export interface AuditLogEntry {
@@ -62,25 +63,66 @@ function getSigningSecret(): string {
   return configured && configured.length >= 16 ? configured : EPHEMERAL_SESSION_SECRET;
 }
 
+const SCRYPT_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_KEYLEN = 64;
+
 export function hashPassword(plainPassword: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(plainPassword, salt, 64).toString('hex');
+  const derived = crypto
+    .scryptSync(plainPassword, salt, SCRYPT_KEYLEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P })
+    .toString('hex');
   return `${salt}:${derived}`;
 }
 
 export function verifyPassword(plainPassword: string, storedHash: string): boolean {
+  if (typeof plainPassword !== 'string' || typeof storedHash !== 'string') return false;
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, expectedHex] = parts;
   if (!salt || !expectedHex) return false;
   try {
-    const derivedBuf = crypto.scryptSync(plainPassword, salt, 64);
+    const derivedBuf = crypto.scryptSync(plainPassword, salt, SCRYPT_KEYLEN, {
+      N: SCRYPT_N,
+      r: SCRYPT_R,
+      p: SCRYPT_P,
+    });
     const expectedBuf = Buffer.from(expectedHex, 'hex');
     if (derivedBuf.length !== expectedBuf.length) return false;
     return crypto.timingSafeEqual(derivedBuf, expectedBuf);
   } catch {
     return false;
   }
+}
+
+// Per-boot dummy hash used when an email is unknown so login response latency stays uniform
+const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(24).toString('hex'));
+
+export function verifyPasswordTimingSafeDummy(plainPassword: string): void {
+  try {
+    verifyPassword(typeof plainPassword === 'string' ? plainPassword : '', DUMMY_PASSWORD_HASH);
+  } catch {
+    // Ignore
+  }
+}
+
+export function validateStrongPassword(password: unknown): { valid: boolean; error?: string } {
+  if (typeof password !== 'string') {
+    return { valid: false, error: 'Password must be a valid string.' };
+  }
+  if (password.length < 8 || password.length > 128) {
+    return { valid: false, error: 'Password must be between 8 and 128 characters.' };
+  }
+  const hasLetter = /[A-Za-z]/.test(password);
+  const hasDigitOrSymbol = /[0-9!@#$%^&*()_+\-=\[\]{};':"\\|,.<>/?~`]/.test(password);
+  if (!hasLetter || !hasDigitOrSymbol) {
+    return {
+      valid: false,
+      error: 'Password must include both letters and at least one number or symbol.',
+    };
+  }
+  return { valid: true };
 }
 
 export function constantTimeCompare(a: string, b: string): boolean {
@@ -147,9 +189,132 @@ export function extractBearerToken(req: Request): string | null {
   return match ? match[1] : null;
 }
 
+export const SESSION_COOKIE_NAME = 'nexus_sid';
+
+export function extractSessionCookieToken(req: Request): string | null {
+  const cookieHeader = req.headers.cookie;
+  if (typeof cookieHeader !== 'string' || !cookieHeader.trim()) return null;
+  const pairs = cookieHeader.split(';');
+  for (const part of pairs) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const name = part.slice(0, eqIdx).trim();
+    if (name !== SESSION_COOKIE_NAME) continue;
+    const val = decodeURIComponent(part.slice(eqIdx + 1).trim());
+    if (/^[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+$/.test(val)) {
+      return val;
+    }
+    return null;
+  }
+  return null;
+}
+
+function appendSetCookieHeader(res: Response, cookieStr: string): void {
+  const existing = res.getHeader('Set-Cookie');
+  if (!existing) {
+    res.setHeader('Set-Cookie', [cookieStr]);
+  } else if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, cookieStr]);
+  } else {
+    res.setHeader('Set-Cookie', [String(existing), cookieStr]);
+  }
+}
+
+export function setSessionCookie(res: Response, token: string, ttlMs = TOKEN_TTL_MS): void {
+  const maxAgeSec = Math.max(60, Math.floor(ttlMs / 1000));
+  // Partitioned + SameSite=None + Secure works across both AI Studio preview iframe and standalone PWA/HTTPS
+  const cookieStr = `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`;
+  appendSetCookieHeader(res, cookieStr);
+}
+
+export function clearSessionCookie(res: Response): void {
+  const cookieStr = `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=None; Partitioned`;
+  appendSetCookieHeader(res, cookieStr);
+}
+
+export function getAllowedRequestHosts(req: Request): Set<string> {
+  const reqHost = (req.headers['x-forwarded-host'] || req.headers.host || '')
+    .toString()
+    .split(',')[0]
+    .trim();
+  const configuredAppUrl = process.env.APP_URL?.trim();
+  const allowedHosts = new Set<string>(['localhost:3000', '127.0.0.1:3000']);
+  if (reqHost) allowedHosts.add(reqHost);
+  if (configuredAppUrl) {
+    try {
+      allowedHosts.add(new URL(configuredAppUrl).host);
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+  return allowedHosts;
+}
+
+export function verifyCookieMutationCsrf(req: Request): { ok: boolean; reason?: string } {
+  const customHeader = req.headers['x-requested-with'];
+  if (typeof customHeader !== 'string' || customHeader.trim() !== 'XMLHttpRequest') {
+    return { ok: false, reason: 'Missing X-Requested-With anti-CSRF header' };
+  }
+  const allowedHosts = getAllowedRequestHosts(req);
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && origin.trim()) {
+    try {
+      const originUrl = new URL(origin);
+      const isLocal = originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1';
+      if (!allowedHosts.has(originUrl.host) && !isLocal) {
+        return { ok: false, reason: 'Origin mismatch against server host' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: 'Malformed Origin header' };
+    }
+  }
+  const referer = req.headers.referer;
+  if (typeof referer === 'string' && referer.trim()) {
+    try {
+      const refUrl = new URL(referer);
+      const isLocal = refUrl.hostname === 'localhost' || refUrl.hostname === '127.0.0.1';
+      if (!allowedHosts.has(refUrl.host) && !isLocal) {
+        return { ok: false, reason: 'Referer host mismatch against server host' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: 'Malformed Referer header' };
+    }
+  }
+  return { ok: true };
+}
+
 export function getClientIp(req: Request): string {
   const raw = req.ip || req.socket.remoteAddress || 'unknown';
   return String(raw).replace(/[^a-fA-F0-9:.,]/g, '').slice(0, 64) || 'unknown';
+}
+
+export function summarizeUserAgent(uaHeader: unknown): string {
+  if (typeof uaHeader !== 'string' || !uaHeader.trim()) return 'API Client';
+  const ua = uaHeader.trim();
+  if (/Edg\//i.test(ua)) return 'Edge Browser';
+  if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) {
+    return /Mobile|Android/i.test(ua) ? 'Chrome Mobile / PWA' : 'Chrome Desktop';
+  }
+  if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) {
+    return /iPhone|iPad|Mobile/i.test(ua) ? 'Safari iOS / PWA' : 'Safari macOS';
+  }
+  if (/Firefox\//i.test(ua)) return 'Firefox';
+  return sanitizeText(ua, 40) || 'Browser';
+}
+
+export function maskIpAddress(ip: string): string {
+  const cleaned = String(ip || 'unknown').trim();
+  if (cleaned.includes('.')) {
+    const parts = cleaned.split('.');
+    if (parts.length === 4) return `${parts[0]}.${parts[1]}.*.*`;
+  }
+  if (cleaned.includes(':')) {
+    const segs = cleaned.split(':').filter(Boolean);
+    if (segs.length >= 2) return `${segs[0]}:${segs[1]}::*`;
+  }
+  return cleaned.slice(0, 12) || 'unknown';
 }
 
 export function sanitizeSymbol(input: unknown): string | null {
@@ -235,26 +400,16 @@ export function corsAllowlistMiddleware(req: Request, res: Response, next: NextF
     return;
   }
 
-  const reqHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
-  const configuredAppUrl = process.env.APP_URL?.trim();
-  const allowedHosts = new Set<string>(['localhost:3000', '127.0.0.1:3000']);
-  if (reqHost) allowedHosts.add(reqHost);
-  if (configuredAppUrl) {
-    try {
-      allowedHosts.add(new URL(configuredAppUrl).host);
-    } catch {
-      // ignore invalid APP_URL
-    }
-  }
-
+  const allowedHosts = getAllowedRequestHosts(req);
   const isLocalDev = originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1';
   const isSameHost = allowedHosts.has(originUrl.host);
 
   if (isSameHost || isLocalDev) {
     res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key, X-Requested-With');
     res.setHeader('Access-Control-Max-Age', '600');
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -362,6 +517,85 @@ export class IdempotencyCache {
   }
 }
 
+export class LoginAttemptGuard {
+  private entries = new Map<
+    string,
+    { failures: number; firstFailureAt: number; lockedUntil: number }
+  >();
+  private readonly windowMs: number;
+
+  constructor(windowMs = 15 * 60_000) {
+    this.windowMs = windowMs;
+  }
+
+  checkLockout(keys: string[], now = Date.now()): { locked: boolean; retryAfterSec: number } {
+    let maxLockedUntil = 0;
+    for (const key of keys) {
+      const rec = this.entries.get(key);
+      if (!rec) continue;
+      if (rec.lockedUntil > now) {
+        maxLockedUntil = Math.max(maxLockedUntil, rec.lockedUntil);
+      } else if (now - rec.firstFailureAt > this.windowMs && rec.lockedUntil <= now) {
+        this.entries.delete(key);
+      }
+    }
+    if (maxLockedUntil > now) {
+      return {
+        locked: true,
+        retryAfterSec: Math.max(1, Math.ceil((maxLockedUntil - now) / 1000)),
+      };
+    }
+    return { locked: false, retryAfterSec: 0 };
+  }
+
+  recordFailure(keys: string[], now = Date.now()): { locked: boolean; retryAfterSec: number; failures: number } {
+    let worstFailures = 0;
+    let worstLockedUntil = 0;
+    for (const key of keys) {
+      const prev = this.entries.get(key);
+      const isFreshWindow = !prev || (now - prev.firstFailureAt > this.windowMs && prev.lockedUntil <= now);
+      const failures = isFreshWindow ? 1 : prev.failures + 1;
+      const firstFailureAt = isFreshWindow ? now : prev.firstFailureAt;
+
+      let lockDurationMs = 0;
+      if (failures >= 15) lockDurationMs = 60 * 60_000;
+      else if (failures >= 10) lockDurationMs = 30 * 60_000;
+      else if (failures >= 5) lockDurationMs = 5 * 60_000;
+
+      const lockedUntil = lockDurationMs > 0 ? Math.max(prev?.lockedUntil ?? 0, now + lockDurationMs) : 0;
+      this.entries.set(key, { failures, firstFailureAt, lockedUntil });
+      worstFailures = Math.max(worstFailures, failures);
+      worstLockedUntil = Math.max(worstLockedUntil, lockedUntil);
+    }
+
+    if (this.entries.size > 5000) {
+      for (const [k, v] of this.entries.entries()) {
+        if (now - v.firstFailureAt > this.windowMs && v.lockedUntil <= now) {
+          this.entries.delete(k);
+        }
+      }
+    }
+
+    return {
+      locked: worstLockedUntil > now,
+      retryAfterSec: worstLockedUntil > now ? Math.max(1, Math.ceil((worstLockedUntil - now) / 1000)) : 0,
+      failures: worstFailures,
+    };
+  }
+
+  clear(keys: string[]): void {
+    for (const key of keys) {
+      this.entries.delete(key);
+    }
+  }
+}
+
 export function getAdminEnvPasscode(): string {
   return process.env.ADMIN_PASSCODE?.trim() ?? '';
+}
+
+export function getAdminEnvCredentials(): { email: string | null; password: string | null } {
+  const email = sanitizeEmail(process.env.ADMIN_EMAIL);
+  const password = process.env.ADMIN_PASSWORD?.trim() || null;
+  return { email, password };
 }

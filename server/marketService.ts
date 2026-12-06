@@ -23,13 +23,22 @@ import {
 } from '../src/engine/heatmap';
 import { applyLiveTickToCandles } from '../src/engine/candlestick';
 import { computeCvdAndLiquidationMap } from '../src/engine/cvdLiquidation';
+import { computeEarlyAlphaSnapshot, EarlyAlphaLiveTickOverlay } from '../src/engine/earlyAlpha';
 import { computeCoinPriceStdDev24h } from '../src/engine/volatilityAnalysis24h';
 import { evaluateCoinQuality } from '../src/engine/junkFilter';
+import {
+  buildCoinDirectoryFromSources,
+  CoinDirectoryItem,
+  POPULAR_COIN_BY_BASE,
+  searchCoinDirectory,
+  stripMultiplierPrefix,
+} from '../src/engine/coinDirectory';
 import {
   CoinQualityAssessment,
   CvdAndLiquidationOverview,
   DataQualityReport,
   DataSourceHealth,
+  EarlyAlphaSnapshot,
   GlobalMarketOverview,
   MacroContextSummary,
   MarketHeatmapResponse,
@@ -41,7 +50,12 @@ import {
   ScannerRow,
   Timeframe,
 } from '../src/engine/types';
-import { getAllLiveTicks, getStreamHealth } from './liveStream';
+import {
+  getAllLiveTicks,
+  getMultiVenueStreamHealth,
+  getStreamHealth,
+  seedLiveTicksFromMarketTickers,
+} from './liveStream';
 import { fetchMacroContext, getMacroServiceTelemetry } from './macroService';
 import { evaluateSymbolMicrostructure } from './microstructureService';
 import { getSignalCalibrationStats } from './storage';
@@ -64,6 +78,7 @@ function recordSourceHealth(entry: DataSourceHealth) {
 
 export function getAllSourcesHealth(): DataSourceHealth[] {
   const ws = getStreamHealth();
+  const venueWs = getMultiVenueStreamHealth();
   const macroTel = getMacroServiceTelemetry();
   if (macroTel.summary) {
     sourceHealthRegistry.set('macro_institutional', {
@@ -81,7 +96,7 @@ export function getAllSourcesHealth(): DataSourceHealth[] {
       detail: `${macroTel.summary.macroRegime} (${macroTel.summary.macroScore}/100)`,
     });
   }
-  const list = [ws, ...Array.from(sourceHealthRegistry.values())];
+  const list = [ws, ...venueWs, ...Array.from(sourceHealthRegistry.values())];
   return list;
 }
 
@@ -153,6 +168,32 @@ async function fetchJsonWithTimeout<T>(
   } finally {
     clearTimeout(timer);
   }
+}
+
+const BINANCE_SPOT_HOSTS = [
+  'https://api.binance.com',
+  'https://data-api.binance.vision',
+] as const;
+
+let preferredBinanceSpotIdx = 0;
+
+async function fetchBinanceSpotJson<T>(
+  pathAndQuery: string,
+  timeoutMs = 3800
+): Promise<{ data: T; latencyMs: number }> {
+  let lastError: unknown;
+  const order = [preferredBinanceSpotIdx, (preferredBinanceSpotIdx + 1) % BINANCE_SPOT_HOSTS.length];
+  for (const idx of order) {
+    const host = BINANCE_SPOT_HOSTS[idx];
+    try {
+      const res = await fetchJsonWithTimeout<T>(`${host}${pathAndQuery}`, timeoutMs);
+      preferredBinanceSpotIdx = idx;
+      return res;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Binance Spot mirror unavailable');
 }
 
 async function fetchTextWithTimeout(
@@ -283,14 +324,27 @@ function overlayLiveWsTicks(tickers: MarketTicker[]): MarketTicker[] {
   const now = Date.now();
   return tickers.map((t) => {
     const live = liveMap.get(t.symbol);
-    if (!live || now - live.updatedAt > 20_000) return t;
-    // Only apply WS tick if it's consistent with fused reference (avoid replacing multi-venue if diverged > 2%)
+    if (!live || now - live.updatedAt > 25_000) return t;
+    // Only apply WS tick if it's consistent with fused reference (avoid replacing multi-venue if diverged > 2.5%)
     const diffPct = t.price > 0 ? Math.abs((live.price - t.price) / t.price) * 100 : 0;
     if (diffPct > 2.5) return t;
-    const venuePrices = t.venuePrices
-      ? { ...t.venuePrices, Binance: live.price }
-      : { Binance: live.price };
-    const quotes: VenuePriceQuote[] = Object.entries(venuePrices)
+
+    const mergedVenuePrices: Partial<Record<'Binance' | 'Bybit' | 'OKX', number>> = {
+      ...(t.venuePrices ?? {}),
+    };
+    if (live.venuePrices) {
+      (['Binance', 'Bybit', 'OKX'] as const).forEach((v) => {
+        const vp = live.venuePrices?.[v];
+        const vAge = live.venueUpdatedAt?.[v] ? now - live.venueUpdatedAt[v]! : now - live.updatedAt;
+        if (typeof vp === 'number' && vp > 0 && vAge <= 45_000) {
+          mergedVenuePrices[v] = vp;
+        }
+      });
+    } else {
+      mergedVenuePrices.Binance = live.price;
+    }
+
+    const quotes: VenuePriceQuote[] = Object.entries(mergedVenuePrices)
       .filter(([, p]) => typeof p === 'number' && p > 0)
       .map(([venue, price]) => ({
         venue: venue as VenuePriceQuote['venue'],
@@ -299,6 +353,7 @@ function overlayLiveWsTicks(tickers: MarketTicker[]): MarketTicker[] {
     const fused = fuseExchangePrices(quotes);
     return {
       ...t,
+      receiveTimestamp: live.updatedAt,
       price: fused.consensusPrice || live.price,
       priceChange24hPct: Number.isFinite(live.priceChange24hPct) ? live.priceChange24hPct : t.priceChange24hPct,
       high24h: live.high24h > 0 ? Math.max(t.high24h, live.high24h, live.price) : Math.max(t.high24h, live.price),
@@ -309,6 +364,8 @@ function overlayLiveWsTicks(tickers: MarketTicker[]): MarketTicker[] {
           ? Math.min(t.low24h, live.price)
           : live.price,
       volume24hQuote: Number.isFinite(live.volumeQuote) ? Math.max(t.volume24hQuote, live.volumeQuote) : t.volume24hQuote,
+      exchange: fused.acceptedVenues.length > 0 ? fused.acceptedVenues.join(' + ') : t.exchange,
+      consensusSources: fused.acceptedVenues.length || t.consensusSources,
       venuePrices: fused.venuePrices,
       crossExchangeSpreadBps: fused.spreadBps,
     };
@@ -330,10 +387,7 @@ export async function fetchAllTickers(): Promise<{
 
         const [bSpotRes, bFutRes, bybitSpotRes, bybitLinRes, okxSpotRes] =
           await Promise.allSettled([
-            fetchJsonWithTimeout<Binance24hr[]>(
-              'https://api.binance.com/api/v3/ticker/24hr',
-              4500
-            ),
+            fetchBinanceSpotJson<Binance24hr[]>('/api/v3/ticker/24hr', 4200),
             fetchJsonWithTimeout<BinancePremium[]>(
               'https://fapi.binance.com/fapi/v1/premiumIndex',
               4000
@@ -521,7 +575,7 @@ export async function fetchAllTickers(): Promise<{
 
         const fusedTickers: MarketTicker[] = rawBaseList
           .filter((base) => {
-            if (!Number.isFinite(base.price) || base.price <= 0 || base.volQuote <= 1_000_000) {
+            if (!Number.isFinite(base.price) || base.price <= 0 || base.volQuote <= 250_000) {
               return false;
             }
             return !isStablecoinPair(base.symbol, base.price, base.high, base.low);
@@ -601,6 +655,8 @@ export async function fetchAllTickers(): Promise<{
             `Phát hiện & loại bỏ nhiễu giá chênh >1.2% trên: ${outlierSymbols.slice(0, 4).join(', ')}`
           );
         }
+
+        seedLiveTicksFromMarketTickers(fusedTickers);
 
         const totalLatency = Date.now() - tStart;
         const completenessPct = Math.min(
@@ -690,10 +746,10 @@ export async function fetchKlines(
 
   try {
     const { entry } = await fetchWithSWR<OHLCV[]>(key, freshMs, staleMs, async () => {
-      // Primary: Binance Spot Klines
+      // Primary: Binance Spot Klines (with automatic data-api.binance.vision mirror failover)
       try {
-        const url = `https://api.binance.com/api/v3/klines?symbol=${safeSym}&interval=${interval}&limit=${limit}`;
-        const { data, latencyMs } = await fetchJsonWithTimeout<
+        const path = `/api/v3/klines?symbol=${safeSym}&interval=${interval}&limit=${limit}`;
+        const { data, latencyMs } = await fetchBinanceSpotJson<
           Array<
             [
               number,
@@ -709,7 +765,7 @@ export async function fetchKlines(
               string?
             ]
           >
-        >(url, 3800);
+        >(path, 3600);
         const rawCandles: OHLCV[] = data.map((k) => ({
           time: k[0],
           open: Number(k[1]),
@@ -972,9 +1028,9 @@ export async function fetchOrderBookAndDerivatives(
   const { entry } = await fetchWithSWR(key, cacheTtlMs, 60_000, async () => {
     const t0 = Date.now();
     const [depthRes, bybitBookRes, oiRes, lsRes, takerRes, bybitLinRes] = await Promise.allSettled([
-      fetchJsonWithTimeout<{ bids: [string, string][]; asks: [string, string][] }>(
-        `https://api.binance.com/api/v3/depth?symbol=${safeSym}&limit=100`,
-        3800
+      fetchBinanceSpotJson<{ bids: [string, string][]; asks: [string, string][] }>(
+        `/api/v3/depth?symbol=${safeSym}&limit=100`,
+        3600
       ),
       fetchJsonWithTimeout<{
         result?: { b?: [string, string][]; a?: [string, string][] };
@@ -1360,7 +1416,20 @@ export async function buildScannerAndOverview() {
       fetchMarketCapDirectory().catch(() => null),
     ]);
 
-    const topTickers = tickers.slice(0, 75);
+    const selectedTickersMap = new Map<string, MarketTicker>();
+    for (const tk of tickers.slice(0, 100)) {
+      selectedTickersMap.set(tk.symbol, tk);
+    }
+    for (const tk of tickers) {
+      if (selectedTickersMap.size >= 140) break;
+      if (selectedTickersMap.has(tk.symbol)) continue;
+      const base = tk.baseAsset.toUpperCase();
+      const capRank = marketCapDir?.get(base)?.marketCapRank ?? marketCapDir?.get(normalizeBaseAssetForCapLookup(base))?.marketCapRank;
+      if (POPULAR_COIN_BY_BASE.has(base) || (capRank !== undefined && capRank <= 120)) {
+        selectedTickersMap.set(tk.symbol, tk);
+      }
+    }
+    const topTickers = Array.from(selectedTickersMap.values());
     const marketCapDirAvailable = Boolean(marketCapDir && marketCapDir.size >= 40);
     const futuresFeedOnline = tickers.some(
       (tk) => tk.fundingRate !== undefined || (tk.openInterestUsd !== undefined && tk.openInterestUsd > 0)
@@ -1544,6 +1613,26 @@ export async function buildScannerAndOverview() {
       },
     };
 
+    const liveTickOverlayRecord: Record<string, EarlyAlphaLiveTickOverlay> = {};
+    for (const [sym, lt] of getAllLiveTicks().entries()) {
+      liveTickOverlayRecord[sym] = {
+        price: lt.price,
+        velocity1mPct: lt.velocity1mPct,
+        leadVenue: lt.leadVenue,
+        consensusSources: lt.consensusSources,
+        crossExchangeSpreadBps: lt.crossExchangeSpreadBps,
+        venuePrices: lt.venuePrices,
+        updatedAt: lt.updatedAt,
+      };
+    }
+
+    const earlyAlpha = computeEarlyAlphaSnapshot({
+      tickers: topTickers,
+      scannerRows,
+      liveTicks: liveTickOverlayRecord,
+      streamHealth: getMultiVenueStreamHealth(),
+    });
+
     return {
       tickersCount: tickers.length,
       btcTicker,
@@ -1552,8 +1641,31 @@ export async function buildScannerAndOverview() {
       regime,
       dataQuality: quality,
       scannerRows,
+      earlyAlpha,
       advancingPct: Number(advancingPct.toFixed(1)),
     };
+  });
+}
+
+export async function buildEarlyAlphaOverview(limit = 12): Promise<EarlyAlphaSnapshot> {
+  const { tickers } = await fetchAllTickers();
+  const liveTickOverlayRecord: Record<string, EarlyAlphaLiveTickOverlay> = {};
+  for (const [sym, lt] of getAllLiveTicks().entries()) {
+    liveTickOverlayRecord[sym] = {
+      price: lt.price,
+      velocity1mPct: lt.velocity1mPct,
+      leadVenue: lt.leadVenue,
+      consensusSources: lt.consensusSources,
+      crossExchangeSpreadBps: lt.crossExchangeSpreadBps,
+      venuePrices: lt.venuePrices,
+      updatedAt: lt.updatedAt,
+    };
+  }
+  return computeEarlyAlphaSnapshot({
+    tickers: tickers.slice(0, 80),
+    liveTicks: liveTickOverlayRecord,
+    streamHealth: getMultiVenueStreamHealth(),
+    limit,
   });
 }
 
@@ -2082,5 +2194,89 @@ export async function fetchTop50HeatmapCoins(forceRefresh = false): Promise<Mark
       combinedWarnings
     ),
   };
+}
+
+export async function searchMarketCoinDirectory(params?: {
+  query?: string;
+  limit?: number;
+  includeJunk?: boolean;
+}): Promise<{
+  totalTickers: number;
+  coins: CoinDirectoryItem[];
+  source: string;
+  fetchedAt: number;
+}> {
+  const query = (params?.query || '').trim();
+  const limit = Math.max(10, Math.min(300, params?.limit ?? 200));
+
+  const [{ tickers, quality }, marketCapDir] = await Promise.all([
+    fetchAllTickers(),
+    fetchMarketCapDirectory().catch(() => null),
+  ]);
+  const marketCapDirAvailable = Boolean(marketCapDir && marketCapDir.size >= 40);
+  const futuresFeedOnline = tickers.some(
+    (tk) => tk.fundingRate !== undefined || (tk.openInterestUsd !== undefined && tk.openInterestUsd > 0)
+  );
+
+  const liveCoins: CoinDirectoryItem[] = tickers.map((tk) => {
+    const base = tk.baseAsset.toUpperCase();
+    const meta = POPULAR_COIN_BY_BASE.get(base) ?? POPULAR_COIN_BY_BASE.get(stripMultiplierPrefix(base));
+    const capLookupKey = normalizeBaseAssetForCapLookup(base);
+    const capEntry = marketCapDir?.get(base) ?? marketCapDir?.get(capLookupKey);
+    const cq = evaluateCoinQuality({
+      ticker: tk,
+      marketCapUsd: capEntry?.marketCapUsd,
+      marketCapRank: capEntry?.marketCapRank,
+      marketCapDirAvailable,
+      futuresFeedOnline,
+    });
+
+    return {
+      symbol: tk.symbol,
+      baseAsset: base,
+      name: meta?.name ?? base,
+      sector: meta?.sector ?? 'MARKET',
+      aliases: meta?.aliases ?? [],
+      popularityRank: meta?.popularityRank ?? 9999,
+      marketCapRank: capEntry?.marketCapRank,
+      marketCapUsd: capEntry?.marketCapUsd,
+      price: tk.price,
+      priceChange24hPct: tk.priceChange24hPct,
+      volume24hQuote: tk.volume24hQuote,
+      consensusSources: tk.consensusSources,
+      isJunk: cq.isJunk,
+      qualityScore: cq.score,
+      hasLiveFeed: true,
+    };
+  });
+
+  const merged = buildCoinDirectoryFromSources({
+    liveCoins,
+    includeUnlistedPopular: query.length >= 2,
+  });
+
+  const ranked = searchCoinDirectory(merged, query, {
+    limit,
+    includeJunk: params?.includeJunk ?? query.length >= 2,
+  });
+
+  return {
+    totalTickers: tickers.length,
+    coins: ranked,
+    source: quality.source,
+    fetchedAt: quality.fetchedAt,
+  };
+}
+
+let warmStarted = false;
+
+export async function warmMarketCaches(): Promise<void> {
+  if (warmStarted) return;
+  warmStarted = true;
+  await Promise.allSettled([
+    buildScannerAndOverview(),
+    fetchCryptoNews(),
+    fetchMacroContext().catch(() => null),
+  ]);
 }
 

@@ -4,6 +4,7 @@ import { BacktestConfig, BacktestResult, BacktestStrategyType, Timeframe } from 
 import { useLocale } from '../i18n/LocaleContext';
 import { formatDurationVi, formatPrice } from '../utils/format';
 import { fetchJsonSafe } from '../utils/api';
+import { CoinSearchPicker } from './CoinSearchPicker';
 import { EquityCurveChart } from './EquityCurveChart';
 
 export const BacktestView: React.FC = () => {
@@ -64,19 +65,13 @@ export const BacktestView: React.FC = () => {
 
       <form onSubmit={handleRun} className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-4">
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
-          <div>
-            <label htmlFor="bt-symbol" className="block text-stone-400 mb-1">{t('Tài sản', 'Asset')}</label>
-            <select
-              id="bt-symbol"
-              value={config.symbol}
-              onChange={(e) => setConfig({ ...config, symbol: e.target.value })}
-              className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 text-stone-100 min-h-[42px]"
-            >
-              {['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'LINKUSDT', 'AVAXUSDT'].map((s) => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-            </select>
-          </div>
+          <CoinSearchPicker
+            id="bt-symbol"
+            testId="backtest-symbol-picker"
+            label={t('Tài sản', 'Asset')}
+            value={config.symbol}
+            onChange={(nextSym) => setConfig({ ...config, symbol: nextSym })}
+          />
 
           <div>
             <label htmlFor="bt-strategy" className="block text-stone-400 mb-1">{t('Chiến lược', 'Strategy')}</label>

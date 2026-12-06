@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import { getSyncTelemetry, subscribeSyncTelemetry } from '../utils/api';
+import { SyncTelemetrySnapshot } from '../utils/syncCore';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -155,3 +157,55 @@ export function useOnlineStatus() {
 
   return isOnline;
 }
+
+export function usePageVisibility(): boolean {
+  const [visible, setVisible] = useState(
+    typeof document !== 'undefined' ? document.visibilityState !== 'hidden' : true
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onChange = () => setVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, []);
+
+  return visible;
+}
+
+export function useNetworkHint(): { saveData: boolean; effectiveType: string | null } {
+  const readHint = () => {
+    if (typeof navigator === 'undefined') return { saveData: false, effectiveType: null };
+    const conn = (navigator as unknown as {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }).connection;
+    return {
+      saveData: Boolean(conn?.saveData),
+      effectiveType: conn?.effectiveType ?? null,
+    };
+  };
+
+  const [hint, setHint] = useState(readHint);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined') return;
+    const conn = (navigator as unknown as {
+      connection?: EventTarget & { saveData?: boolean; effectiveType?: string };
+    }).connection;
+    if (!conn || typeof conn.addEventListener !== 'function') return;
+    const onChange = () => setHint(readHint());
+    conn.addEventListener('change', onChange);
+    return () => conn.removeEventListener('change', onChange);
+  }, []);
+
+  return hint;
+}
+
+export function useSyncTelemetry(): SyncTelemetrySnapshot {
+  const [snap, setSnap] = useState<SyncTelemetrySnapshot>(() => getSyncTelemetry());
+
+  useEffect(() => subscribeSyncTelemetry(setSnap), []);
+
+  return snap;
+}
+

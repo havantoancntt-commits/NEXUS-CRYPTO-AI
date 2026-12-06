@@ -1,4 +1,11 @@
 import * as d3 from 'd3';
+import {
+  damerauLevenshtein,
+  normalizeCoinQuery,
+  normalizeSearchText,
+  POPULAR_COIN_BY_BASE,
+  stripMultiplierPrefix,
+} from './coinDirectory';
 import { MarketHeatmapCoin, MarketTicker, ScannerRow } from './types';
 
 export type HeatmapFilterMode = 'ALL' | 'GAINERS' | 'LOSERS' | 'MOVERS_3PCT';
@@ -162,10 +169,35 @@ export function filterAndSummarizeHeatmapCoins(
   filterMode: HeatmapFilterMode,
   searchQuery: string
 ): { filtered: MarketHeatmapCoin[]; summary: HeatmapSummaryStats } {
-  const q = searchQuery.trim().toUpperCase();
+  const { cleaned, baseGuess } = normalizeCoinQuery(searchQuery);
 
   const filtered = coins.filter((c) => {
-    if (q && !c.symbol.includes(q) && !c.name.toUpperCase().includes(q)) return false;
+    if (cleaned) {
+      const symNorm = c.symbol.toLowerCase();
+      const pairNorm = c.pairSymbol.toLowerCase();
+      const nameNorm = normalizeSearchText(c.name);
+      const base = stripMultiplierPrefix(c.symbol.toUpperCase());
+      const meta = POPULAR_COIN_BY_BASE.get(c.symbol.toUpperCase()) ?? POPULAR_COIN_BY_BASE.get(base);
+      const aliasHit = meta?.aliases.some((a) => {
+        const an = normalizeSearchText(a);
+        return an.includes(cleaned) || an.includes(baseGuess);
+      });
+      const sectorHit = meta && normalizeSearchText(meta.sector).includes(cleaned);
+      const directHit =
+        symNorm.includes(baseGuess) ||
+        pairNorm.includes(baseGuess) ||
+        nameNorm.includes(cleaned) ||
+        Boolean(aliasHit) ||
+        Boolean(sectorHit);
+
+      if (!directHit) {
+        if (baseGuess.length < 4) return false;
+        const maxDist = baseGuess.length >= 6 ? 2 : 1;
+        const dSym = damerauLevenshtein(baseGuess, symNorm);
+        const dName = damerauLevenshtein(baseGuess, nameNorm);
+        if (Math.min(dSym, dName) > maxDist) return false;
+      }
+    }
     if (filterMode === 'GAINERS') return c.priceChange24hPct > 0;
     if (filterMode === 'LOSERS') return c.priceChange24hPct < 0;
     if (filterMode === 'MOVERS_3PCT') return Math.abs(c.priceChange24hPct) >= 3;

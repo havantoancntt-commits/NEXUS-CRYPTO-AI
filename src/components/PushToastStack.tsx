@@ -8,6 +8,7 @@ import { useLocale } from '../i18n/LocaleContext';
 interface PushToastStackProps {
   toasts: AlertEvent[];
   onDismiss: (id: string) => void;
+  onDismissAll?: () => void;
   onOpenCoin: (symbol: string) => void;
   onOpenPaperTrade: (draft: PaperOrderDraft) => void;
 }
@@ -15,34 +16,50 @@ interface PushToastStackProps {
 export const PushToastStack: React.FC<PushToastStackProps> = ({
   toasts,
   onDismiss,
+  onDismissAll,
   onOpenCoin,
   onOpenPaperTrade,
 }) => {
   const { t: tr, fmtFullDateTime } = useLocale();
+  const visibleToasts = toasts.slice(0, 2);
+
+  if (visibleToasts.length === 0) return null;
+
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-20 lg:bottom-5 right-4 z-50 flex flex-col gap-2 w-[min(360px,calc(100vw-2rem))] pointer-events-none"
+      className="fixed bottom-20 lg:bottom-5 right-4 z-50 flex flex-col gap-2 w-[min(348px,calc(100vw-2rem))] pointer-events-none"
     >
+      {toasts.length > 1 && onDismissAll && (
+        <div className="pointer-events-auto flex justify-end">
+          <button
+            type="button"
+            onClick={onDismissAll}
+            className="rounded-md border border-stone-700/80 bg-[#12100E]/95 px-2.5 py-1 text-[11px] font-medium text-stone-300 hover:text-white shadow-lg backdrop-blur"
+          >
+            {tr(`Đóng tất cả (${toasts.length})`, `Dismiss all (${toasts.length})`)}
+          </button>
+        </div>
+      )}
       <AnimatePresence initial={false}>
-        {toasts.slice(0, 3).map((t) => (
+        {visibleToasts.map((t) => (
           <motion.div
             key={t.id}
             layout
-            initial={{ opacity: 0, y: 18, scale: 0.96 }}
+            initial={{ opacity: 0, y: 14, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, x: 24, scale: 0.96 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             data-testid="push-toast-item"
-            className="pointer-events-auto relative overflow-hidden rounded-xl border border-amber-500/50 bg-[#12100E]/95 shadow-2xl p-3.5 text-xs space-y-2 backdrop-blur"
+            className="pointer-events-auto relative overflow-hidden rounded-xl border border-amber-500/45 bg-[#12100E]/95 shadow-2xl p-3 text-xs space-y-1.5 backdrop-blur"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-2 min-w-0">
                 <BellRing className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <div className="font-bold text-stone-100 leading-snug">{t.title}</div>
-                  <div className="mt-0.5 text-stone-300 leading-relaxed">{t.message}</div>
-                  <div className="mt-1 font-mono tabular-nums text-[10px] text-stone-400">
+                  <div className="font-bold text-stone-100 leading-snug line-clamp-1">{t.title}</div>
+                  <div className="mt-0.5 text-stone-300 leading-relaxed line-clamp-2">{t.message}</div>
+                  <div className="mt-1 font-mono tabular-nums text-[10px] text-stone-500">
                     {fmtFullDateTime(t.timestamp)}
                   </div>
                 </div>
@@ -89,7 +106,7 @@ export const PushToastStack: React.FC<PushToastStackProps> = ({
             <motion.div
               initial={{ scaleX: 1 }}
               animate={{ scaleX: 0 }}
-              transition={{ duration: 9, ease: 'linear' }}
+              transition={{ duration: 5.5, ease: 'linear' }}
               style={{ transformOrigin: 'left' }}
               className="absolute bottom-0 left-0 right-0 h-0.5 bg-amber-400/70"
             />

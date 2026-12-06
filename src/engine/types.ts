@@ -500,6 +500,36 @@ export interface GroundingCitation {
   uri: string;
 }
 
+export interface CalibratedDecisionGateResult {
+  available: boolean;
+  model: 'gemini-decision-1' | null;
+  evaluatedAt: number;
+  latencyMs?: number;
+  reason?: string;
+  tradeViabilityProbPct: number | null;
+  tradeViabilityConfidencePct: number | null;
+  macroRegime: string | null;
+  macroRegimeProbabilities?: Record<string, number>;
+  trapRiskScoreNormalizedPct: number | null;
+  trapRiskLevelLabel?: string | null;
+  executionPosture: string | null;
+  executionPostureConfidencePct: number | null;
+  zeroOutputTokensVerified?: boolean;
+}
+
+export interface DebateStreamEvent {
+  phase: 'market_data' | 'quant_microstructure' | 'decision_gate' | 'gemini_thinking' | 'complete' | 'error';
+  stepNumber: number;
+  totalSteps: number;
+  labelVi: string;
+  labelEn: string;
+  detail?: string;
+  thoughtDelta?: string;
+  decisionGate?: CalibratedDecisionGateResult;
+  session?: DebateSession;
+  error?: string;
+}
+
 export interface DebateSession {
   sessionId: string;
   symbol: string;
@@ -512,6 +542,7 @@ export interface DebateSession {
   modelUsed?: string;
   thinkingLevelUsed?: string;
   groundingSources?: GroundingCitation[];
+  decisionGate?: CalibratedDecisionGateResult;
   agentReports: AgentReport[];
   rounds: DebateRound[];
   unresolvedRisks: string[];
@@ -680,7 +711,9 @@ export interface AlertEvent {
     | 'RISK_VETO'
     | 'DATA_ERROR'
     | 'PRICE_THRESHOLD'
-    | 'ENTRY_ZONE_HIT';
+    | 'ENTRY_ZONE_HIT'
+    | 'EARLY_WARNING'
+    | 'LIQUIDITY_ANOMALY';
   priority: 'KHẨN CẤP' | 'CAO' | 'TRUNG BÌNH' | 'THẤP' | 'THÔNG TIN';
   symbol: string;
   title: string;
@@ -1401,5 +1434,46 @@ export interface PortfolioVarHedgeAnalysis {
   generatedAt: number;
 }
 
+export type VenueName = 'Binance' | 'Bybit' | 'OKX';
 
+export type EarlyAlphaImpulseType =
+  | 'PRE_BREAKOUT_EXPANSION'
+  | 'SHORT_SQUEEZE_COIL'
+  | 'STEALTH_SPOT_ACCUMULATION'
+  | 'CROWDED_CONTANGO'
+  | 'DISTRIBUTION_FLUSH'
+  | 'CROSS_VENUE_DIVERGENCE';
 
+export interface EarlyAlphaOpportunity {
+  symbol: string;
+  baseAsset: string;
+  price: number;
+  priceChange24hPct: number;
+  volume24hQuote: number;
+  impulseType: EarlyAlphaImpulseType;
+  bias: 'LONG' | 'SHORT' | 'NEUTRAL';
+  earlyScore: number;
+  velocity1mPct: number | null;
+  basisBps: number | null;
+  fundingRatePct: number | null;
+  idiosyncraticAlphaPct: number;
+  rangeCompressionPct: number;
+  consensusSources: number;
+  crossExchangeSpreadBps: number;
+  leadVenue: VenueName | null;
+  isAnomalyGuarded: boolean;
+  isPreCloseNonActionable: true;
+  rationaleVi: string;
+  rationaleEn: string;
+}
+
+export interface EarlyAlphaSnapshot {
+  generatedAt: number;
+  btcChange24hPct: number;
+  activeLiveVenues: VenueName[];
+  avgCrossSpreadBps: number;
+  medianLatencyMs: number;
+  opportunities: EarlyAlphaOpportunity[];
+  telemetryNoteVi: string;
+  telemetryNoteEn: string;
+}

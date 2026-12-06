@@ -1,20 +1,23 @@
 import React, { useState } from 'react';
 import { Cpu, ExternalLink, MessageSquareWarning, Play, ShieldAlert } from 'lucide-react';
 import { AGENTS_CATALOG } from '../engine/agentsCatalog';
-import { AnalysisMode, DebateSession, Timeframe } from '../engine/types';
+import { AnalysisMode, DebateSession, DebateStreamEvent, Timeframe } from '../engine/types';
 import { formatTimeVi } from '../utils/format';
 import { useLocale } from '../i18n/LocaleContext';
+import { CoinSearchPicker } from './CoinSearchPicker';
 
 interface AgentsDebateViewProps {
   debates: DebateSession[];
   onRunDebate: (symbol: string, timeframe: Timeframe, mode: AnalysisMode) => Promise<DebateSession | null>;
   isAnalyzing: boolean;
+  streamProgress?: DebateStreamEvent | null;
 }
 
 export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
   debates,
   onRunDebate,
   isAnalyzing,
+  streamProgress,
 }) => {
   const { locale, t, td } = useLocale();
   const [symbol, setSymbol] = useState('BTCUSDT');
@@ -63,21 +66,14 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
 
       {/* Debate Launcher Bar */}
       <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 flex flex-wrap items-end gap-3">
-        <div>
-          <label htmlFor="debate-symbol" className="block text-xs text-stone-400 mb-1">
-            {t('Cặp giao dịch', 'Trading Pair')}
-          </label>
-          <select
-            id="debate-symbol"
-            value={symbol}
-            onChange={(e) => setSymbol(e.target.value)}
-            className="rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 text-xs text-stone-100 min-h-[42px]"
-          >
-            {['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'LINKUSDT', 'AVAXUSDT', 'ADAUSDT'].map((s) => (
-              <option key={s} value={s}>{s}</option>
-            ))}
-          </select>
-        </div>
+        <CoinSearchPicker
+          id="debate-symbol"
+          testId="debate-symbol-picker"
+          label={t('Cặp giao dịch', 'Trading Pair')}
+          value={symbol}
+          onChange={setSymbol}
+          className="w-[210px] sm:w-[240px]"
+        />
 
         <div>
           <label htmlFor="debate-tf" className="block text-xs text-stone-400 mb-1">
@@ -114,6 +110,7 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
         <button
           type="button"
           disabled={isAnalyzing}
+          data-testid="launch-agent-debate-btn"
           onClick={async () => {
             await onRunDebate(symbol, timeframe, mode);
             setSelectedSessionIdx(0);
@@ -125,6 +122,33 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
           <span>{isAnalyzing ? t('Đang kích hoạt 15 Agents...', 'Activating 15 Agents...') : t('Khởi chạy Phiên Phản biện', 'Launch Agent Debate')}</span>
         </button>
       </div>
+
+      {isAnalyzing && streamProgress && (
+        <div
+          data-testid="agent-stream-progress"
+          className="rounded-xl border border-amber-500/35 bg-[#12100E] p-4 space-y-2.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-amber-300">
+              {locale === 'en' ? streamProgress.labelEn : streamProgress.labelVi}
+            </span>
+            <span className="font-mono tabular-nums text-stone-400">
+              {streamProgress.stepNumber}/{streamProgress.totalSteps}
+            </span>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-stone-800 overflow-hidden">
+            <div
+              className="h-full bg-amber-400 transition-all duration-300"
+              style={{
+                width: `${Math.min(100, Math.round((streamProgress.stepNumber / Math.max(1, streamProgress.totalSteps)) * 100))}%`,
+              }}
+            />
+          </div>
+          {streamProgress.detail && (
+            <div className="font-mono text-[11px] text-stone-400">{streamProgress.detail}</div>
+          )}
+        </div>
+      )}
 
       {subTab === 'catalog' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -185,6 +209,15 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
               </span>
             </div>
             <p className="text-xs text-stone-300">{activeSession.aiStatusMessage}</p>
+            {activeSession.decisionGate?.available && (
+              <div className="text-xs font-mono tabular-nums text-emerald-300">
+                {t('Gemini Decision Gate:', 'Gemini Decision Gate:')} Viability{' '}
+                {activeSession.decisionGate.tradeViabilityProbPct ?? '—'}% ·{' '}
+                {activeSession.decisionGate.macroRegime ?? '—'} ·{' '}
+                {activeSession.decisionGate.executionPosture ?? '—'} · Trap Risk{' '}
+                {activeSession.decisionGate.trapRiskScoreNormalizedPct ?? '—'}%
+              </div>
+            )}
             <div className="text-xs text-amber-300">
               {t('Rủi ro chưa giải quyết:', 'Unresolved Risks:')} {activeSession.unresolvedRisks.join(' · ')}
             </div>
@@ -219,9 +252,11 @@ export const AgentsDebateView: React.FC<AgentsDebateViewProps> = ({
                   <h4 className="text-sm font-semibold text-amber-300">
                     {locale === 'en' ? `Round ${r.roundNumber}: ${r.titleEn || td(r.titleVi)}` : r.titleVi}
                   </h4>
-                  <span className="text-[11px] font-mono text-stone-400">
-                    {t('Tham gia:', 'Participants:')} {r.participants.join(', ')}
-                  </span>
+                  {r.participants.length > 0 && (
+                    <span className="text-[11px] font-mono text-stone-400">
+                      {t('Tham gia:', 'Participants:')} {r.participants.join(', ')}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-stone-200 leading-relaxed">{r.summary}</p>
 

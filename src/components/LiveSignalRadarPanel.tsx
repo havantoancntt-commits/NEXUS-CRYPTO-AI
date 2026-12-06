@@ -94,7 +94,9 @@ export const LiveSignalRadarPanel: React.FC<LiveSignalRadarPanelProps> = ({
   useEffect(() => {
     if (!autoSync) return;
     const timer = setInterval(() => {
-      void loadRadar(timeframe, false);
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void loadRadar(timeframe, false);
+      }
     }, 20_000);
     return () => clearInterval(timer);
   }, [autoSync, timeframe, loadRadar]);

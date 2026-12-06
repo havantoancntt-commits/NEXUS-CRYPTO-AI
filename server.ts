@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express, { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
@@ -11,7 +12,7 @@ import { analyzeLiquidityAndSMC } from './src/engine/quant';
 import { computeCalibrationMetrics } from './src/engine/signalAnalytics';
 import { selectNewSignalsToPublish } from './src/engine/signalRadar';
 import { AnalysisMode, BacktestConfig, PortfolioPosition, Timeframe } from './src/engine/types';
-import { runMultiAgentAnalysis } from './server/agentsOrchestrator';
+import { runCalibratedDecisionGateForSymbol, runMultiAgentAnalysis } from './server/agentsOrchestrator';
 import { computeTopCoinsCorrelationMatrix } from './server/correlationService';
 import {
   evaluateExecutionPreview,
@@ -21,6 +22,7 @@ import {
 import { formatGeminiErrorVi } from './server/geminiHelper';
 import {
   getAllLiveTicks,
+  getStreamHealth,
   startLiveMarketStream,
   subscribeMarketTicks,
 } from './server/liveStream';
@@ -28,6 +30,7 @@ import { fetchMacroContext } from './server/macroService';
 import {
   buildCoinDeepDive,
   buildCvdLiquidationForSymbol,
+  buildEarlyAlphaOverview,
   buildScannerAndOverview,
   fetchAllTickers,
   fetchCryptoNews,
@@ -36,6 +39,8 @@ import {
   fetchPerpKlines,
   fetchTop50HeatmapCoins,
   getAllSourcesHealth,
+  searchMarketCoinDirectory,
+  warmMarketCaches,
 } from './server/marketService';
 import { evaluateSymbolMicrostructure } from './server/microstructureService';
 import { generateAiNewsDigest } from './server/newsDigestService';
@@ -46,15 +51,21 @@ import { generateLongTermRegressionForecast } from './server/longTermForecastSer
 import {
   AuthenticatedRequest,
   IdempotencyCache,
+  LoginAttemptGuard,
   SlidingWindowRateLimiter,
   UserRole,
+  clearSessionCookie,
   corsAllowlistMiddleware,
   extractBearerToken,
+  extractSessionCookieToken,
   getClientIp,
+  sanitizeEmail,
   sanitizeRequestBodyMiddleware,
   sanitizeSymbol,
   sanitizeText,
   securityHeadersMiddleware,
+  setSessionCookie,
+  verifyCookieMutationCsrf,
 } from './server/securityCore';
 import { generateAiMarketSentiment } from './server/sentimentService';
 import { buildLiveSignalRadar } from './server/signalRadarService';
@@ -63,6 +74,7 @@ import {
   addPortfolioPosition,
   appendAuditLog,
   cancelSignalById,
+  changeAccountPassword,
   claimAdminAccount,
   clearReadAlerts,
   closeOrCancelPaperOrderRecord,
@@ -82,6 +94,8 @@ import {
   getSignals,
   getStorageAdapterStatus,
   initStorageAdapter,
+  listUserActiveSessions,
+  listUsersForAdmin,
   loginAccount,
   modifyPaperOrderProtection,
   placePaperOrderRecord,
@@ -90,11 +104,13 @@ import {
   removePortfolioPosition,
   resetPaperAccountRecord,
   resolveAuthenticatedSession,
+  revokeOtherUserSessions,
   revokeSession,
   saveBacktestResultSummary,
   saveBatchSignals,
   saveSignalRecord,
   setKillSwitchState,
+  setUserActiveStatusForAdmin,
   updateAccountEquity,
   updatePaperOrdersWithLivePrices,
   updatePriceAlertRuleRecord,
@@ -129,21 +145,98 @@ async function startServer() {
   app.use(corsAllowlistMiddleware);
   app.use(express.json({ limit: '1mb' }));
   app.use(sanitizeRequestBodyMiddleware);
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
-  const authLimiter = new SlidingWindowRateLimiter(15, 60_000);
+  const serverReadCoalescer = new Map<string, Promise<unknown>>();
+  async function coalescePublicRead<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const existing = serverReadCoalescer.get(key) as Promise<T> | undefined;
+    if (existing) return existing;
+    const promise = fn().finally(() => {
+      if (serverReadCoalescer.get(key) === promise) {
+        serverReadCoalescer.delete(key);
+      }
+    });
+    serverReadCoalescer.set(key, promise);
+    return promise;
+  }
+
+  function sendJsonWithETag(
+    req: Request,
+    res: Response,
+    payload: unknown,
+    cacheControl = 'no-cache, must-revalidate',
+    varyAuth = false
+  ): void {
+    const serialized = JSON.stringify(payload);
+    // Strip volatile per-second wall-clock fields ONLY for ETag comparison so unchanged snapshots return 304
+    const stableForHash = serialized
+      .replace(/"freshnessSec":\d+/g, '"freshnessSec":0')
+      .replace(/"timestamp":\d+/g, '"timestamp":0');
+    const hash = crypto.createHash('sha1').update(stableForHash).digest('hex').slice(0, 20);
+    const etag = `W/"${hash}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', cacheControl);
+    if (varyAuth) {
+      res.append('Vary', 'Authorization, Cookie');
+    }
+    const ifNoneMatch = req.headers['if-none-match'];
+    if (typeof ifNoneMatch === 'string') {
+      const tags = ifNoneMatch.split(',').map((t) => t.trim());
+      if (tags.includes(etag) || tags.includes(`"${hash}"`) || tags.includes('*')) {
+        res.status(304).end();
+        return;
+      }
+    }
+    res.type('application/json; charset=utf-8').send(serialized);
+  }
+
+  const authLimiter = new SlidingWindowRateLimiter(12, 60_000);
+  const passwordLimiter = new SlidingWindowRateLimiter(5, 60_000);
   const aiLimiter = new SlidingWindowRateLimiter(12, 60_000);
   const mutationLimiter = new SlidingWindowRateLimiter(60, 60_000);
+  const loginGuard = new LoginAttemptGuard(15 * 60_000);
   const idempotencyCache = new IdempotencyCache(5 * 60_000);
 
-  // Attach authenticated user if a valid Bearer session token is presented
-  app.use((req: Request, _res: Response, next: NextFunction) => {
-    const token = extractBearerToken(req);
-    if (token) {
-      const resolved = resolveAuthenticatedSession(token);
+  // Attach authenticated user from Bearer token (preferred) or signed HttpOnly session cookie
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const authReq = req as AuthenticatedRequest;
+    const bearer = extractBearerToken(req);
+    const cookieToken = bearer ? null : extractSessionCookieToken(req);
+    const candidateToken = bearer || cookieToken;
+    if (candidateToken) {
+      const resolved = resolveAuthenticatedSession(candidateToken);
       if (resolved) {
-        const authReq = req as AuthenticatedRequest;
         authReq.user = resolved.user;
         authReq.sessionId = resolved.sessionId;
+        authReq.authTransport = bearer ? 'bearer' : 'cookie';
+      } else if (cookieToken && req.path.startsWith('/api/')) {
+        clearSessionCookie(res);
+      }
+    }
+
+    // Strict anti-CSRF validation for cookie-authenticated state-changing requests
+    if (
+      authReq.authTransport === 'cookie' &&
+      req.path.startsWith('/api/') &&
+      (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE')
+    ) {
+      const csrf = verifyCookieMutationCsrf(req);
+      if (!csrf.ok) {
+        appendAuditLog({
+          actorUserId: authReq.user?.id ?? null,
+          actorEmail: authReq.user?.email ?? null,
+          actorRole: authReq.user?.role ?? 'ANONYMOUS',
+          action: req.path,
+          resourceType: 'CSRF_GUARD',
+          outcome: 'DENIED',
+          ipAddress: getClientIp(req),
+          details: csrf.reason,
+        });
+        res.status(403).json({ error: csrf.reason || 'CSRF validation failed.' });
+        return;
       }
     }
     next();
@@ -251,6 +344,10 @@ async function startServer() {
     res.json({
       authenticated: Boolean(authReq.user),
       user: authReq.user ?? null,
+      authTransport: authReq.authTransport ?? null,
+      activeSessionsCount: authReq.user
+        ? listUserActiveSessions(authReq.user.id, authReq.sessionId).length
+        : 0,
       ...getAuthBootstrapStatus(),
       killSwitch: getKillSwitchState(),
       execution: getExecutionReadinessStatus(getKillSwitchState()),
@@ -258,17 +355,23 @@ async function startServer() {
   });
 
   app.post('/api/auth/claim-admin', authLimiter.middleware('auth'), (req, res) => {
-    const body = req.body as Record<string, unknown>;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    if (typeof body.email !== 'string' || typeof body.password !== 'string') {
+      res.status(400).json({ error: 'Email and password are required strings.' });
+      return;
+    }
     const result = claimAdminAccount({
-      email: String(body.email || ''),
+      email: body.email,
       displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
-      password: String(body.password || ''),
+      password: body.password,
       passcode: typeof body.passcode === 'string' ? body.passcode : undefined,
+      ipAddress: getClientIp(req),
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
     });
     if (result.error || !result.user || !result.token) {
       appendAuditLog({
         actorUserId: null,
-        actorEmail: typeof body.email === 'string' ? body.email.slice(0, 80) : null,
+        actorEmail: body.email.slice(0, 80),
         actorRole: 'ANONYMOUS',
         action: 'AUTH_CLAIM_ADMIN',
         resourceType: 'AUTH',
@@ -290,6 +393,7 @@ async function startServer() {
       ipAddress: getClientIp(req),
       details: 'First-run administrator account provisioned',
     });
+    setSessionCookie(res, result.token);
     res.json({
       user: result.user,
       token: result.token,
@@ -299,12 +403,18 @@ async function startServer() {
   });
 
   app.post('/api/auth/register', authLimiter.middleware('auth'), (req, res) => {
-    const body = req.body as Record<string, unknown>;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    if (typeof body.email !== 'string' || typeof body.password !== 'string') {
+      res.status(400).json({ error: 'Email and password are required strings.' });
+      return;
+    }
     const result = registerTraderAccount({
-      email: String(body.email || ''),
+      email: body.email,
       displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
-      password: String(body.password || ''),
+      password: body.password,
       requestedRole: typeof body.role === 'string' ? body.role : undefined,
+      ipAddress: getClientIp(req),
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
     });
     if (result.error || !result.user || !result.token) {
       res.status(result.statusCode || 400).json({ error: result.error || 'Registration failed' });
@@ -321,6 +431,7 @@ async function startServer() {
       ipAddress: getClientIp(req),
       details: 'Registered least-privilege TRADER account',
     });
+    setSessionCookie(res, result.token);
     res.status(201).json({
       user: result.user,
       token: result.token,
@@ -330,25 +441,70 @@ async function startServer() {
   });
 
   app.post('/api/auth/login', authLimiter.middleware('auth'), (req, res) => {
-    const body = req.body as Record<string, unknown>;
-    const result = loginAccount({
-      email: String(body.email || ''),
-      password: String(body.password || ''),
-    });
-    if (result.error || !result.user || !result.token) {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawEmail = typeof body.email === 'string' ? body.email : '';
+    const rawPassword = typeof body.password === 'string' ? body.password : '';
+    const normalizedEmail = sanitizeEmail(rawEmail);
+    const clientIp = getClientIp(req);
+    const guardKeys = normalizedEmail
+      ? [`email:${normalizedEmail}`, `ip_email:${clientIp}:${normalizedEmail}`]
+      : [`ip_invalid:${clientIp}`];
+
+    const lockCheck = loginGuard.checkLockout(guardKeys);
+    if (lockCheck.locked) {
+      res.setHeader('Retry-After', String(lockCheck.retryAfterSec));
       appendAuditLog({
         actorUserId: null,
-        actorEmail: typeof body.email === 'string' ? body.email.slice(0, 80) : null,
+        actorEmail: normalizedEmail || rawEmail.slice(0, 80) || null,
         actorRole: 'ANONYMOUS',
-        action: 'AUTH_LOGIN',
+        action: 'AUTH_LOCKOUT',
         resourceType: 'AUTH',
         outcome: 'DENIED',
-        ipAddress: getClientIp(req),
-        details: result.error,
+        ipAddress: clientIp,
+        details: `Account/IP locked for ${lockCheck.retryAfterSec}s after repeated failures`,
       });
-      res.status(result.statusCode || 401).json({ error: result.error || 'Login failed' });
+      res.status(429).json({
+        error: `Quá nhiều lần đăng nhập thất bại. Vui lòng thử lại sau ${lockCheck.retryAfterSec} giây.`,
+        code: 'AUTH_LOCKED',
+        retryAfterSec: lockCheck.retryAfterSec,
+      });
       return;
     }
+
+    const result = loginAccount({
+      email: rawEmail,
+      password: rawPassword,
+      ipAddress: clientIp,
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+    });
+    if (result.error || !result.user || !result.token) {
+      const failState = loginGuard.recordFailure(guardKeys);
+      appendAuditLog({
+        actorUserId: null,
+        actorEmail: normalizedEmail || rawEmail.slice(0, 80) || null,
+        actorRole: 'ANONYMOUS',
+        action: failState.locked ? 'AUTH_LOCKOUT' : 'AUTH_LOGIN',
+        resourceType: 'AUTH',
+        outcome: 'DENIED',
+        ipAddress: clientIp,
+        details: failState.locked
+          ? `Locked for ${failState.retryAfterSec}s (${failState.failures} failures)`
+          : result.error,
+      });
+      if (failState.locked) {
+        res.setHeader('Retry-After', String(failState.retryAfterSec));
+        res.status(429).json({
+          error: `Tài khoản tạm khóa bảo mật trong ${failState.retryAfterSec} giây do nhập sai quá số lần quy định.`,
+          code: 'AUTH_LOCKED',
+          retryAfterSec: failState.retryAfterSec,
+        });
+        return;
+      }
+      res.status(result.statusCode || 401).json({ error: result.error || 'Invalid email or password.' });
+      return;
+    }
+
+    loginGuard.clear(guardKeys);
     appendAuditLog({
       actorUserId: result.user.id,
       actorEmail: result.user.email,
@@ -357,8 +513,9 @@ async function startServer() {
       resourceType: 'AUTH',
       resourceId: result.user.id,
       outcome: 'ALLOWED',
-      ipAddress: getClientIp(req),
+      ipAddress: clientIp,
     });
+    setSessionCookie(res, result.token);
     res.json({
       user: result.user,
       token: result.token,
@@ -372,6 +529,7 @@ async function startServer() {
     if (authReq.sessionId) {
       revokeSession(authReq.sessionId);
     }
+    clearSessionCookie(res);
     if (authReq.user) {
       appendAuditLog({
         actorUserId: authReq.user.id,
@@ -390,11 +548,115 @@ async function startServer() {
     const authReq = req as AuthenticatedRequest;
     res.json({
       user: authReq.user,
+      authTransport: authReq.authTransport ?? 'bearer',
+      sessions: listUserActiveSessions(authReq.user!.id, authReq.sessionId),
       storage: getStorageAdapterStatus(),
       killSwitch: getKillSwitchState(),
       execution: getExecutionReadinessStatus(getKillSwitchState()),
     });
   });
+
+  app.get('/api/auth/sessions', requireAuth, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    res.json({
+      sessions: listUserActiveSessions(authReq.user!.id, authReq.sessionId),
+    });
+  });
+
+  app.post(
+    '/api/auth/sessions/revoke-others',
+    requireAuth,
+    mutationLimiter.middleware('sessions'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const revokedCount = revokeOtherUserSessions(authReq.user!.id, authReq.sessionId);
+      appendAuditLog({
+        actorUserId: authReq.user!.id,
+        actorEmail: authReq.user!.email,
+        actorRole: authReq.user!.role,
+        action: 'AUTH_SESSIONS_REVOKED',
+        resourceType: 'AUTH',
+        outcome: 'ALLOWED',
+        ipAddress: getClientIp(req),
+        details: `Revoked ${revokedCount} other active sessions`,
+      });
+      res.json({
+        revokedCount,
+        sessions: listUserActiveSessions(authReq.user!.id, authReq.sessionId),
+      });
+    }
+  );
+
+  app.post(
+    '/api/auth/change-password',
+    requireAuth,
+    passwordLimiter.middleware('password'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      if (typeof body.currentPassword !== 'string' || typeof body.newPassword !== 'string') {
+        res.status(400).json({ error: 'Current password and new password are required.' });
+        return;
+      }
+      const clientIp = getClientIp(req);
+      const guardKeys = [`pw:${authReq.user!.email}`, `ip_pw:${clientIp}:${authReq.user!.email}`];
+      const lockCheck = loginGuard.checkLockout(guardKeys);
+      if (lockCheck.locked) {
+        res.setHeader('Retry-After', String(lockCheck.retryAfterSec));
+        res.status(429).json({
+          error: `Quá nhiều lần xác minh mật khẩu sai. Thử lại sau ${lockCheck.retryAfterSec} giây.`,
+          retryAfterSec: lockCheck.retryAfterSec,
+        });
+        return;
+      }
+
+      const result = changeAccountPassword({
+        userId: authReq.user!.id,
+        currentPassword: body.currentPassword,
+        newPassword: body.newPassword,
+        ipAddress: clientIp,
+        userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+      });
+
+      if (result.error || !result.user || !result.token) {
+        if (result.statusCode === 401) {
+          loginGuard.recordFailure(guardKeys);
+        }
+        appendAuditLog({
+          actorUserId: authReq.user!.id,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'AUTH_PASSWORD_CHANGED',
+          resourceType: 'AUTH',
+          outcome: 'DENIED',
+          ipAddress: clientIp,
+          details: result.error,
+        });
+        res.status(result.statusCode || 400).json({ error: result.error || 'Password update failed' });
+        return;
+      }
+
+      loginGuard.clear(guardKeys);
+      appendAuditLog({
+        actorUserId: result.user.id,
+        actorEmail: result.user.email,
+        actorRole: result.user.role,
+        action: 'AUTH_PASSWORD_CHANGED',
+        resourceType: 'AUTH',
+        outcome: 'ALLOWED',
+        ipAddress: clientIp,
+        details: `Rotated credentials & revoked ${result.revokedOthers ?? 0} prior sessions`,
+      });
+      setSessionCookie(res, result.token);
+      res.json({
+        user: result.user,
+        token: result.token,
+        expiresAt: result.expiresAt,
+        revokedOthers: result.revokedOthers ?? 0,
+        sessions: listUserActiveSessions(result.user.id),
+      });
+    }
+  );
 
   app.get('/api/storage/status', async (_req, res) => {
     const status = await verifyStorageAdapterHealth();
@@ -452,6 +714,39 @@ async function startServer() {
       scope: authReq.user!.role === 'ADMIN' ? 'ALL_USERS' : 'SELF_ONLY',
     });
   });
+
+  app.get('/api/security/users', requireAuth, requireRole('ADMIN'), (_req, res) => {
+    res.json({ users: listUsersForAdmin() });
+  });
+
+  app.post(
+    '/api/security/users/:id/status',
+    requireAuth,
+    requireRole('ADMIN'),
+    mutationLimiter.middleware('admin_users'),
+    (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const targetUserId = sanitizeText(req.params.id, 80);
+      const isActive = Boolean((req.body as Record<string, unknown>)?.isActive);
+      const result = setUserActiveStatusForAdmin(targetUserId, isActive, authReq.user!.id);
+      if (result.error || !result.user) {
+        res.status(result.statusCode || 400).json({ error: result.error || 'User update failed' });
+        return;
+      }
+      appendAuditLog({
+        actorUserId: authReq.user!.id,
+        actorEmail: authReq.user!.email,
+        actorRole: authReq.user!.role,
+        action: 'ADMIN_USER_STATUS_UPDATE',
+        resourceType: 'USER',
+        resourceId: targetUserId,
+        outcome: 'ALLOWED',
+        ipAddress: getClientIp(req),
+        details: `Set ${result.user.email} isActive=${String(isActive)}`,
+      });
+      res.json({ user: result.user, users: listUsersForAdmin() });
+    }
+  );
 
   app.get('/api/execution/status', (_req, res) => {
     const ks = getKillSwitchState();
@@ -565,9 +860,9 @@ async function startServer() {
 
   // ==================== PUBLIC MARKET INTELLIGENCE & BOOTSTRAP ====================
 
-  app.get('/api/health', async (_req, res) => {
+  app.get('/api/health', async (req, res) => {
     const storage = await verifyStorageAdapterHealth();
-    res.json({
+    sendJsonWithETag(req, res, {
       status: 'ok',
       timestamp: Date.now(),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
@@ -581,11 +876,13 @@ async function startServer() {
     try {
       const authReq = req as AuthenticatedRequest;
       const userId = authReq.user?.id;
-      const [overview, news, macro] = await Promise.all([
-        buildScannerAndOverview(),
-        fetchCryptoNews(),
-        fetchMacroContext().catch(() => null),
-      ]);
+      const [overview, news, macro] = await coalescePublicRead('bootstrap:market', () =>
+        Promise.all([
+          buildScannerAndOverview(),
+          fetchCryptoNews(),
+          fetchMacroContext().catch(() => null),
+        ])
+      );
       const priceMap: Record<string, number> = {};
       for (const row of overview.scannerRows) {
         priceMap[row.ticker.symbol] = row.ticker.price;
@@ -616,33 +913,43 @@ async function startServer() {
         portfolioState.accountEquityUsd
       );
 
-      res.json({
-        overview,
-        signals,
-        stats,
-        debates: getDebateSessions(),
-        news,
-        macro,
-        portfolio: {
-          positions: portfolioState.positions,
-          accountEquityUsd: portfolioState.accountEquityUsd,
-          priceMap,
-          riskSummary,
+      sendJsonWithETag(
+        req,
+        res,
+        {
+          overview,
+          signals,
+          stats,
+          debates: getDebateSessions(),
+          news,
+          macro,
+          portfolio: {
+            positions: portfolioState.positions,
+            accountEquityUsd: portfolioState.accountEquityUsd,
+            priceMap,
+            riskSummary,
+          },
+          paperTrading: {
+            account: paperAccount,
+            summary: computePaperAccountSummary(paperAccount),
+          },
+          priceAlertRules,
+          alerts,
+          sourcesHealth: getAllSourcesHealth(),
+          authStatus: {
+            authenticated: Boolean(authReq.user),
+            user: authReq.user ?? null,
+            authTransport: authReq.authTransport ?? null,
+            activeSessionsCount: authReq.user
+              ? listUserActiveSessions(authReq.user.id, authReq.sessionId).length
+              : 0,
+            ...getAuthBootstrapStatus(),
+            killSwitch: getKillSwitchState(),
+          },
         },
-        paperTrading: {
-          account: paperAccount,
-          summary: computePaperAccountSummary(paperAccount),
-        },
-        priceAlertRules,
-        alerts,
-        sourcesHealth: getAllSourcesHealth(),
-        authStatus: {
-          authenticated: Boolean(authReq.user),
-          user: authReq.user ?? null,
-          ...getAuthBootstrapStatus(),
-          killSwitch: getKillSwitchState(),
-        },
-      });
+        'private, no-cache, must-revalidate',
+        true
+      );
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi đồng bộ dữ liệu tổng hợp' });
     }
@@ -652,13 +959,62 @@ async function startServer() {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
+    // Push instant initial snapshot so mobile/desktop PWA clients render live state without delay
+    const initialTicks: Record<
+      string,
+      {
+        price: number;
+        priceChange24hPct: number;
+        volumeQuote: number;
+        crossExchangeSpreadBps?: number;
+        consensusSources?: number;
+        leadVenue?: 'Binance' | 'Bybit' | 'OKX' | null;
+        velocity1mPct?: number | null;
+        venuePrices?: Partial<Record<'Binance' | 'Bybit' | 'OKX', number>>;
+      }
+    > = {};
+    const sortedTicks = Array.from(getAllLiveTicks().values())
+      .filter((t) => Number.isFinite(t.price) && t.price > 0)
+      .sort((a, b) => (b.volumeQuote || 0) - (a.volumeQuote || 0))
+      .slice(0, 60);
+    for (const t of sortedTicks) {
+      initialTicks[t.symbol] = {
+        price: t.price,
+        priceChange24hPct: t.priceChange24hPct,
+        volumeQuote: t.volumeQuote,
+        crossExchangeSpreadBps: t.crossExchangeSpreadBps,
+        consensusSources: t.consensusSources,
+        leadVenue: t.leadVenue,
+        velocity1mPct: t.velocity1mPct,
+        venuePrices: t.venuePrices,
+      };
+    }
+    const currentSignals = getSignals();
+    if (!res.writableEnded) {
+      res.write(
+        `data: ${JSON.stringify({
+          ts: Date.now(),
+          initial: true,
+          streamHealth: getStreamHealth(),
+          ticks: initialTicks,
+          signals: currentSignals,
+          stats: computeSignalStats(currentSignals),
+          privateStateDirty: false,
+        })}\n\n`
+      );
+    }
+
     const heartbeat = setInterval(() => {
-      res.write(': keepalive\n\n');
+      if (!res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
     }, 20_000);
 
     const unsubscribe = subscribeMarketTicks((ticks, streamHealth) => {
+      if (res.writableEnded) return;
       const priceMap: Record<string, number> = {};
       for (const [sym, t] of Object.entries(ticks)) {
         priceMap[sym] = t.price;
@@ -667,12 +1023,29 @@ async function startServer() {
       const paperEval = updatePaperOrdersWithLivePrices(priceMap);
       const priceAlertEval = evaluatePriceAlertRulesWithLivePrices(priceMap);
 
-      const compactTicks: Record<string, { price: number; priceChange24hPct: number; volumeQuote: number }> = {};
+      const compactTicks: Record<
+        string,
+        {
+          price: number;
+          priceChange24hPct: number;
+          volumeQuote: number;
+          crossExchangeSpreadBps?: number;
+          consensusSources?: number;
+          leadVenue?: 'Binance' | 'Bybit' | 'OKX' | null;
+          velocity1mPct?: number | null;
+          venuePrices?: Partial<Record<'Binance' | 'Bybit' | 'OKX', number>>;
+        }
+      > = {};
       for (const [sym, t] of Object.entries(ticks)) {
         compactTicks[sym] = {
           price: t.price,
           priceChange24hPct: t.priceChange24hPct,
           volumeQuote: t.volumeQuote,
+          crossExchangeSpreadBps: t.crossExchangeSpreadBps,
+          consensusSources: t.consensusSources,
+          leadVenue: t.leadVenue,
+          velocity1mPct: t.velocity1mPct,
+          venuePrices: t.venuePrices,
         };
       }
       // Only stream public market ticks, streamHealth, and public signals to unauthenticated SSE subscribers
@@ -693,7 +1066,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/market/overview', async (_req, res) => {
+  app.get('/api/market/overview', async (req, res) => {
     try {
       const overview = await buildScannerAndOverview();
       if (overview.dataQuality.status === 'ERROR') {
@@ -721,16 +1094,16 @@ async function startServer() {
           acknowledged: false,
         });
       }
-      res.json(overview);
+      sendJsonWithETag(req, res, overview);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi tải dữ liệu thị trường' });
     }
   });
 
-  app.get('/api/market/scanner', async (_req, res) => {
+  app.get('/api/market/scanner', async (req, res) => {
     try {
       const overview = await buildScannerAndOverview();
-      res.json({
+      sendJsonWithETag(req, res, {
         rows: overview.scannerRows,
         tickersCount: overview.tickersCount,
         regime: overview.regime,
@@ -741,11 +1114,46 @@ async function startServer() {
     }
   });
 
+  app.get('/api/market/coins', async (req, res) => {
+    try {
+      const q = sanitizeText(String(req.query.q || ''), 40);
+      const rawLimit = Number(req.query.limit || 220);
+      const limit = Number.isFinite(rawLimit) ? Math.min(300, Math.max(10, Math.round(rawLimit))) : 220;
+      const includeJunk = req.query.includeJunk === '1';
+      const cacheKey = `market:coins:${q.toLowerCase()}:${limit}:${includeJunk ? 1 : 0}`;
+      const directory = await coalescePublicRead(cacheKey, () =>
+        searchMarketCoinDirectory({ query: q, limit, includeJunk })
+      );
+      sendJsonWithETag(req, res, directory);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Lỗi tải danh mục coin toàn thị trường',
+      });
+    }
+  });
+
+  app.get('/api/market/early-alpha', async (req, res) => {
+    try {
+      const rawLimit = Number(req.query.limit || 12);
+      const limit = Number.isFinite(rawLimit) ? Math.min(24, Math.max(3, Math.round(rawLimit))) : 12;
+      const snapshot = await coalescePublicRead(`market:early-alpha:${limit}`, () =>
+        buildEarlyAlphaOverview(limit)
+      );
+      sendJsonWithETag(req, res, snapshot);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Lỗi tải radar phát hiện sớm đa sàn',
+      });
+    }
+  });
+
   app.get('/api/market/heatmap', async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1';
-      const heatmap = await fetchTop50HeatmapCoins(forceRefresh);
-      res.json(heatmap);
+      const heatmap = forceRefresh
+        ? await fetchTop50HeatmapCoins(true)
+        : await coalescePublicRead('market:heatmap', () => fetchTop50HeatmapCoins(false));
+      sendJsonWithETag(req, res, heatmap);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Lỗi tải dữ liệu bản đồ nhiệt Top 50',
@@ -761,8 +1169,10 @@ async function startServer() {
         return;
       }
       const timeframe = normalizeTimeframe(req.query.timeframe, '1h');
-      const data = await buildCoinDeepDive(symbol, timeframe);
-      res.json(data);
+      const data = await coalescePublicRead(`market:coin:${symbol}:${timeframe}`, () =>
+        buildCoinDeepDive(symbol, timeframe)
+      );
+      sendJsonWithETag(req, res, data);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi tải phân tích coin' });
     }
@@ -783,7 +1193,7 @@ async function startServer() {
       const liveTick = getAllLiveTicks().get(symbol);
       const liveCandles = applyLiveTickToCandles(candles, liveTick?.price, timeframe, Date.now(), 260);
 
-      res.json({
+      sendJsonWithETag(req, res, {
         symbol,
         timeframe,
         candles: liveCandles,
@@ -818,8 +1228,10 @@ async function startServer() {
       const forceRefresh = req.query.refresh === '1';
       const rawLimit = Number(req.query.limit || 10);
       const limit = Number.isFinite(rawLimit) ? Math.min(30, Math.max(3, Math.round(rawLimit))) : 10;
-      const summary = await computeTopCoinsVolatility24h(limit, forceRefresh);
-      res.json(summary);
+      const summary = forceRefresh
+        ? await computeTopCoinsVolatility24h(limit, true)
+        : await coalescePublicRead(`market:vol24h:${limit}`, () => computeTopCoinsVolatility24h(limit, false));
+      sendJsonWithETag(req, res, summary);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Lỗi phân tích độ lệch chuẩn giá 24h',
@@ -834,8 +1246,12 @@ async function startServer() {
       const rawLimit = Number(req.query.limit || 8);
       const limit = Number.isFinite(rawLimit) ? Math.min(15, Math.max(3, Math.round(rawLimit))) : 8;
       const forceRefresh = req.query.refresh === '1';
-      const matrix = await computeTopCoinsCorrelationMatrix(window, limit, forceRefresh);
-      res.json(matrix);
+      const matrix = forceRefresh
+        ? await computeTopCoinsCorrelationMatrix(window, limit, true)
+        : await coalescePublicRead(`market:corr:${window}:${limit}`, () =>
+            computeTopCoinsCorrelationMatrix(window, limit, false)
+          );
+      sendJsonWithETag(req, res, matrix);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Lỗi tính ma trận tương quan giá',
@@ -846,8 +1262,10 @@ async function startServer() {
   app.get('/api/market/onchain-flow', async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1';
-      const summary = await fetchLiveOnChainFlow(forceRefresh);
-      res.json(summary);
+      const summary = forceRefresh
+        ? await fetchLiveOnChainFlow(true)
+        : await coalescePublicRead('market:onchain', () => fetchLiveOnChainFlow(false));
+      sendJsonWithETag(req, res, summary);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Lỗi tải dữ liệu dòng tiền On-chain',
@@ -858,8 +1276,10 @@ async function startServer() {
   app.get('/api/market/macro', async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1';
-      const summary = await fetchMacroContext(forceRefresh);
-      res.json(summary);
+      const summary = forceRefresh
+        ? await fetchMacroContext(true)
+        : await coalescePublicRead('market:macro', () => fetchMacroContext(false));
+      sendJsonWithETag(req, res, summary);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Lỗi tải dữ liệu Vĩ mô & Dòng vốn ETF',
@@ -984,12 +1404,12 @@ async function startServer() {
       const modeParam = String(req.query.mode || 'MONTHLY').toUpperCase();
       const mode = modeParam === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
       const forceRefresh = req.query.refresh === '1';
-      const forecast = await generateLongTermRegressionForecast({
-        symbol,
-        mode,
-        forceRefresh,
-      });
-      res.json(forecast);
+      const forecast = forceRefresh
+        ? await generateLongTermRegressionForecast({ symbol, mode, forceRefresh: true })
+        : await coalescePublicRead(`market:ltf:${symbol}:${mode}`, () =>
+            generateLongTermRegressionForecast({ symbol, mode, forceRefresh: false })
+          );
+      sendJsonWithETag(req, res, forecast);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Lỗi tính hồi quy tuyến tính dài hạn',
@@ -1001,7 +1421,7 @@ async function startServer() {
     try {
       const forceRefresh = req.query.refresh === '1';
       const sentiment = await generateAiMarketSentiment(forceRefresh);
-      res.json(sentiment);
+      sendJsonWithETag(req, res, sentiment);
     } catch (err) {
       res.status(500).json({
         error: formatGeminiErrorVi(err) || 'Lỗi tổng hợp phân tích tâm lý thị trường',
@@ -1009,10 +1429,10 @@ async function startServer() {
     }
   });
 
-  app.get('/api/news', async (_req, res) => {
+  app.get('/api/news', async (req, res) => {
     try {
       const items = await fetchCryptoNews();
-      res.json({ items, fetchedAt: Date.now() });
+      sendJsonWithETag(req, res, { items, fetchedAt: items[0]?.publishedAt || 0 });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi tải tin tức' });
     }
@@ -1073,11 +1493,123 @@ async function startServer() {
     }
   );
 
+  app.post(
+    '/api/agents/analyze/stream',
+    requireAuth,
+    aiLimiter.middleware('ai'),
+    async (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const symbol = getValidatedSymbolParam(req.body?.symbol || 'BTCUSDT');
+      if (!symbol) {
+        res.status(400).json({ error: 'Invalid asset symbol format.' });
+        return;
+      }
+      const timeframe = normalizeTimeframe(req.body?.timeframe, '1h');
+      const rawMode = String(req.body?.mode || 'full_debate');
+      const mode: AnalysisMode =
+        rawMode === 'quick_scan' ||
+        rawMode === 'deep_analysis' ||
+        rawMode === 'full_debate' ||
+        rawMode === 'market_wide'
+          ? rawMode
+          : 'full_debate';
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      let closed = false;
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          closed = true;
+        }
+      });
+
+      const writeEvent = (payload: unknown) => {
+        if (closed || res.writableEnded) return;
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      const heartbeat = setInterval(() => {
+        if (closed || res.writableEnded) return;
+        res.write(': keepalive\n\n');
+      }, 6000);
+
+      try {
+        const session = await runMultiAgentAnalysis({
+          symbol,
+          timeframe,
+          mode,
+          onProgress: (ev) => writeEvent(ev),
+        });
+        appendAuditLog({
+          actorUserId: authReq.user!.id,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'MULTI_AGENT_ANALYZE_STREAM',
+          resourceType: 'AGENT_SESSION',
+          resourceId: session.sessionId,
+          outcome: 'ALLOWED',
+          ipAddress: getClientIp(req),
+          details: `${symbol} ${timeframe} (${mode})`,
+        });
+      } catch (err) {
+        writeEvent({
+          phase: 'error',
+          stepNumber: 4,
+          totalSteps: 4,
+          labelVi: formatGeminiErrorVi(err) || 'Lỗi điều phối Multi-Agent',
+          labelEn: 'Multi-Agent orchestration error',
+          error: formatGeminiErrorVi(err) || 'Lỗi điều phối Multi-Agent',
+        });
+      } finally {
+        clearInterval(heartbeat);
+        if (!closed && !res.writableEnded) {
+          res.end();
+        }
+      }
+    }
+  );
+
+  app.post(
+    '/api/ai/decision-gate',
+    requireAuth,
+    aiLimiter.middleware('ai'),
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const symbol = getValidatedSymbolParam(req.body?.symbol || 'BTCUSDT');
+        if (!symbol) {
+          res.status(400).json({ error: 'Invalid asset symbol format.' });
+          return;
+        }
+        const timeframe = normalizeTimeframe(req.body?.timeframe, '1h');
+        const report = await runCalibratedDecisionGateForSymbol(symbol, timeframe);
+        appendAuditLog({
+          actorUserId: authReq.user!.id,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'GEMINI_DECISION_GATE',
+          resourceType: 'AI_DECISION',
+          resourceId: symbol,
+          outcome: report.decisionGate.available ? 'ALLOWED' : 'DENIED',
+          ipAddress: getClientIp(req),
+          details: `${symbol} ${timeframe} -> available=${report.decisionGate.available}`,
+        });
+        res.json(report);
+      } catch (err) {
+        res.status(500).json({ error: formatGeminiErrorVi(err) || 'Lỗi đánh giá Decisions API' });
+      }
+    }
+  );
+
   app.get('/api/debates', (_req, res) => {
     res.json({ debates: getDebateSessions() });
   });
 
-  app.get('/api/signals', async (_req, res) => {
+  app.get('/api/signals', async (req, res) => {
     try {
       const { tickers } = await fetchAllTickers();
       const priceMap: Record<string, number> = {};
@@ -1088,7 +1620,7 @@ async function startServer() {
 
       const { signals } = updateSignalsWithLivePrices(priceMap);
       const stats = computeSignalStats(signals);
-      res.json({ signals, stats });
+      sendJsonWithETag(req, res, { signals, stats });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi tải lịch sử tín hiệu' });
     }
@@ -1098,8 +1630,10 @@ async function startServer() {
     try {
       const tfParam = normalizeTimeframe(req.query.timeframe, '1h');
       const forceRefresh = req.query.refresh === '1';
-      const radar = await buildLiveSignalRadar(tfParam, forceRefresh);
-      res.json(radar);
+      const radar = forceRefresh
+        ? await buildLiveSignalRadar(tfParam, true)
+        : await coalescePublicRead(`signals:radar:${tfParam}`, () => buildLiveSignalRadar(tfParam, false));
+      sendJsonWithETag(req, res, radar);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Lỗi quét Radar tín hiệu trực tiếp',
@@ -1945,7 +2479,11 @@ async function startServer() {
   );
 
   app.use('/api', (req, res) => {
-    res.status(404).json({ error: `API endpoint không tồn tại: ${req.originalUrl}` });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(404).json({
+      error: `API endpoint không tồn tại: ${req.originalUrl}`,
+      code: 'API_NOT_FOUND',
+    });
   });
 
   if (process.env.NODE_ENV !== 'production') {
@@ -1971,6 +2509,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`NEXUS CRYPTO INTELLIGENCE AI server listening on http://0.0.0.0:${PORT}`);
+    void warmMarketCaches();
   });
 }
 

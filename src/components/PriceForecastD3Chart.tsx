@@ -10,16 +10,24 @@ import {
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
+import { formatChartAxisPrice } from '../engine/candlestick';
+import {
+  clampAxisBadgeY,
+  computeDomainWithLivePrice,
+  shouldHideAxisTickNearPrice,
+} from '../engine/chartLiveOverlay';
 import { PriceForecastPoint, PriceForecastResult, Timeframe } from '../engine/types';
 import { AppLocale } from '../i18n/translations';
 import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
 import { formatPrice } from '../utils/format';
 import { PriceAlertDraft } from './PriceAlertsManagerView';
+import { PriceFlashValue } from './PriceFlashValue';
 
 interface PriceForecastD3ChartProps {
   symbol: string;
   timeframe: Timeframe;
+  livePrice?: number;
   onOpenPriceAlert?: (draft: PriceAlertDraft) => void;
 }
 
@@ -43,17 +51,13 @@ function formatStepOffset(step: number, tf: Timeframe, locale: AppLocale): strin
 }
 
 function formatYPriceTick(v: number): string {
-  if (!Number.isFinite(v)) return '0';
-  if (v >= 1000) return `$${Math.round(v).toLocaleString('en-US')}`;
-  if (v >= 10) return `$${v.toFixed(1)}`;
-  if (v >= 1) return `$${v.toFixed(2)}`;
-  if (v >= 0.01) return `$${v.toFixed(4)}`;
-  return `$${v.toFixed(6)}`;
+  return formatChartAxisPrice(v);
 }
 
 export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
   symbol,
   timeframe,
+  livePrice,
   onOpenPriceAlert,
 }) => {
   const { locale, t, td } = useLocale();
@@ -71,6 +75,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const lastAnimatedKeyRef = useRef<string>('');
   const [chartWidth, setChartWidth] = useState<number>(880);
 
   const loadForecast = useCallback(
@@ -111,26 +116,52 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  const combinedPoints = useMemo(() => {
-    if (!forecast) return [] as PriceForecastPoint[];
-    const hist = forecast.historicalSeries.slice(0, -1);
-    return [...hist, ...forecast.forecastSeries];
-  }, [forecast]);
+  const effectiveLivePrice = useMemo(() => {
+    if (typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0) {
+      return livePrice;
+    }
+    return forecast?.currentPrice ?? 0;
+  }, [livePrice, forecast?.currentPrice]);
+
+  const { syncedHistorical, syncedForecast, combinedPoints } = useMemo(() => {
+    if (!forecast) {
+      return {
+        syncedHistorical: [] as PriceForecastPoint[],
+        syncedForecast: [] as PriceForecastPoint[],
+        combinedPoints: [] as PriceForecastPoint[],
+      };
+    }
+    const hist = forecast.historicalSeries.map((pt, idx) =>
+      idx === forecast.historicalSeries.length - 1 && effectiveLivePrice > 0
+        ? { ...pt, price: effectiveLivePrice }
+        : pt
+    );
+    const fc = forecast.forecastSeries.map((pt, idx) =>
+      idx === 0 && effectiveLivePrice > 0
+        ? { ...pt, price: effectiveLivePrice }
+        : pt
+    );
+    return {
+      syncedHistorical: hist,
+      syncedForecast: fc,
+      combinedPoints: [...hist.slice(0, -1), ...fc],
+    };
+  }, [forecast, effectiveLivePrice]);
 
   useEffect(() => {
     const svgEl = svgRef.current;
     if (
       !svgEl ||
       !forecast ||
-      forecast.historicalSeries.length === 0 ||
-      forecast.forecastSeries.length === 0
+      syncedHistorical.length === 0 ||
+      syncedForecast.length === 0
     ) {
       return;
     }
 
     const height = 295;
-    const margin = { top: 24, right: 64, bottom: 34, left: 16 };
-    const innerW = Math.max(190, chartWidth - margin.left - margin.right);
+    const margin = { top: 24, right: 68, bottom: 34, left: 14 };
+    const innerW = Math.max(185, chartWidth - margin.left - margin.right);
     const innerH = Math.max(120, height - margin.top - margin.bottom);
 
     const svg = d3.select(svgEl);
@@ -170,30 +201,26 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
     const root = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
 
     const allTimes = [
-      ...forecast.historicalSeries.map((d) => d.timestamp),
-      ...forecast.forecastSeries.map((d) => d.timestamp),
+      ...syncedHistorical.map((d) => d.timestamp),
+      ...syncedForecast.map((d) => d.timestamp),
     ];
     const allPrices = [
-      ...forecast.historicalSeries.map((d) => d.price),
-      ...forecast.forecastSeries.map((d) => d.price),
-      ...forecast.forecastSeries.map((d) => d.upperBand ?? d.price),
-      ...forecast.forecastSeries.map((d) => d.lowerBand ?? d.price),
+      ...syncedHistorical.map((d) => d.price),
+      ...syncedForecast.map((d) => d.price),
+      ...syncedForecast.map((d) => d.upperBand ?? d.price),
+      ...syncedForecast.map((d) => d.lowerBand ?? d.price),
       forecast.keySupport,
       forecast.keyResistance,
     ].filter((v) => Number.isFinite(v) && v > 0);
 
     const xMin = d3.min(allTimes) ?? Date.now() - 36 * 3600_000;
     const xMax = d3.max(allTimes) ?? Date.now() + 12 * 3600_000;
-    const yMinRaw = d3.min(allPrices) ?? forecast.currentPrice * 0.95;
-    const yMaxRaw = d3.max(allPrices) ?? forecast.currentPrice * 1.05;
-    const ySpan = Math.max(forecast.currentPrice * 0.005, yMaxRaw - yMinRaw);
+    const yMinRaw = d3.min(allPrices) ?? (effectiveLivePrice || forecast.currentPrice) * 0.95;
+    const yMaxRaw = d3.max(allPrices) ?? (effectiveLivePrice || forecast.currentPrice) * 1.05;
+    const [yLo, yHi] = computeDomainWithLivePrice(yMinRaw, yMaxRaw, effectiveLivePrice, 0.1);
 
     const xScale = d3.scaleTime().domain([new Date(xMin), new Date(xMax)]).range([0, innerW]);
-    const yScale = d3
-      .scaleLinear()
-      .domain([Math.max(1e-9, yMinRaw - ySpan * 0.1), yMaxRaw + ySpan * 0.1])
-      .nice()
-      .range([innerH, 0]);
+    const yScale = d3.scaleLinear().domain([yLo, yHi]).nice().range([innerH, 0]);
 
     // Gridlines
     root
@@ -211,7 +238,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       .attr('stroke-width', 1);
 
     // Future shaded region
-    const anchorPt = forecast.forecastSeries[0];
+    const anchorPt = syncedForecast[0];
     const anchorX = xScale(new Date(anchorPt.timestamp));
     root
       .append('rect')
@@ -259,7 +286,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       .y1((d) => yScale(d.price))
       .curve(d3.curveMonotoneX);
 
-    root.append('path').datum(forecast.historicalSeries).attr('fill', 'url(#nexus-price-hist-grad)').attr('d', histArea);
+    root.append('path').datum(syncedHistorical).attr('fill', 'url(#nexus-price-hist-grad)').attr('d', histArea);
 
     // 95% AI Confidence Cone
     const coneArea = d3
@@ -271,7 +298,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
     root
       .append('path')
-      .datum(forecast.forecastSeries)
+      .datum(syncedForecast)
       .attr('data-testid', 'd3-price-forecast-band')
       .attr('fill', 'url(#nexus-price-cone-grad)')
       .attr('stroke', 'rgba(34, 211, 238, 0.22)')
@@ -293,7 +320,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
       root
         .append('path')
-        .datum(forecast.forecastSeries)
+        .datum(syncedForecast)
         .attr('fill', 'none')
         .attr('stroke', 'rgba(16, 185, 129, 0.5)')
         .attr('stroke-width', 1.2)
@@ -302,7 +329,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
       root
         .append('path')
-        .datum(forecast.forecastSeries)
+        .datum(syncedForecast)
         .attr('fill', 'none')
         .attr('stroke', 'rgba(244, 63, 94, 0.5)')
         .attr('stroke-width', 1.2)
@@ -319,7 +346,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
     const histPath = root
       .append('path')
-      .datum(forecast.historicalSeries)
+      .datum(syncedHistorical)
       .attr('data-testid', 'd3-price-historical-line')
       .attr('fill', 'none')
       .attr('stroke', '#D6D3D1')
@@ -328,7 +355,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
     const forecastPath = root
       .append('path')
-      .datum(forecast.forecastSeries)
+      .datum(syncedForecast)
       .attr('data-testid', 'd3-price-forecast-line')
       .attr('fill', 'none')
       .attr('stroke', aiStroke)
@@ -336,10 +363,16 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       .attr('stroke-dasharray', '6,4')
       .attr('d', priceLine);
 
+    const animKey = `${forecast.symbol}-${forecast.timeframe}-${forecast.horizonSteps}-${forecast.generatedAt}`;
+    const shouldAnimateIntro = lastAnimatedKeyRef.current !== animKey;
+    if (shouldAnimateIntro) {
+      lastAnimatedKeyRef.current = animKey;
+    }
+
     const reduceMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (!reduceMotion) {
+    if (!reduceMotion && shouldAnimateIntro) {
       const node = histPath.node();
       if (node && typeof node.getTotalLength === 'function') {
         const len = node.getTotalLength();
@@ -384,17 +417,38 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
       .text(t('HIỆN TẠI', 'NOW'));
 
+    // Horizontal live spot guide + Glowing Anchor at 0
+    const liveSpotY = yScale(anchorPt.price);
+    root
+      .append('line')
+      .attr('x1', 0)
+      .attr('x2', innerW)
+      .attr('y1', liveSpotY)
+      .attr('y2', liveSpotY)
+      .attr('stroke', '#FBBF24')
+      .attr('stroke-width', 1.1)
+      .attr('stroke-dasharray', '4,3')
+      .attr('opacity', 0.8);
+
     root
       .append('circle')
       .attr('cx', anchorX)
-      .attr('cy', yScale(anchorPt.price))
+      .attr('cy', liveSpotY)
+      .attr('r', 9)
+      .attr('fill', '#FBBF24')
+      .attr('fill-opacity', 0.22);
+
+    root
+      .append('circle')
+      .attr('cx', anchorX)
+      .attr('cy', liveSpotY)
       .attr('r', 4.5)
       .attr('fill', '#FBBF24')
       .attr('stroke', '#0A0908')
       .attr('stroke-width', 2);
 
     // Terminal target node
-    const terminal = forecast.forecastSeries[forecast.forecastSeries.length - 1];
+    const terminal = syncedForecast[syncedForecast.length - 1];
     const tx = xScale(new Date(terminal.timestamp));
     const ty = yScale(terminal.price);
     root
@@ -435,10 +489,38 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       .call(yAxis);
     yAxisG.selectAll('path, line').attr('stroke', '#334155');
     yAxisG
-      .selectAll('text')
+      .selectAll<SVGTextElement, number>('text')
       .attr('fill', '#94A3B8')
       .attr('font-size', '10px')
-      .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace');
+      .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
+      .style('opacity', (d) =>
+        shouldHideAxisTickNearPrice(yScale(d), liveSpotY, 16) ? 0 : 1
+      );
+
+    // Right-Axis Live Price Pill
+    const clampedLiveY = clampAxisBadgeY(liveSpotY, innerH, 18);
+    const livePillG = root
+      .append('g')
+      .attr('data-testid', 'price-forecast-live-axis-pill')
+      .attr('transform', `translate(${innerW + 2}, ${clampedLiveY - 9})`);
+    livePillG
+      .append('rect')
+      .attr('width', Math.max(58, margin.right - 3))
+      .attr('height', 18)
+      .attr('rx', 3)
+      .attr('fill', '#F59E0B')
+      .attr('stroke', '#0A0908')
+      .attr('stroke-width', 1.2);
+    livePillG
+      .append('text')
+      .attr('x', 5)
+      .attr('y', 12.5)
+      .attr('text-anchor', 'start')
+      .attr('fill', '#041016')
+      .attr('font-size', '10px')
+      .attr('font-weight', '700')
+      .attr('font-family', 'JetBrains Mono, ui-monospace, monospace')
+      .text(formatYPriceTick(anchorPt.price));
 
     // Interactive Crosshair Bisector
     const hoverGuide = root
@@ -497,7 +579,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
         hoverDot.style('opacity', 0);
         setHovered(null);
       });
-  }, [forecast, chartWidth, combinedPoints, showScenarios, locale, t]);
+  }, [forecast, syncedHistorical, syncedForecast, chartWidth, combinedPoints, showScenarios, locale, t, effectiveLivePrice]);
 
   const biasColor =
     forecast?.biasLabel === 'TĂNG GIÁ (BULLISH)'
@@ -587,12 +669,18 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       </div>
 
       {/* 4-Card KPI Strip */}
-      {forecast && (
+      {forecast && (() => {
+        const refSpot = effectiveLivePrice > 0 ? effectiveLivePrice : forecast.currentPrice;
+        const liveTargetDeltaPct =
+          refSpot > 0
+            ? Number((((forecast.expectedTargetPrice - refSpot) / refSpot) * 100).toFixed(2))
+            : forecast.expectedChangePct;
+        return (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
             <div className="text-stone-400 flex items-center justify-between">
               <span>{t(`Mục tiêu AI (+${forecast.horizonSteps} nến)`, `AI Target (+${forecast.horizonSteps} bars)`)}</span>
-              {forecast.expectedChangePct >= 0 ? (
+              {liveTargetDeltaPct >= 0 ? (
                 <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               ) : (
                 <TrendingDown className="w-3.5 h-3.5 text-rose-400 shrink-0" />
@@ -602,12 +690,15 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
               {formatPrice(forecast.expectedTargetPrice)}
             </div>
             <div
-              className={`text-[11px] font-mono tabular-nums ${
-                forecast.expectedChangePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+              className={`text-[11px] font-mono tabular-nums flex flex-wrap items-center gap-1 ${
+                liveTargetDeltaPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
               }`}
             >
-              {forecast.expectedChangePct >= 0 ? '+' : ''}
-              {forecast.expectedChangePct}% {t('so với', 'vs')} {formatPrice(forecast.currentPrice)}
+              <span>
+                {liveTargetDeltaPct >= 0 ? '+' : ''}
+                {liveTargetDeltaPct}% {t('so với', 'vs')}
+              </span>
+              <PriceFlashValue value={refSpot} className="text-stone-200" />
             </div>
           </div>
 
@@ -652,7 +743,8 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Legend & Quick Alert Trigger */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400">

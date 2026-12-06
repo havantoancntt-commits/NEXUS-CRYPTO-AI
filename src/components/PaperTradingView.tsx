@@ -29,6 +29,7 @@ import {
 } from '../utils/format';
 import { DateRangeFilterBar } from './DateRangeFilterBar';
 import { LiveClockText } from './LiveClockText';
+import { CoinSearchPicker } from './CoinSearchPicker';
 import { useLocale } from '../i18n/LocaleContext';
 
 export interface PaperOrderDraft {
@@ -84,15 +85,8 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
   onResetAccount,
 }) => {
   const { locale, t, td, fmtFullDateTime, fmtRelTime, fmtSession } = useLocale();
-  const symbolOptions = useMemo(() => {
-    const base = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'LINKUSDT', 'AVAXUSDT'];
-    for (const r of scannerRows.slice(0, 20)) {
-      if (!base.includes(r.ticker.symbol)) base.push(r.ticker.symbol);
-    }
-    return base;
-  }, [scannerRows]);
-
   const [symbol, setSymbol] = useState(draft?.symbol || 'BTCUSDT');
+  const [pickedLivePrice, setPickedLivePrice] = useState<number>(0);
   const [side, setSide] = useState<'LONG' | 'SHORT'>(draft?.side || 'LONG');
   const [orderType, setOrderType] = useState<PaperOrderType>('MARKET');
   const [leverage, setLeverage] = useState(5);
@@ -118,7 +112,11 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
   const [editTp2, setEditTp2] = useState('');
   const [editTrail, setEditTrail] = useState('');
 
-  const livePrice = priceMap[symbol] || scannerRows.find((r) => r.ticker.symbol === symbol)?.ticker.price || 0;
+  const livePrice =
+    priceMap[symbol] ||
+    scannerRows.find((r) => r.ticker.symbol === symbol)?.ticker.price ||
+    pickedLivePrice ||
+    0;
 
   // Apply pre-filled draft from AI Signal / Coin Analysis
   useEffect(() => {
@@ -147,8 +145,12 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
   }, [draft]);
 
   // Auto-populate sensible SL/TP/Qty when switching coin manually without draft
-  const applyDefaultLevels = (sym: string, targetSide: 'LONG' | 'SHORT', pctOverride?: number) => {
-    const p = priceMap[sym] || scannerRows.find((r) => r.ticker.symbol === sym)?.ticker.price || 0;
+  const applyDefaultLevels = (sym: string, targetSide: 'LONG' | 'SHORT', pctOverride?: number, knownPrice?: number) => {
+    const p =
+      priceMap[sym] ||
+      scannerRows.find((r) => r.ticker.symbol === sym)?.ticker.price ||
+      knownPrice ||
+      0;
     if (p <= 0) return;
     const dec = p >= 100 ? 2 : p >= 1 ? 4 : 6;
     setLimitPrice(p.toFixed(dec));
@@ -390,23 +392,20 @@ export const PaperTradingView: React.FC<PaperTradingViewProps> = ({
 
           {/* Pair & Order Type */}
           <div className="grid grid-cols-2 gap-2.5 text-xs">
-            <div>
-              <label htmlFor="pt-symbol" className="block text-stone-400 mb-1">{t('Cặp giao dịch', 'Trading Pair')}</label>
-              <select
-                id="pt-symbol"
-                value={symbol}
-                onChange={(e) => {
-                  const nextSym = e.target.value;
-                  setSymbol(nextSym);
-                  applyDefaultLevels(nextSym, side);
-                }}
-                className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 font-mono text-stone-100 min-h-[40px]"
-              >
-                {symbolOptions.map((s) => (
-                  <option key={s} value={s}>{s}</option>
-                ))}
-              </select>
-            </div>
+            <CoinSearchPicker
+              id="pt-symbol"
+              testId="paper-symbol-picker"
+              label={t('Cặp giao dịch', 'Trading Pair')}
+              value={symbol}
+              scannerRows={scannerRows}
+              priceMap={priceMap}
+              onChange={(nextSym, item) => {
+                setSymbol(nextSym);
+                const nextP = item?.price && item.price > 0 ? item.price : 0;
+                setPickedLivePrice(nextP);
+                applyDefaultLevels(nextSym, side, undefined, nextP);
+              }}
+            />
             <div>
               <span className="block text-stone-400 mb-1">{t('Loại lệnh', 'Order Type')}</span>
               <div className="grid grid-cols-2 gap-1 rounded-lg border border-stone-800 bg-[#0A0908] p-1">

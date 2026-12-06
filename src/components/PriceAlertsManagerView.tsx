@@ -32,6 +32,7 @@ import { formatPrice } from '../utils/format';
 import { BrowserPushPermission } from '../utils/notifications';
 import { PaperOrderDraft } from './PaperTradingView';
 import { PWAInstallButton } from './PWAInstallButton';
+import { CoinSearchPicker } from './CoinSearchPicker';
 import { useLocale } from '../i18n/LocaleContext';
 
 export interface PriceAlertDraft {
@@ -101,16 +102,8 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
   onOpenPaperTrade,
 }) => {
   const { t, td, fmtFullDateTime, fmtShortDateTime } = useLocale();
-  const symbolOptions = useMemo(() => {
-    const base = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'LINKUSDT', 'AVAXUSDT', 'PEPEUSDT'];
-    for (const r of scannerRows.slice(0, 25)) {
-      if (!base.includes(r.ticker.symbol)) base.push(r.ticker.symbol);
-    }
-    if (draft?.symbol && !base.includes(draft.symbol)) base.unshift(draft.symbol);
-    return base;
-  }, [scannerRows, draft]);
-
   const [symbol, setSymbol] = useState(draft?.symbol || 'BTCUSDT');
+  const [pickedLivePrice, setPickedLivePrice] = useState<number>(0);
   const [condition, setCondition] = useState<PriceAlertCondition>(draft?.condition || 'ABOVE');
   const [targetPrice, setTargetPrice] = useState('');
   const [zoneMin, setZoneMin] = useState('');
@@ -128,7 +121,10 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
   const [priorityFilter, setPriorityFilter] = useState<AlertPriorityFilter>('ALL');
 
   const livePrice =
-    priceMap[symbol] || scannerRows.find((r) => r.ticker.symbol === symbol)?.ticker.price || 0;
+    priceMap[symbol] ||
+    scannerRows.find((r) => r.ticker.symbol === symbol)?.ticker.price ||
+    pickedLivePrice ||
+    0;
 
   const formatInputPrice = (p: number) => {
     const dec = p >= 100 ? 2 : p >= 1 ? 4 : 6;
@@ -332,29 +328,29 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
 
           {/* Symbol & Suggested Entry Side */}
           <div className="grid grid-cols-2 gap-2.5 text-xs">
-            <div>
-              <label htmlFor="pa-symbol" className="block text-stone-400 mb-1">{t('Cặp tiền điện tử', 'Crypto Pair')}</label>
-              <select
-                id="pa-symbol"
-                value={symbol}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setSymbol(next);
-                  const p =
-                    priceMap[next] || scannerRows.find((r) => r.ticker.symbol === next)?.ticker.price || 0;
-                  if (p > 0) {
-                    setTargetPrice(formatInputPrice(condition === 'BELOW' ? p * 0.985 : p * 1.015));
-                    setZoneMin(formatInputPrice(p * 0.992));
-                    setZoneMax(formatInputPrice(p * 1.008));
-                  }
-                }}
-                className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-2 font-mono text-stone-100 min-h-[40px]"
-              >
-                {symbolOptions.map((s) => (
-                  <option key={s} value={s}>{s}</option>
-                ))}
-              </select>
-            </div>
+            <CoinSearchPicker
+              id="pa-symbol"
+              testId="alert-symbol-picker"
+              label={t('Cặp tiền điện tử', 'Crypto Pair')}
+              value={symbol}
+              scannerRows={scannerRows}
+              priceMap={priceMap}
+              onChange={(next, item) => {
+                setSymbol(next);
+                const knownP = item?.price && item.price > 0 ? item.price : 0;
+                setPickedLivePrice(knownP);
+                const p =
+                  priceMap[next] ||
+                  scannerRows.find((r) => r.ticker.symbol === next)?.ticker.price ||
+                  knownP ||
+                  0;
+                if (p > 0) {
+                  setTargetPrice(formatInputPrice(condition === 'BELOW' ? p * 0.985 : p * 1.015));
+                  setZoneMin(formatInputPrice(p * 0.992));
+                  setZoneMax(formatInputPrice(p * 1.008));
+                }
+              }}
+            />
 
             <div>
               <label htmlFor="pa-side" className="block text-stone-400 mb-1">{t('Hướng điểm vào lệnh', 'Bias Direction')}</label>
@@ -798,6 +794,7 @@ export const PriceAlertsManagerView: React.FC<PriceAlertsManagerViewProps> = ({
                   [
                     { id: 'ALL' as const, label: t('Tất cả', 'All') },
                     { id: 'UNREAD' as const, label: `${t('Chưa đọc', 'Unread')} (${unreadCount})` },
+                    { id: 'EARLY' as const, label: t('Cảnh báo sớm AI', 'Smart Early') },
                     { id: 'PRICE' as const, label: t('Ngưỡng giá & Entry', 'Price & Entry') },
                     { id: 'SIGNALS' as const, label: t('Tín hiệu & TP/SL', 'Signals & TP/SL') },
                   ] as const

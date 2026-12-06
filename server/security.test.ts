@@ -4,13 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  LoginAttemptGuard,
   SlidingWindowRateLimiter,
+  extractSessionCookieToken,
   hashPassword,
   sanitizeEmail,
   sanitizeSymbol,
   sanitizeText,
   signSessionToken,
   stripPrototypeKeys,
+  validateStrongPassword,
+  verifyCookieMutationCsrf,
   verifyPassword,
   verifySessionToken,
 } from './securityCore';
@@ -717,5 +721,144 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
 
   await adapter.close();
 });
+
+test('Auth Hardening: LoginAttemptGuard lockouts, strong password policy, cookie extraction & anti-CSRF checks', () => {
+  // Strong password policy rejects short or single-class passwords
+  assert.equal(validateStrongPassword('123456').valid, false);
+  assert.equal(validateStrongPassword('abcdefgh').valid, false);
+  assert.equal(validateStrongPassword('12345678').valid, false);
+  assert.equal(validateStrongPassword('Nexus2026!').valid, true);
+
+  // Brute-force guard triggers 5-minute lockout after 5 failures and clears after verified success
+  const guard = new LoginAttemptGuard(15 * 60_000);
+  const t0 = 1_750_000_000_000;
+  const keys = ['email:test@nexus.io', 'ip_email:1.2.3.4:test@nexus.io'];
+  for (let i = 0; i < 4; i++) {
+    const res = guard.recordFailure(keys, t0 + i * 1000);
+    assert.equal(res.locked, false);
+  }
+  const fifth = guard.recordFailure(keys, t0 + 5000);
+  assert.equal(fifth.locked, true);
+  assert.ok(fifth.retryAfterSec >= 290);
+  assert.equal(guard.checkLockout(keys, t0 + 10_000).locked, true);
+  // After cooldown expires, checkLockout unlocks
+  assert.equal(guard.checkLockout(keys, t0 + 5 * 60_000 + 6000).locked, false);
+  guard.clear(keys);
+  assert.equal(guard.checkLockout(keys, t0 + 10_000).locked, false);
+
+  // Signed HttpOnly cookie extraction
+  assert.equal(
+    extractSessionCookieToken({
+      headers: { cookie: 'other=1; nexus_sid=abcDef_123.sig_456; theme=dark' },
+    } as never),
+    'abcDef_123.sig_456'
+  );
+  assert.equal(
+    extractSessionCookieToken({ headers: { cookie: 'nexus_sid=bad$token' } } as never),
+    null
+  );
+
+  // Cookie CSRF protection requires both X-Requested-With and matching Origin/Host
+  assert.equal(
+    verifyCookieMutationCsrf({ headers: { host: 'app.nexus.io', origin: 'https://app.nexus.io' } } as never).ok,
+    false
+  );
+  assert.equal(
+    verifyCookieMutationCsrf({
+      headers: {
+        host: 'app.nexus.io',
+        origin: 'https://evil-attacker.com',
+        'x-requested-with': 'XMLHttpRequest',
+      },
+    } as never).ok,
+    false
+  );
+  assert.equal(
+    verifyCookieMutationCsrf({
+      headers: {
+        host: 'app.nexus.io',
+        origin: 'https://app.nexus.io',
+        'x-requested-with': 'XMLHttpRequest',
+      },
+    } as never).ok,
+    true
+  );
+});
+
+test('Auth Hardening: session list/revocation, password rotation, env admin sync & admin RBAC user status', async () => {
+  const storage = await import('./storage');
+
+  // Re-test password rotation & session revocation on trader1 from earlier test
+  const loginA = storage.loginAccount({
+    email: 'trader1@nexus-crypto.io',
+    password: 'TraderPassword123',
+    ipAddress: '198.51.100.10',
+    userAgent: 'Mozilla/5.0 Chrome/126.0.0.0',
+  });
+  const loginB = storage.loginAccount({
+    email: 'trader1@nexus-crypto.io',
+    password: 'TraderPassword123',
+    ipAddress: '198.51.100.11',
+    userAgent: 'Mozilla/5.0 Safari/605.1.15',
+  });
+  assert.ok(loginA.token && loginB.token && loginA.user);
+
+  const sessionsBefore = storage.listUserActiveSessions(loginA.user!.id);
+  assert.ok(sessionsBefore.length >= 2);
+  assert.ok(sessionsBefore[0].ipPrefix.includes('*'));
+
+  // Wrong current password rejected
+  const wrongPw = storage.changeAccountPassword({
+    userId: loginA.user!.id,
+    currentPassword: 'WrongCurrentPassword1',
+    newPassword: 'RotatedPassword999!',
+  });
+  assert.equal(wrongPw.statusCode, 401);
+
+  // Valid password rotation revokes all prior sessions and issues a new working token
+  const rotated = storage.changeAccountPassword({
+    userId: loginA.user!.id,
+    currentPassword: 'TraderPassword123',
+    newPassword: 'RotatedPassword999!',
+    ipAddress: '198.51.100.10',
+    userAgent: 'Mozilla/5.0 Chrome/126.0.0.0',
+  });
+  assert.ok(rotated.token && rotated.user);
+  assert.equal(storage.resolveAuthenticatedSession(loginA.token!), null);
+  assert.equal(storage.resolveAuthenticatedSession(loginB.token!), null);
+  assert.ok(storage.resolveAuthenticatedSession(rotated.token!));
+
+  // Admin RBAC: cannot deactivate self, can suspend trader1 (which immediately revokes trader1's session)
+  const adminUsers = storage.listUsersForAdmin();
+  const adminUser = adminUsers.find((u) => u.role === 'ADMIN');
+  assert.ok(adminUser);
+  const selfSuspend = storage.setUserActiveStatusForAdmin(adminUser!.id, false, adminUser!.id);
+  assert.equal(selfSuspend.statusCode, 400);
+
+  const suspendTrader = storage.setUserActiveStatusForAdmin(loginA.user!.id, false, adminUser!.id);
+  assert.equal(suspendTrader.user?.isActive, false);
+  assert.equal(storage.resolveAuthenticatedSession(rotated.token!), null);
+
+  // Env-configured admin sync provisions/updates admin strictly from process.env
+  const prevEmail = process.env.ADMIN_EMAIL;
+  const prevPw = process.env.ADMIN_PASSWORD;
+  process.env.ADMIN_EMAIL = 'env.admin@nexus-crypto.io';
+  process.env.ADMIN_PASSWORD = 'EnvAdminSecret2026!';
+  try {
+    storage.syncEnvConfiguredAdminAccount();
+    const envLogin = storage.loginAccount({
+      email: 'env.admin@nexus-crypto.io',
+      password: 'EnvAdminSecret2026!',
+    });
+    assert.ok(envLogin.user && envLogin.token);
+    assert.equal(envLogin.user?.role, 'ADMIN');
+  } finally {
+    if (prevEmail === undefined) delete process.env.ADMIN_EMAIL;
+    else process.env.ADMIN_EMAIL = prevEmail;
+    if (prevPw === undefined) delete process.env.ADMIN_PASSWORD;
+    else process.env.ADMIN_PASSWORD = prevPw;
+  }
+});
+
 
 

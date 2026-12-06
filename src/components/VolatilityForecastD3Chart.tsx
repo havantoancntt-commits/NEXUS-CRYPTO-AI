@@ -1,15 +1,34 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import { Activity, RefreshCw, Sparkles, TrendingUp } from 'lucide-react';
-import { VolatilityForecastPoint, VolatilityForecastResult } from '../engine/types';
+import { formatChartAxisPrice } from '../engine/candlestick';
+import {
+  buildSpotOverlaySeries,
+  clampAxisBadgeY,
+  computeDomainWithLivePrice,
+  resolveEffectiveLivePrice,
+  shouldHideAxisTickNearPrice,
+} from '../engine/chartLiveOverlay';
+import {
+  MarketTicker,
+  ScannerRow,
+  VolatilityForecastPoint,
+  VolatilityForecastResult,
+} from '../engine/types';
 import { AppLocale } from '../i18n/translations';
 import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
-import { formatPrice } from '../utils/format';
+import { formatPct, formatPrice } from '../utils/format';
+import { PriceFlashValue } from './PriceFlashValue';
 
 interface VolatilityForecastD3ChartProps {
   symbol?: string;
   embedded?: boolean;
+  livePrice?: number;
+  priceMap?: Record<string, number>;
+  btcTicker?: MarketTicker | null;
+  ethTicker?: MarketTicker | null;
+  scannerRows?: ScannerRow[];
   onSelectCoin?: (symbol: string) => void;
 }
 
@@ -31,11 +50,17 @@ function formatOffsetLabel(offset: number, locale: AppLocale): string {
 export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps> = ({
   symbol: propSymbol,
   embedded = false,
+  livePrice,
+  priceMap,
+  btcTicker,
+  ethTicker,
+  scannerRows,
   onSelectCoin,
 }) => {
   const { locale, t, td } = useLocale();
   const [selectedSymbol, setSelectedSymbol] = useState<string>(propSymbol || 'BTCUSDT');
   const [forecast, setForecast] = useState<VolatilityForecastResult | null>(null);
+  const [showSpotOverlay, setShowSpotOverlay] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [hoveredPoint, setHoveredPoint] = useState<{
@@ -44,6 +69,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
     y: number;
     width: number;
   } | null>(null);
+  const lastAnimatedKeyRef = useRef<string>('');
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -92,6 +118,48 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
     return () => ro.disconnect();
   }, []);
 
+  const liveResolution = useMemo(
+    () =>
+      resolveEffectiveLivePrice({
+        symbol: selectedSymbol,
+        livePrice,
+        priceMap,
+        btcTicker,
+        ethTicker,
+        scannerRows,
+        fallbackPrice: forecast?.currentPrice,
+      }),
+    [selectedSymbol, livePrice, priceMap, btcTicker, ethTicker, scannerRows, forecast?.currentPrice]
+  );
+  const effectiveLivePrice = liveResolution.price;
+
+  const spotOverlaySeries = useMemo(
+    () =>
+      forecast
+        ? buildSpotOverlaySeries(forecast.historicalSeries, effectiveLivePrice)
+        : [],
+    [forecast, effectiveLivePrice]
+  );
+
+  const live24hPriceChangePct = useMemo(() => {
+    if (selectedSymbol === 'BTCUSDT' && btcTicker && Number.isFinite(btcTicker.priceChange24hPct)) {
+      return btcTicker.priceChange24hPct;
+    }
+    if (selectedSymbol === 'ETHUSDT' && ethTicker && Number.isFinite(ethTicker.priceChange24hPct)) {
+      return ethTicker.priceChange24hPct;
+    }
+    const row = scannerRows?.find((r) => r.ticker.symbol === selectedSymbol);
+    if (row && Number.isFinite(row.ticker.priceChange24hPct)) {
+      return row.ticker.priceChange24hPct;
+    }
+    if (spotOverlaySeries.length >= 2 && spotOverlaySeries[0].price > 0) {
+      const start = spotOverlaySeries[0].price;
+      const end = effectiveLivePrice > 0 ? effectiveLivePrice : spotOverlaySeries[spotOverlaySeries.length - 1].price;
+      return Number((((end - start) / start) * 100).toFixed(2));
+    }
+    return null;
+  }, [selectedSymbol, btcTicker, ethTicker, scannerRows, spotOverlaySeries, effectiveLivePrice]);
+
   const combinedPoints = useMemo(() => {
     if (!forecast) return [] as VolatilityForecastPoint[];
     // Avoid duplicating hourOffset 0 in lookup bisect, keep FORECAST point at 0h so band renders smoothly
@@ -105,9 +173,11 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
       return;
     }
 
-    const height = embedded ? 270 : 310;
-    const margin = { top: 22, right: 20, bottom: 34, left: 48 };
-    const innerW = Math.max(200, chartWidth - margin.left - margin.right);
+    const hasSpotOverlay = showSpotOverlay && spotOverlaySeries.length >= 2 && effectiveLivePrice > 0;
+    const height = embedded ? 276 : 316;
+    const rightMargin = hasSpotOverlay ? (chartWidth < 460 ? 60 : 66) : 20;
+    const margin = { top: 22, right: rightMargin, bottom: 34, left: 46 };
+    const innerW = Math.max(185, chartWidth - margin.left - margin.right);
     const innerH = Math.max(120, height - margin.top - margin.bottom);
 
     const svg = d3.select(svgEl);
@@ -260,10 +330,16 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
       .attr('stroke-dasharray', '6,4')
       .attr('d', lineGen);
 
+    const animKey = `${forecast.symbol}-${forecast.generatedAt}-${showSpotOverlay ? 'spot' : 'vol'}`;
+    const shouldAnimateIntro = lastAnimatedKeyRef.current !== animKey;
+    if (shouldAnimateIntro) {
+      lastAnimatedKeyRef.current = animKey;
+    }
+
     const reduceMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (!reduceMotion) {
+    if (!reduceMotion && shouldAnimateIntro) {
       const histNode = histPath.node();
       if (histNode && typeof histNode.getTotalLength === 'function') {
         const len = histNode.getTotalLength();
@@ -271,7 +347,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
           .attr('stroke-dasharray', `${len} ${len}`)
           .attr('stroke-dashoffset', len)
           .transition()
-          .duration(480)
+          .duration(440)
           .ease(d3.easeCubicOut)
           .attr('stroke-dashoffset', 0)
           .on('end', () => {
@@ -281,10 +357,116 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
       forecastPath
         .style('opacity', 0)
         .transition()
-        .delay(140)
-        .duration(360)
+        .delay(120)
+        .duration(340)
         .ease(d3.easeCubicOut)
         .style('opacity', 1);
+    }
+
+    // Optional Dual-Axis Real-Time Spot Price Overlay (-24h -> 0h + Live Horizontal Line + Right Y-Axis Pill)
+    let yPriceScale: d3.ScaleLinear<number, number> | null = null;
+    if (hasSpotOverlay) {
+      const spotVals = spotOverlaySeries.map((pt) => pt.price);
+      const minSpot = d3.min(spotVals) ?? effectiveLivePrice * 0.98;
+      const maxSpot = d3.max(spotVals) ?? effectiveLivePrice * 1.02;
+      const [pLo, pHi] = computeDomainWithLivePrice(minSpot, maxSpot, effectiveLivePrice, 0.14);
+      yPriceScale = d3.scaleLinear().domain([pLo, pHi]).nice().range([innerH, 0]);
+
+      const spotLineGen = d3
+        .line<{ timestamp: number; price: number }>()
+        .x((d) => xScale(new Date(d.timestamp)))
+        .y((d) => (yPriceScale as d3.ScaleLinear<number, number>)(d.price))
+        .curve(d3.curveMonotoneX);
+
+      root
+        .append('path')
+        .datum(spotOverlaySeries)
+        .attr('data-testid', 'd3-volatility-spot-line')
+        .attr('fill', 'none')
+        .attr('stroke', '#34D399')
+        .attr('stroke-width', 2)
+        .attr('stroke-opacity', 0.92)
+        .attr('d', spotLineGen);
+
+      const livePriceY = yPriceScale(effectiveLivePrice);
+      const spotPositive = (live24hPriceChangePct ?? 0) >= 0;
+      const badgeBg = spotPositive ? '#10B981' : '#F43F5E';
+
+      root
+        .append('line')
+        .attr('x1', 0)
+        .attr('x2', innerW)
+        .attr('y1', livePriceY)
+        .attr('y2', livePriceY)
+        .attr('stroke', badgeBg)
+        .attr('stroke-width', 1.1)
+        .attr('stroke-dasharray', '4,3')
+        .attr('opacity', 0.8);
+
+      // Glowing live spot node at 0h
+      root
+        .append('circle')
+        .attr('cx', nowX)
+        .attr('cy', livePriceY)
+        .attr('r', 8.5)
+        .attr('fill', badgeBg)
+        .attr('fill-opacity', 0.22);
+      root
+        .append('circle')
+        .attr('cx', nowX)
+        .attr('cy', livePriceY)
+        .attr('r', 4)
+        .attr('fill', badgeBg)
+        .attr('stroke', '#0A0908')
+        .attr('stroke-width', 1.8);
+
+      // Right Price Y-Axis with tick collision guard
+      const yPriceAxis = d3
+        .axisRight<number>(yPriceScale)
+        .ticks(4)
+        .tickFormat((v) => formatChartAxisPrice(v));
+      const yPriceAxisG = root.append('g').attr('transform', `translate(${innerW},0)`).call(yPriceAxis);
+      yPriceAxisG.selectAll('path, line').attr('stroke', '#29241E');
+      yPriceAxisG
+        .selectAll<SVGTextElement, number>('text')
+        .attr('fill', '#6EE7B7')
+        .attr('font-size', '10px')
+        .attr('font-family', 'JetBrains Mono, ui-monospace, monospace')
+        .style('opacity', (d) =>
+          shouldHideAxisTickNearPrice(
+            (yPriceScale as d3.ScaleLinear<number, number>)(d),
+            livePriceY,
+            16
+          )
+            ? 0
+            : 0.9
+        );
+
+      // Right-Axis Live Price Pill
+      const clampedY = clampAxisBadgeY(livePriceY, innerH, 18);
+      const pillW = Math.max(54, margin.right - 3);
+      const tagG = root
+        .append('g')
+        .attr('data-testid', 'volatility-live-axis-pill')
+        .attr('transform', `translate(${innerW + 2}, ${clampedY - 9})`);
+      tagG
+        .append('rect')
+        .attr('width', pillW)
+        .attr('height', 18)
+        .attr('rx', 3)
+        .attr('fill', badgeBg)
+        .attr('stroke', '#0A0908')
+        .attr('stroke-width', 1.2);
+      tagG
+        .append('text')
+        .attr('x', 5)
+        .attr('y', 12.5)
+        .attr('text-anchor', 'start')
+        .attr('fill', '#041016')
+        .attr('font-size', '10px')
+        .attr('font-weight', '700')
+        .attr('font-family', 'JetBrains Mono, ui-monospace, monospace')
+        .text(formatChartAxisPrice(effectiveLivePrice));
     }
 
     // Vertical divider at 0h (Hiện tại)
@@ -393,6 +575,14 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
       .attr('stroke-width', 2)
       .style('opacity', 0);
 
+    const hoverSpotDot = root
+      .append('circle')
+      .attr('r', 4.5)
+      .attr('fill', '#34D399')
+      .attr('stroke', '#0A0908')
+      .attr('stroke-width', 2)
+      .style('opacity', 0);
+
     const bisectTime = d3.bisector<VolatilityForecastPoint, number>((d) => d.timestamp).left;
 
     root
@@ -421,8 +611,15 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
           .attr('fill', pt.kind === 'HISTORICAL' ? '#D6D3D1' : '#F59E0B')
           .style('opacity', 1);
 
+        const ptPrice = pt.hourOffset === 0 && effectiveLivePrice > 0 ? effectiveLivePrice : pt.price;
+        if (yPriceScale && typeof ptPrice === 'number' && ptPrice > 0 && pt.hourOffset <= 0) {
+          hoverSpotDot.attr('cx', cx).attr('cy', yPriceScale(ptPrice)).style('opacity', 1);
+        } else {
+          hoverSpotDot.style('opacity', 0);
+        }
+
         setHoveredPoint({
-          point: pt,
+          point: pt.hourOffset === 0 && effectiveLivePrice > 0 ? { ...pt, price: effectiveLivePrice } : pt,
           x: margin.left + cx,
           y: margin.top + cy,
           width: chartWidth,
@@ -431,9 +628,21 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
       .on('mouseleave', () => {
         hoverGuide.style('opacity', 0);
         hoverDot.style('opacity', 0);
+        hoverSpotDot.style('opacity', 0);
         setHoveredPoint(null);
       });
-  }, [forecast, chartWidth, embedded, combinedPoints, locale, t]);
+  }, [
+    forecast,
+    chartWidth,
+    embedded,
+    combinedPoints,
+    locale,
+    t,
+    showSpotOverlay,
+    spotOverlaySeries,
+    effectiveLivePrice,
+    live24hPriceChangePct,
+  ]);
 
   const regimeColor =
     forecast?.regimeLabel === 'BÙNG NỔ'
@@ -494,10 +703,23 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
 
           <button
             type="button"
+            data-testid="volatility-spot-overlay-toggle"
+            onClick={() => setShowSpotOverlay((prev) => !prev)}
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap min-h-[34px] transition-colors ${
+              showSpotOverlay
+                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                : 'border-stone-800 bg-[#0A0908] text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            {t('Lớp Giá Thực', 'Live Price Overlay')}
+          </button>
+
+          <button
+            type="button"
             onClick={() => void loadForecast(selectedSymbol, true)}
             disabled={loading}
             aria-label={t('Làm mới dự báo biến động 24h', 'Refresh 24h volatility forecast')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:bg-stone-800 disabled:opacity-50 min-h-[34px]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-[#0A0908] px-3 py-1.5 text-xs font-medium text-stone-200 hover:bg-stone-800 disabled:opacity-50 min-h-[34px] whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${loading ? 'animate-spin' : ''}`} />
             <span>{t('Làm mới dự báo', 'Refresh Forecast')}</span>
@@ -516,8 +738,9 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
             <div className="mt-1 text-lg font-bold font-mono tabular-nums text-orange-400">
               {forecast.currentVolPct.toFixed(1)}%
             </div>
-            <div className="text-[11px] font-mono text-stone-400">
-              {t('Giá:', 'Price:')} {formatPrice(forecast.currentPrice)}
+            <div className="text-[11px] font-mono text-stone-300 flex items-center gap-1.5">
+              <span className="text-stone-400">{t('Giá:', 'Price:')}</span>
+              <PriceFlashValue value={effectiveLivePrice} className="font-semibold text-emerald-300" />
             </div>
           </div>
 
@@ -553,17 +776,56 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
         </div>
       )}
 
+      {/* Real-Time Spot Price Telemetry Bar */}
+      {forecast && (
+        <div
+          data-testid="volatility-live-price-bar"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/70 pb-2 text-xs font-mono tabular-nums"
+        >
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 text-[10px] tracking-wider uppercase text-emerald-400 font-semibold">
+              <span className="relative flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
+              </span>
+              {liveResolution.isLiveStream
+                ? t('Giá thực tế Live (0h)', 'Live Spot (0h)')
+                : t('Giá đóng nến (0h)', 'Spot Price (0h)')}
+            </span>
+            <PriceFlashValue value={effectiveLivePrice} className="text-sm sm:text-base font-bold text-stone-50" />
+            {live24hPriceChangePct !== null && (
+              <span
+                className={`text-[11px] font-semibold ${
+                  live24hPriceChangePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {formatPct(live24hPriceChangePct)} (24h)
+              </span>
+            )}
+          </div>
+          <span className="text-[11px] text-stone-400">
+            {t('Biên độ Vol:', 'Vol Spread:')} {forecast.currentVolPct.toFixed(1)}% → {forecast.peak24hVolPct.toFixed(1)}%
+          </span>
+        </div>
+      )}
+
       {/* Legend */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400">
-        <div className="flex flex-wrap items-center gap-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-0.5 bg-orange-400 inline-block" />
+            <span className="w-4 h-0.5 bg-stone-200 inline-block" />
             <span>{t('Thực tế 24h qua (-24h → 0h)', 'Realized Past 24h (-24h → 0h)')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-4 h-0.5 border-t-2 border-dashed border-amber-400 inline-block" />
             <span>{t('AI Dự báo 24h tới (0h → +24h)', 'AI Forecast Next 24h (0h → +24h)')}</span>
           </span>
+          {showSpotOverlay && (
+            <span className="inline-flex items-center gap-1.5 text-emerald-300">
+              <span className="w-4 h-0.5 bg-emerald-400 inline-block" />
+              <span>{t('Giá thực tế (-24h → Live)', 'Spot Price (-24h → Live)')}</span>
+            </span>
+          )}
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-2.5 rounded-xs bg-amber-400/25 border border-amber-400/40 inline-block" />
             <span>{t('Vùng tin cậy (±1σ)', 'Confidence Band (±1σ)')}</span>

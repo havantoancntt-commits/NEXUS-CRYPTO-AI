@@ -35,15 +35,20 @@ import {
   AuditLogEntry,
   AuthUser,
   constantTimeCompare,
+  getAdminEnvCredentials,
   getAdminEnvPasscode,
   hashPassword,
   KillSwitchState,
+  maskIpAddress,
   sanitizeEmail,
   sanitizeText,
   signSessionToken,
   StoredUserRecord,
+  summarizeUserAgent,
   UserRole,
+  validateStrongPassword,
   verifyPassword,
+  verifyPasswordTimingSafeDummy,
   verifySessionToken,
 } from './securityCore';
 import {
@@ -78,6 +83,9 @@ interface SessionRecord {
   createdAt: number;
   expiresAt: number;
   revoked: boolean;
+  lastActiveAt?: number;
+  ipPrefix?: string;
+  userAgentSummary?: string;
 }
 
 interface NexusStore {
@@ -310,6 +318,17 @@ function pruneExpiredSessions(store: NexusStore) {
   }
 }
 
+function enforceMaxUserSessions(store: NexusStore, userId: string, maxSessions = 8) {
+  const userSessions = Object.values(store.sessionsById)
+    .filter((s) => s.userId === userId && !s.revoked)
+    .sort((a, b) => (b.lastActiveAt || b.createdAt) - (a.lastActiveAt || a.createdAt));
+  if (userSessions.length > maxSessions) {
+    for (const stale of userSessions.slice(maxSessions)) {
+      delete store.sessionsById[stale.sessionId];
+    }
+  }
+}
+
 export function resetInMemoryStoreForTests(customDataDir?: string) {
   memoryStore = null;
   lastDiskFlushAt = 0;
@@ -338,6 +357,56 @@ export function setPostgresAdapterForTests(adapter: PostgresStorageAdapter | nul
   pgLastError = null;
 }
 
+export function syncEnvConfiguredAdminAccount(): void {
+  const { email, password } = getAdminEnvCredentials();
+  if (!email || !password) return;
+  const store = readStore();
+  const existingByEmail = Object.values(store.usersById).find((u) => u.email === email);
+  if (existingByEmail) {
+    let changed = false;
+    if (existingByEmail.role !== 'ADMIN') {
+      existingByEmail.role = 'ADMIN';
+      changed = true;
+    }
+    if (!existingByEmail.isActive) {
+      existingByEmail.isActive = true;
+      changed = true;
+    }
+    if (!verifyPassword(password, existingByEmail.passwordHash)) {
+      existingByEmail.passwordHash = hashPassword(password);
+      for (const [sid, ses] of Object.entries(store.sessionsById)) {
+        if (ses.userId === existingByEmail.id) {
+          delete store.sessionsById[sid];
+        }
+      }
+      changed = true;
+    }
+    if (changed) {
+      getOrCreateWorkspace(store, existingByEmail.id);
+      writeStore(store, true);
+    }
+    return;
+  }
+
+  const id = `usr-${crypto.randomUUID()}`;
+  store.usersById[id] = {
+    id,
+    email,
+    displayName: 'Principal Admin',
+    passwordHash: hashPassword(password),
+    role: 'ADMIN',
+    isActive: true,
+    createdAt: new Date().toISOString(),
+  };
+  if (store.userWorkspaces[DEFAULT_WORKSPACE_ID] && !store.userWorkspaces[id]) {
+    store.userWorkspaces[id] = store.userWorkspaces[DEFAULT_WORKSPACE_ID];
+    delete store.userWorkspaces[DEFAULT_WORKSPACE_ID];
+  } else {
+    getOrCreateWorkspace(store, id);
+  }
+  writeStore(store, true);
+}
+
 export async function initStorageAdapter(): Promise<ReturnType<typeof getStorageAdapterStatus>> {
   const dbUrl = process.env.DATABASE_URL?.trim();
   if (!dbUrl) {
@@ -350,6 +419,7 @@ export async function initStorageAdapter(): Promise<ReturnType<typeof getStorage
       pgAdapter = null;
     }
     pgLastError = null;
+    syncEnvConfiguredAdminAccount();
     return getStorageAdapterStatus();
   }
 
@@ -394,10 +464,12 @@ export async function initStorageAdapter(): Promise<ReturnType<typeof getStorage
 
     pgAdapter = adapter;
     pgLastError = null;
+    syncEnvConfiguredAdminAccount();
     console.log('[Storage] PostgreSQL connected, schema migrations verified.');
   } catch (err) {
     pgLastError = err instanceof Error ? err.message : 'Failed to initialize PostgreSQL adapter';
     console.error('[Storage] PostgreSQL unavailable — falling back to filesystem store:', pgLastError);
+    syncEnvConfiguredAdminAccount();
   }
   return getStorageAdapterStatus();
 }
@@ -464,6 +536,8 @@ export function claimAdminAccount(input: {
   displayName?: string;
   password: string;
   passcode?: string;
+  ipAddress?: string;
+  userAgent?: string;
 }): { user?: AuthUser; token?: string; expiresAt?: number; error?: string; statusCode?: number } {
   const store = readStore();
   const existingAdmin = Object.values(store.usersById).find((u) => u.role === 'ADMIN' && u.isActive);
@@ -484,8 +558,9 @@ export function claimAdminAccount(input: {
 
   const email = sanitizeEmail(input.email);
   if (!email) return { error: 'Invalid email address format.', statusCode: 400 };
-  if (typeof input.password !== 'string' || input.password.length < 8 || input.password.length > 128) {
-    return { error: 'Password must be between 8 and 128 characters.', statusCode: 400 };
+  const pwCheck = validateStrongPassword(input.password);
+  if (!pwCheck.valid) {
+    return { error: pwCheck.error || 'Weak password.', statusCode: 400 };
   }
 
   const dup = Object.values(store.usersById).find((u) => u.email === email);
@@ -515,16 +590,21 @@ export function claimAdminAccount(input: {
   }
 
   pruneExpiredSessions(store);
+  const now = Date.now();
   const sessionId = `ses-${crypto.randomUUID()}`;
   const publicUser = toPublicUser(record);
   const { token, expiresAt } = signSessionToken(publicUser, sessionId);
   store.sessionsById[sessionId] = {
     sessionId,
     userId: id,
-    createdAt: Date.now(),
+    createdAt: now,
+    lastActiveAt: now,
     expiresAt,
     revoked: false,
+    ipPrefix: input.ipAddress ? maskIpAddress(input.ipAddress) : undefined,
+    userAgentSummary: summarizeUserAgent(input.userAgent),
   };
+  enforceMaxUserSessions(store, id);
   writeStore(store, true);
   return { user: publicUser, token, expiresAt };
 }
@@ -534,12 +614,15 @@ export function registerTraderAccount(input: {
   displayName?: string;
   password: string;
   requestedRole?: string; // explicitly ignored to prevent privilege escalation
+  ipAddress?: string;
+  userAgent?: string;
 }): { user?: AuthUser; token?: string; expiresAt?: number; error?: string; statusCode?: number } {
   const store = readStore();
   const email = sanitizeEmail(input.email);
   if (!email) return { error: 'Invalid email address format.', statusCode: 400 };
-  if (typeof input.password !== 'string' || input.password.length < 8 || input.password.length > 128) {
-    return { error: 'Password must be between 8 and 128 characters.', statusCode: 400 };
+  const pwCheck = validateStrongPassword(input.password);
+  if (!pwCheck.valid) {
+    return { error: pwCheck.error || 'Weak password.', statusCode: 400 };
   }
   const dup = Object.values(store.usersById).find((u) => u.email === email);
   if (dup) return { error: 'Email is already registered.', statusCode: 409 };
@@ -562,16 +645,21 @@ export function registerTraderAccount(input: {
   getOrCreateWorkspace(store, id);
   pruneExpiredSessions(store);
 
+  const now = Date.now();
   const sessionId = `ses-${crypto.randomUUID()}`;
   const publicUser = toPublicUser(record);
   const { token, expiresAt } = signSessionToken(publicUser, sessionId);
   store.sessionsById[sessionId] = {
     sessionId,
     userId: id,
-    createdAt: Date.now(),
+    createdAt: now,
+    lastActiveAt: now,
     expiresAt,
     revoked: false,
+    ipPrefix: input.ipAddress ? maskIpAddress(input.ipAddress) : undefined,
+    userAgentSummary: summarizeUserAgent(input.userAgent),
   };
+  enforceMaxUserSessions(store, id);
   writeStore(store, true);
   return { user: publicUser, token, expiresAt };
 }
@@ -579,29 +667,41 @@ export function registerTraderAccount(input: {
 export function loginAccount(input: {
   email: string;
   password: string;
+  ipAddress?: string;
+  userAgent?: string;
 }): { user?: AuthUser; token?: string; expiresAt?: number; error?: string; statusCode?: number } {
   const store = readStore();
   const email = sanitizeEmail(input.email);
-  if (!email || typeof input.password !== 'string') {
+  if (!email || typeof input.password !== 'string' || input.password.length === 0 || input.password.length > 128) {
+    verifyPasswordTimingSafeDummy(typeof input.password === 'string' ? input.password : '');
     return { error: 'Invalid email or password.', statusCode: 401 };
   }
   const record = Object.values(store.usersById).find((u) => u.email === email);
-  if (!record || !record.isActive || !verifyPassword(input.password, record.passwordHash)) {
+  if (!record || !record.isActive) {
+    verifyPasswordTimingSafeDummy(input.password);
+    return { error: 'Invalid email or password.', statusCode: 401 };
+  }
+  if (!verifyPassword(input.password, record.passwordHash)) {
     return { error: 'Invalid email or password.', statusCode: 401 };
   }
 
   getOrCreateWorkspace(store, record.id);
   pruneExpiredSessions(store);
+  const now = Date.now();
   const sessionId = `ses-${crypto.randomUUID()}`;
   const publicUser = toPublicUser(record);
   const { token, expiresAt } = signSessionToken(publicUser, sessionId);
   store.sessionsById[sessionId] = {
     sessionId,
     userId: record.id,
-    createdAt: Date.now(),
+    createdAt: now,
+    lastActiveAt: now,
     expiresAt,
     revoked: false,
+    ipPrefix: input.ipAddress ? maskIpAddress(input.ipAddress) : undefined,
+    userAgentSummary: summarizeUserAgent(input.userAgent),
   };
+  enforceMaxUserSessions(store, record.id);
   writeStore(store, true);
   return { user: publicUser, token, expiresAt };
 }
@@ -614,6 +714,7 @@ export function resolveAuthenticatedSession(token: string): { user: AuthUser; se
   if (!session || session.revoked || session.expiresAt < Date.now()) return null;
   const record = store.usersById[decoded.uid];
   if (!record || !record.isActive) return null;
+  session.lastActiveAt = Date.now();
   return { user: toPublicUser(record), sessionId: session.sessionId };
 }
 
@@ -624,6 +725,141 @@ export function revokeSession(sessionId: string): void {
     delete store.sessionsById[sessionId];
     writeStore(store, true);
   }
+}
+
+export function listUserActiveSessions(userId: string, currentSessionId?: string) {
+  const store = readStore();
+  pruneExpiredSessions(store);
+  return Object.values(store.sessionsById)
+    .filter((s) => s.userId === userId && !s.revoked)
+    .sort((a, b) => (b.lastActiveAt || b.createdAt) - (a.lastActiveAt || a.createdAt))
+    .map((s) => ({
+      sessionIdSuffix: s.sessionId.slice(-6),
+      isCurrent: Boolean(currentSessionId && s.sessionId === currentSessionId),
+      createdAt: s.createdAt,
+      lastActiveAt: s.lastActiveAt || s.createdAt,
+      expiresAt: s.expiresAt,
+      ipPrefix: s.ipPrefix || 'unknown',
+      userAgentSummary: s.userAgentSummary || 'Browser',
+    }));
+}
+
+export function revokeOtherUserSessions(userId: string, keepSessionId?: string): number {
+  const store = readStore();
+  let revokedCount = 0;
+  for (const [sid, ses] of Object.entries(store.sessionsById)) {
+    if (ses.userId === userId && sid !== keepSessionId) {
+      delete store.sessionsById[sid];
+      revokedCount++;
+    }
+  }
+  if (revokedCount > 0) {
+    writeStore(store, true);
+  }
+  return revokedCount;
+}
+
+export function changeAccountPassword(input: {
+  userId: string;
+  currentPassword: string;
+  newPassword: string;
+  ipAddress?: string;
+  userAgent?: string;
+}): { user?: AuthUser; token?: string; expiresAt?: number; revokedOthers?: number; error?: string; statusCode?: number } {
+  const store = readStore();
+  const record = store.usersById[input.userId];
+  if (!record || !record.isActive) {
+    return { error: 'Account not found or inactive.', statusCode: 404 };
+  }
+  if (typeof input.currentPassword !== 'string' || !verifyPassword(input.currentPassword, record.passwordHash)) {
+    return { error: 'Current password is incorrect.', statusCode: 401 };
+  }
+  const pwCheck = validateStrongPassword(input.newPassword);
+  if (!pwCheck.valid) {
+    return { error: pwCheck.error || 'New password does not meet security policy.', statusCode: 400 };
+  }
+  if (input.currentPassword === input.newPassword) {
+    return { error: 'New password must differ from the current password.', statusCode: 400 };
+  }
+
+  record.passwordHash = hashPassword(input.newPassword);
+  let revokedCount = 0;
+  for (const [sid, ses] of Object.entries(store.sessionsById)) {
+    if (ses.userId === record.id) {
+      delete store.sessionsById[sid];
+      revokedCount++;
+    }
+  }
+
+  const now = Date.now();
+  const sessionId = `ses-${crypto.randomUUID()}`;
+  const publicUser = toPublicUser(record);
+  const { token, expiresAt } = signSessionToken(publicUser, sessionId);
+  store.sessionsById[sessionId] = {
+    sessionId,
+    userId: record.id,
+    createdAt: now,
+    lastActiveAt: now,
+    expiresAt,
+    revoked: false,
+    ipPrefix: input.ipAddress ? maskIpAddress(input.ipAddress) : undefined,
+    userAgentSummary: summarizeUserAgent(input.userAgent),
+  };
+  writeStore(store, true);
+  return { user: publicUser, token, expiresAt, revokedOthers: Math.max(0, revokedCount - 1) };
+}
+
+export function listUsersForAdmin() {
+  const store = readStore();
+  pruneExpiredSessions(store);
+  const sessionCounts = new Map<string, number>();
+  for (const ses of Object.values(store.sessionsById)) {
+    if (!ses.revoked) {
+      sessionCounts.set(ses.userId, (sessionCounts.get(ses.userId) ?? 0) + 1);
+    }
+  }
+  return Object.values(store.usersById)
+    .map((u) => ({
+      id: u.id,
+      email: u.email,
+      displayName: u.displayName,
+      role: u.role,
+      isActive: u.isActive,
+      createdAt: u.createdAt,
+      activeSessions: sessionCounts.get(u.id) ?? 0,
+    }))
+    .sort((a, b) => (a.role === b.role ? a.createdAt.localeCompare(b.createdAt) : a.role === 'ADMIN' ? -1 : 1));
+}
+
+export function setUserActiveStatusForAdmin(
+  targetUserId: string,
+  isActive: boolean,
+  actorUserId: string
+): { user?: AuthUser & { isActive: boolean }; error?: string; statusCode?: number } {
+  if (targetUserId === actorUserId && !isActive) {
+    return { error: 'Cannot deactivate your own active administrator account.', statusCode: 400 };
+  }
+  const store = readStore();
+  const target = store.usersById[targetUserId];
+  if (!target) {
+    return { error: 'Target account not found.', statusCode: 404 };
+  }
+  if (target.role === 'ADMIN' && !isActive) {
+    const activeAdmins = Object.values(store.usersById).filter((u) => u.role === 'ADMIN' && u.isActive);
+    if (activeAdmins.length <= 1) {
+      return { error: 'Cannot deactivate the last active administrator account.', statusCode: 400 };
+    }
+  }
+  target.isActive = isActive;
+  if (!isActive) {
+    for (const [sid, ses] of Object.entries(store.sessionsById)) {
+      if (ses.userId === targetUserId) {
+        delete store.sessionsById[sid];
+      }
+    }
+  }
+  writeStore(store, true);
+  return { user: { ...toPublicUser(target), isActive: target.isActive } };
 }
 
 export function getKillSwitchState(): KillSwitchState {

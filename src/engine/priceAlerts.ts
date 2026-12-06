@@ -191,7 +191,7 @@ export function computeDistanceToThresholdPct(rule: PriceAlertRule, livePrice: n
   return Number((((rule.targetPrice - livePrice) / livePrice) * 100).toFixed(2));
 }
 
-export type AlertCategoryFilter = 'ALL' | 'UNREAD' | 'PRICE' | 'SIGNALS';
+export type AlertCategoryFilter = 'ALL' | 'UNREAD' | 'EARLY' | 'PRICE' | 'SIGNALS';
 export type AlertPriorityTier = 'CAO' | 'TRUNG BÌNH' | 'THẤP';
 export type AlertPriorityFilter = 'ALL' | AlertPriorityTier;
 
@@ -203,6 +203,14 @@ export function normalizeAlertPriorityTier(priority: AlertEvent['priority']): Al
 
 export function matchesAlertCategory(alert: AlertEvent, category: AlertCategoryFilter): boolean {
   if (category === 'UNREAD') return !alert.acknowledged;
+  if (category === 'EARLY') {
+    return (
+      alert.type === 'EARLY_WARNING' ||
+      alert.type === 'LIQUIDITY_ANOMALY' ||
+      alert.type === 'FUNDING_EXTREME' ||
+      alert.type === 'LIQUIDITY_SWEEP'
+    );
+  }
   if (category === 'PRICE') return alert.type === 'PRICE_THRESHOLD' || alert.type === 'ENTRY_ZONE_HIT';
   if (category === 'SIGNALS') {
     return alert.type === 'TP_HIT' || alert.type === 'SL_HIT' || alert.type === 'SIGNAL_CONFIRMATION';

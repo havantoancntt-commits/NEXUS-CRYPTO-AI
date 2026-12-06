@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
   CartesianGrid,
   ComposedChart,
   Line,
+  ReferenceDot,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -18,6 +19,13 @@ import {
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
+import { formatChartAxisPrice } from '../engine/candlestick';
+import {
+  clampAxisBadgeY,
+  computeDomainWithLivePrice,
+  computeFairValueSpread,
+  resolveEffectiveLivePrice,
+} from '../engine/chartLiveOverlay';
 import {
   ConfidenceIntervalMode,
   evaluatePriceInConfidenceInterval,
@@ -28,13 +36,21 @@ import {
   LongTermRegressionPoint,
   RegressionModelType,
 } from '../engine/longTermRegression';
+import { MarketTicker, ScannerRow } from '../engine/types';
 import { fetchJsonSafe } from '../utils/api';
 import { formatPct, formatPrice } from '../utils/format';
 import { useLocale } from '../i18n/LocaleContext';
+import { CoinSearchPicker } from './CoinSearchPicker';
+import { PriceFlashValue } from './PriceFlashValue';
 
 interface LongTermRegressionPanelProps {
   symbol?: string;
   allowSymbolSwitch?: boolean;
+  livePrice?: number;
+  priceMap?: Record<string, number>;
+  btcTicker?: MarketTicker | null;
+  ethTicker?: MarketTicker | null;
+  scannerRows?: ScannerRow[];
   onOpenCoin?: (symbol: string) => void;
 }
 
@@ -103,16 +119,17 @@ const RegressionTooltip: React.FC<RegressionTooltipProps> = ({ active, payload, 
 };
 
 function formatYPriceAxis(v: number): string {
-  if (!Number.isFinite(v) || v <= 0) return '$0';
-  if (v >= 1000) return `$${Math.round(v / 100) / 10}K`;
-  if (v >= 10) return `$${Math.round(v)}`;
-  if (v >= 1) return `$${v.toFixed(1)}`;
-  return `$${v.toPrecision(3)}`;
+  return formatChartAxisPrice(v);
 }
 
 export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = ({
   symbol: propSymbol = 'BTCUSDT',
   allowSymbolSwitch = false,
+  livePrice,
+  priceMap,
+  btcTicker,
+  ethTicker,
+  scannerRows,
   onOpenCoin,
 }) => {
   const { locale, t, td } = useLocale();
@@ -140,8 +157,11 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
 
   const activeSymbol = allowSymbolSwitch ? selectedSymbol : propSymbol;
 
+  const requestSeqRef = useRef(0);
+
   const loadData = useCallback(
     async (sym: string, targetMode: LongTermHorizonMode, forceRefresh = false) => {
+      const reqId = ++requestSeqRef.current;
       setLoading(true);
       setError(null);
       try {
@@ -152,15 +172,21 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
           undefined,
           t('Không thể tính toán mô hình hồi quy dài hạn', 'Unable to compute long-term regression model')
         );
-        setData(res);
+        if (reqId === requestSeqRef.current) {
+          setData(res);
+        }
       } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : t('Lỗi kết nối dữ liệu lịch sử', 'Historical data connection error')
-        );
+        if (reqId === requestSeqRef.current) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : t('Lỗi kết nối dữ liệu lịch sử', 'Historical data connection error')
+          );
+        }
       } finally {
-        setLoading(false);
+        if (reqId === requestSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [t]
@@ -175,12 +201,39 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
     return modelType === 'LINEAR_OLS' ? data.linearStats : data.logStats;
   }, [data, modelType]);
 
+  const liveResolution = useMemo(
+    () =>
+      resolveEffectiveLivePrice({
+        symbol: activeSymbol,
+        livePrice,
+        priceMap,
+        btcTicker,
+        ethTicker,
+        scannerRows,
+        fallbackPrice: data?.currentPrice,
+      }),
+    [activeSymbol, livePrice, priceMap, btcTicker, ethTicker, scannerRows, data?.currentPrice]
+  );
+  const effectiveLivePrice = liveResolution.price;
+
+  const lastHistoricalIndex = useMemo(() => {
+    if (!data) return -1;
+    let lastIdx = -1;
+    data.series.forEach((pt, idx) => {
+      if (pt.kind === 'HISTORICAL') lastIdx = idx;
+    });
+    return lastIdx;
+  }, [data]);
+
   const chartData = useMemo<ChartDatum[]>(() => {
     if (!data) return [];
-    return data.series.map((pt) => {
+    return data.series.map((pt, idx) => {
       const ci = getConfidenceIntervalBandForPoint(pt, modelType, ciMode);
+      const syncedPrice =
+        idx === lastHistoricalIndex && effectiveLivePrice > 0 ? effectiveLivePrice : pt.actualPrice;
       return {
         ...pt,
+        actualPrice: syncedPrice,
         activeMean: ci.mean,
         activeBand: ci.band,
         activeUpper: ci.band[1],
@@ -190,20 +243,25 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
         ciLabelVi: ci.labelVi,
       };
     });
-  }, [data, modelType, ciMode]);
+  }, [data, modelType, ciMode, lastHistoricalIndex, effectiveLivePrice]);
 
   const currentPoint = useMemo(() => {
-    if (!data) return undefined;
-    const histPts = data.series.filter((d) => d.kind === 'HISTORICAL');
-    return histPts.length > 0 ? histPts[histPts.length - 1] : undefined;
-  }, [data]);
+    if (!data || lastHistoricalIndex < 0) return undefined;
+    return data.series[lastHistoricalIndex];
+  }, [data, lastHistoricalIndex]);
 
   const boundaryLabel = currentPoint?.dateLabel;
 
   const currentCiStatus = useMemo(() => {
     if (!data) return null;
-    return evaluatePriceInConfidenceInterval(data.currentPrice, currentPoint, modelType, ciMode);
-  }, [data, currentPoint, modelType, ciMode]);
+    const refPrice = effectiveLivePrice > 0 ? effectiveLivePrice : data.currentPrice;
+    return evaluatePriceInConfidenceInterval(refPrice, currentPoint, modelType, ciMode);
+  }, [data, effectiveLivePrice, currentPoint, modelType, ciMode]);
+
+  const liveFairSpread = useMemo(() => {
+    const fairNow = activeStats?.fairValueNow ?? 0;
+    return computeFairValueSpread(effectiveLivePrice, fairNow);
+  }, [effectiveLivePrice, activeStats?.fairValueNow]);
 
   const yDomain = useMemo<[number, number]>(() => {
     if (!chartData.length) return [0, 100];
@@ -218,9 +276,8 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
       maxVal = Math.max(maxVal, d.activeBand[1]);
     }
     if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) return [0, 100];
-    const pad = Math.max(1e-6, (maxVal - minVal) * 0.08);
-    return [Math.max(0, minVal - pad), maxVal + pad];
-  }, [chartData]);
+    return computeDomainWithLivePrice(minVal, maxVal, effectiveLivePrice, 0.08);
+  }, [chartData, effectiveLivePrice]);
 
   const trendTone =
     data?.trendClass === 'XU HƯỚNG TĂNG BỀN VỮNG'
@@ -357,6 +414,13 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                 {sym.replace('USDT', '')}
               </button>
             ))}
+            <CoinSearchPicker
+              value={activeSymbol}
+              onChange={setSelectedSymbol}
+              compact
+              testId="regression-coin-picker"
+              className="w-[165px] sm:w-[185px] shrink-0"
+            />
           </div>
           {onOpenCoin && (
             <button
@@ -372,8 +436,18 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
       )}
 
       {error && (
-        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
-          {error}
+        <div
+          data-testid="long-term-regression-error"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadData(activeSymbol, mode, true)}
+            className="rounded-md border border-rose-400/50 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/25 shrink-0"
+          >
+            {t('Thử lại', 'Retry')}
+          </button>
         </div>
       )}
 
@@ -436,8 +510,11 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                 modelType === 'LINEAR_OLS'
                   ? lastMilestone?.linearTarget ?? data.currentPrice
                   : lastMilestone?.logTarget ?? data.currentPrice;
+              const baseRef = effectiveLivePrice > 0 ? effectiveLivePrice : data.currentPrice;
               const deltaPct =
-                modelType === 'LINEAR_OLS'
+                baseRef > 0
+                  ? Number((((targetVal - baseRef) / baseRef) * 100).toFixed(1))
+                  : modelType === 'LINEAR_OLS'
                   ? lastMilestone?.linearChangePct ?? 0
                   : lastMilestone?.logChangePct ?? 0;
               const lastCi = lastMilestone
@@ -500,49 +577,81 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                 </div>
               </div>
 
-              {/* Clean Typographic Legend */}
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono border-b border-stone-800/70 pb-2">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="flex items-center gap-1.5 text-stone-200">
-                    <span className="inline-block w-3 h-0.5 bg-stone-200" />
-                    {t('Giá lịch sử', 'Historical Price')}
+              {/* Real-Time Spot Price Telemetry Bar */}
+              <div
+                data-testid="regression-live-price-bar"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/70 pb-2 text-xs font-mono tabular-nums"
+              >
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] tracking-wider uppercase text-emerald-400 font-semibold">
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
+                    </span>
+                    {liveResolution.isLiveStream
+                      ? t('Giá thực tế Live', 'Live Spot')
+                      : t('Giá tham chiếu', 'Reference Spot')}
                   </span>
-                  <span className="flex items-center gap-1.5 text-amber-300">
-                    <span className="inline-block w-3 h-0.5 border-t-2 border-dashed border-amber-400" />
-                    {t('Đường hồi quy', 'Regression Mean')}
-                  </span>
+                  <PriceFlashValue
+                    value={effectiveLivePrice}
+                    className="text-sm sm:text-base font-bold text-stone-50"
+                  />
                   <span
-                    className={`flex items-center gap-1.5 ${
-                      ciMode === 'FIXED_5' || ciMode === 'FIXED_10' ? 'text-emerald-300' : 'text-amber-400'
+                    className={`text-[11px] font-semibold ${
+                      liveFairSpread.relation === 'DISCOUNT'
+                        ? 'text-emerald-400'
+                        : liveFairSpread.relation === 'PREMIUM'
+                        ? 'text-rose-400'
+                        : 'text-amber-300'
                     }`}
                   >
-                    <span
-                      className={`inline-block w-2.5 h-2.5 rounded-sm border ${
-                        ciMode === 'FIXED_5' || ciMode === 'FIXED_10'
-                          ? 'bg-emerald-500/25 border-emerald-400/60'
-                          : 'bg-amber-500/25 border-amber-400/60'
-                      }`}
-                    />
-                    {t('Dải Tin cậy', 'Confidence Band')} ({activeCiMeta.label})
-                  </span>
-                  <span className="flex items-center gap-1.5 text-stone-400">
-                    <span className="inline-block w-3 h-0.5 border-t border-dotted border-orange-400" />
-                    {t('Cận trên / Cận dưới CI', 'Upper / Lower CI')}
+                    {liveFairSpread.diffPct >= 0 ? '+' : ''}
+                    {liveFairSpread.diffPct}% {t('vs Hợp lý', 'vs Fair Value')}
                   </span>
                 </div>
 
                 {currentCiStatus && (
-                  <span className="text-stone-400 tabular-nums">
+                  <span className="text-[11px] text-stone-400">
                     {t('CI hiện tại:', 'Current CI:')} {formatPrice(currentCiStatus.bandRange[0])} – {formatPrice(currentCiStatus.bandRange[1])}
                   </span>
                 )}
               </div>
 
-              <div className="h-[260px] w-full" data-testid="regression-ci-chart">
+              {/* Clean Typographic Legend */}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono pb-1">
+                <span className="flex items-center gap-1.5 text-stone-200">
+                  <span className="inline-block w-3 h-0.5 bg-stone-200" />
+                  {t('Giá lịch sử', 'Historical Price')}
+                </span>
+                <span className="flex items-center gap-1.5 text-emerald-300">
+                  <span className="inline-block w-3 h-0.5 border-t border-dashed border-emerald-400" />
+                  {t('Mức giá Live', 'Live Price Line')}
+                </span>
+                <span className="flex items-center gap-1.5 text-amber-300">
+                  <span className="inline-block w-3 h-0.5 border-t-2 border-dashed border-amber-400" />
+                  {t('Đường hồi quy', 'Regression Mean')}
+                </span>
+                <span
+                  className={`flex items-center gap-1.5 ${
+                    ciMode === 'FIXED_5' || ciMode === 'FIXED_10' ? 'text-emerald-300' : 'text-cyan-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block w-2.5 h-2.5 rounded-sm border ${
+                      ciMode === 'FIXED_5' || ciMode === 'FIXED_10'
+                        ? 'bg-emerald-500/25 border-emerald-400/60'
+                        : 'bg-cyan-500/25 border-cyan-400/60'
+                    }`}
+                  />
+                  {t('Dải Tin cậy', 'Confidence Band')} ({activeCiMeta.shortLabel})
+                </span>
+              </div>
+
+              <div className="h-[268px] w-full" data-testid="regression-ci-chart">
                 <ResponsiveContainer width="100%" height="100%">
                   <ComposedChart
                     data={chartData}
-                    margin={{ top: 20, right: 12, left: 0, bottom: 4 }}
+                    margin={{ top: 20, right: 6, left: 6, bottom: 4 }}
                   >
                     <CartesianGrid stroke="#26211B" strokeDasharray="3 3" vertical={false} />
                     <XAxis
@@ -553,12 +662,36 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                       minTickGap={34}
                     />
                     <YAxis
+                      orientation="right"
                       domain={yDomain}
-                      tick={{ fill: '#94A3B8', fontSize: 10 }}
-                      axisLine={false}
+                      axisLine={{ stroke: '#29241E' }}
                       tickLine={false}
-                      width={58}
+                      width={66}
                       tickFormatter={formatYPriceAxis}
+                      tick={(tickProps: { x?: number | string; y?: number | string; payload?: { value?: number } }) => {
+                        const val = Number(tickProps.payload?.value);
+                        const span = Math.max(1e-6, yDomain[1] - yDomain[0]);
+                        const estPxGap =
+                          effectiveLivePrice > 0 && Number.isFinite(val)
+                            ? (Math.abs(val - effectiveLivePrice) / span) * 214
+                            : Infinity;
+                        if (estPxGap < 20) {
+                          return <g />;
+                        }
+                        return (
+                          <text
+                            x={Number(tickProps.x ?? 0) + 4}
+                            y={Number(tickProps.y ?? 0)}
+                            dy={3.5}
+                            textAnchor="start"
+                            fill="#94A3B8"
+                            fontSize={10}
+                            fontFamily="JetBrains Mono, ui-monospace, monospace"
+                          >
+                            {formatYPriceAxis(val)}
+                          </text>
+                        );
+                      }}
                     />
                     <Tooltip content={<RegressionTooltip modelType={modelType} />} />
                     {boundaryLabel && (
@@ -630,11 +763,81 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                       type="monotone"
                       dataKey="actualPrice"
                       stroke="#E2E8F0"
-                      strokeWidth={2}
+                      strokeWidth={2.2}
                       dot={false}
                       connectNulls={false}
                       isAnimationActive={false}
                     />
+                    {/* Real-Time Spot Horizontal Reference Line + Right-Axis Live Price Pill */}
+                    {effectiveLivePrice > 0 && (
+                      <ReferenceLine
+                        y={effectiveLivePrice}
+                        stroke={liveFairSpread.relation === 'PREMIUM' ? '#F43F5E' : '#10B981'}
+                        strokeWidth={1.25}
+                        strokeDasharray="4 3"
+                        ifOverflow="extendDomain"
+                        label={(props: { viewBox?: { x?: number; y?: number; width?: number; height?: number } }) => {
+                          const vb = props.viewBox;
+                          if (!vb || typeof vb.x !== 'number' || typeof vb.y !== 'number' || typeof vb.width !== 'number') {
+                            return <g />;
+                          }
+                          const badgeColor = liveFairSpread.relation === 'PREMIUM' ? '#F43F5E' : '#10B981';
+                          const clampedY = clampAxisBadgeY(vb.y, 240, 20);
+                          const pillX = vb.x + vb.width + 2;
+                          return (
+                            <g transform={`translate(${pillX}, ${clampedY - 10})`} data-testid="regression-live-axis-pill">
+                              <rect
+                                x={0}
+                                y={0}
+                                width={62}
+                                height={20}
+                                rx={3}
+                                fill={badgeColor}
+                                stroke="#0A0908"
+                                strokeWidth={1.25}
+                              />
+                              <text
+                                x={6}
+                                y={13.5}
+                                fill="#041016"
+                                fontSize={10}
+                                fontWeight={700}
+                                fontFamily="JetBrains Mono, ui-monospace, monospace"
+                              >
+                                {formatChartAxisPrice(effectiveLivePrice)}
+                              </text>
+                            </g>
+                          );
+                        }}
+                      />
+                    )}
+                    {/* Glowing Live Spot Node at Current Boundary */}
+                    {boundaryLabel && effectiveLivePrice > 0 && (
+                      <ReferenceDot
+                        x={boundaryLabel}
+                        y={effectiveLivePrice}
+                        r={5}
+                        shape={(dotProps: { cx?: number; cy?: number }) => {
+                          if (typeof dotProps.cx !== 'number' || typeof dotProps.cy !== 'number') {
+                            return <g />;
+                          }
+                          const nodeColor = liveFairSpread.relation === 'PREMIUM' ? '#F43F5E' : '#10B981';
+                          return (
+                            <g>
+                              <circle cx={dotProps.cx} cy={dotProps.cy} r={10} fill={nodeColor} fillOpacity={0.22} />
+                              <circle
+                                cx={dotProps.cx}
+                                cy={dotProps.cy}
+                                r={4.5}
+                                fill={nodeColor}
+                                stroke="#0A0908"
+                                strokeWidth={2}
+                              />
+                            </g>
+                          );
+                        }}
+                      />
+                    )}
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
@@ -678,7 +881,13 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                 <div className="mt-2.5 space-y-2.5">
                   {data.milestones.map((m) => {
                     const target = modelType === 'LINEAR_OLS' ? m.linearTarget : m.logTarget;
-                    const changePct = modelType === 'LINEAR_OLS' ? m.linearChangePct : m.logChangePct;
+                    const basePrice = effectiveLivePrice > 0 ? effectiveLivePrice : data.currentPrice;
+                    const changePct =
+                      basePrice > 0
+                        ? Number((((target - basePrice) / basePrice) * 100).toFixed(1))
+                        : modelType === 'LINEAR_OLS'
+                        ? m.linearChangePct
+                        : m.logChangePct;
                     const ciRange = getConfidenceIntervalForMilestone(m, modelType, ciMode);
                     return (
                       <div

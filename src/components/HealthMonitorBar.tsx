@@ -11,10 +11,13 @@ import {
 import { computeHealthMonitorSummary } from '../engine/healthMonitor';
 import { DataSourceHealth } from '../engine/types';
 import { useLocale } from '../i18n/LocaleContext';
+import { SyncTransportMode } from '../utils/syncCore';
 
 interface HealthMonitorBarProps {
   sourcesHealth: DataSourceHealth[];
   sseConnected: boolean;
+  syncMode?: SyncTransportMode;
+  lastSyncedAt?: number;
   isChecking?: boolean;
   onCheckHealth: () => Promise<void> | void;
   onOpenDataWorkspace?: () => void;
@@ -42,6 +45,8 @@ function getLatencyTextClass(tier: ReturnType<typeof computeHealthMonitorSummary
 export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
   sourcesHealth,
   sseConnected,
+  syncMode,
+  lastSyncedAt,
   isChecking = false,
   onCheckHealth,
   onOpenDataWorkspace,
@@ -49,10 +54,39 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
   const { t, td, fmtRelTime } = useLocale();
   const [expanded, setExpanded] = useState(false);
 
-  const summary = useMemo(
-    () => computeHealthMonitorSummary(sourcesHealth, sseConnected),
-    [sourcesHealth, sseConnected]
+  const effectiveSources = useMemo(
+    () =>
+      syncMode === 'OFFLINE'
+        ? sourcesHealth.map((s) => ({ ...s, status: 'OFFLINE' as const, latencyMs: 0 }))
+        : sourcesHealth,
+    [sourcesHealth, syncMode]
   );
+
+  const summary = useMemo(
+    () =>
+      computeHealthMonitorSummary(
+        effectiveSources,
+        syncMode !== 'OFFLINE' && (sseConnected || syncMode === 'DIRECT_EDGE_WS')
+      ),
+    [effectiveSources, sseConnected, syncMode]
+  );
+
+  const syncBadgeLabel = useMemo(() => {
+    if (syncMode === 'DIRECT_EDGE_WS') return t('EDGE WS', 'EDGE WS');
+    if (syncMode === 'DIRECT_EDGE_REST') return t('EDGE SWR', 'EDGE SWR');
+    if (syncMode === 'CACHE_HYDRATED') return t('CACHE SWR', 'CACHE SWR');
+    if (syncMode === 'OFFLINE') return 'OFFLINE';
+    return sseConnected ? 'LIVE' : 'RETRY';
+  }, [syncMode, sseConnected, t]);
+
+  const syncBadgeTone =
+    syncMode === 'DIRECT_EDGE_WS' || syncMode === 'DIRECT_EDGE_REST'
+      ? 'text-emerald-300'
+      : syncMode === 'CACHE_HYDRATED' || syncMode === 'OFFLINE'
+      ? 'text-amber-300'
+      : sseConnected
+      ? 'text-amber-300'
+      : 'text-orange-300';
 
   // Highlight up to 5 top third-party sources right in the compact desktop bar
   const compactThirdParty = useMemo(() => {
@@ -132,12 +166,20 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
 
             <span className="hidden sm:inline text-stone-700" aria-hidden="true">|</span>
 
-            {/* SSE Push Stream */}
-            <div className="hidden sm:inline-flex items-center gap-1 font-mono tabular-nums text-stone-400">
-              <span>SSE:</span>
-              <span className={sseConnected ? 'text-amber-300 font-semibold' : 'text-orange-300 font-semibold'}>
-                {sseConnected ? 'LIVE' : 'RETRY'}
+            {/* SSE / Edge Sync Push Stream */}
+            <div
+              data-testid="health-sync-mode"
+              className="inline-flex items-center gap-1 font-mono tabular-nums text-stone-400"
+            >
+              <span>
+                {syncMode?.startsWith('DIRECT_EDGE') || syncMode === 'OFFLINE' || syncMode === 'CACHE_HYDRATED'
+                  ? 'SYNC:'
+                  : 'SSE:'}
               </span>
+              <span className={`${syncBadgeTone} font-semibold`}>{syncBadgeLabel}</span>
+              {lastSyncedAt && lastSyncedAt > 0 ? (
+                <span className="hidden sm:inline text-stone-500">· {fmtRelTime(lastSyncedAt)}</span>
+              ) : null}
             </div>
           </div>
 
@@ -250,13 +292,13 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
               )}
             </div>
 
-            {sourcesHealth.length === 0 ? (
+            {effectiveSources.length === 0 ? (
               <div className="rounded-lg border border-stone-800 bg-[#12100E] px-3 py-2 text-xs text-stone-400">
                 {t('Đang thu thập thông số phản hồi từ các nguồn dữ liệu...', 'Collecting latency telemetry from data feeds...')}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2">
-                {sourcesHealth.map((s) => (
+                {effectiveSources.map((s) => (
                   <div
                     key={s.id}
                     className="rounded-lg border border-stone-800 bg-[#12100E] px-3 py-2 flex items-start justify-between gap-2 text-[11px]"

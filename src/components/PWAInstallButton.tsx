@@ -11,7 +11,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { PWAPlatform, useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { PWAPlatform, useOnlineStatus, usePWAInstall, useSyncTelemetry } from '../hooks/usePWAInstall';
 import { useLocale } from '../i18n/LocaleContext';
 
 type GuideTab = 'ios' | 'android' | 'desktop';
@@ -360,17 +360,24 @@ export const PWAUpdateBanner: React.FC = () => {
 
 export const OfflineIndicator: React.FC = () => {
   const isOnline = useOnlineStatus();
-  const { t } = useLocale();
+  const sync = useSyncTelemetry();
+  const { t, fmtRelTime } = useLocale();
   if (isOnline) return null;
 
   return (
     <div
       role="status"
-      className="fixed bottom-20 lg:bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-950/90 px-3 py-2 text-xs font-medium text-amber-200"
+      data-testid="pwa-offline-indicator"
+      className="fixed bottom-20 lg:bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-950/90 px-3 py-2 text-xs font-medium text-amber-200 shadow-lg backdrop-blur-sm"
     >
       <WifiOff className="w-4 h-4 shrink-0 text-amber-400" />
       <span>
-        {t('Mất kết nối mạng — Đang dùng dữ liệu bộ nhớ đệm', 'Offline — Serving cached PWA assets')}
+        {sync.lastSyncedAt > 0
+          ? t(
+              `Ngoại tuyến — Đang dùng ảnh chụp IndexedDB (${fmtRelTime(sync.lastSyncedAt)})`,
+              `Offline — Serving IndexedDB snapshot (${fmtRelTime(sync.lastSyncedAt)})`
+            )
+          : t('Mất kết nối mạng — Đang dùng dữ liệu bộ nhớ đệm', 'Offline — Serving cached PWA assets')}
       </span>
     </div>
   );

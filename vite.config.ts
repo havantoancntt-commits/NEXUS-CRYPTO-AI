@@ -80,8 +80,21 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          globIgnores: ['**/assets/aistudio/**'],
+          ignoreURLParametersMatching: [/^source$/, /^tab$/, /^utm_/, /^fbclid$/],
+          navigateFallback: 'index.html',
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/assets\//,
+            /^\/manifest\.webmanifest$/,
+            /^\/sw\.js$/,
+            /^\/workbox-/,
+            /\.(?:js|css|png|jpg|jpeg|svg|ico|woff2?|json|map|mp4|webm)$/i,
+          ],
           runtimeCaching: [
             {
               urlPattern: ({ url }) => url.pathname.startsWith('/api/'),

@@ -26,12 +26,14 @@ import { useLocale } from '../i18n/LocaleContext';
 import { formatCompactUsd, formatPct, formatPrice } from '../utils/format';
 import { fetchJsonSafe } from '../utils/api';
 import { CandlestickChart } from './CandlestickChart';
+import { CoinSearchPicker } from './CoinSearchPicker';
 import { DerivativesCvdLiquidationPanel } from './DerivativesCvdLiquidationPanel';
 import { LongTermRegressionPanel } from './LongTermRegressionPanel';
 import { OrderBookMicrostructurePanel } from './OrderBookMicrostructurePanel';
 import { PaperOrderDraft } from './PaperTradingView';
 import { PriceAlertDraft } from './PriceAlertsManagerView';
 import { QuantIntelligenceMatrix } from './QuantIntelligenceMatrix';
+import { QuantumIntelligenceLab } from './QuantumIntelligenceLab';
 import { PriceForecastD3Chart } from './PriceForecastD3Chart';
 import { VolatilityForecastD3Chart } from './VolatilityForecastD3Chart';
 
@@ -58,6 +60,7 @@ interface CoinDeepData {
 interface CoinAnalysisViewProps {
   symbol: string;
   livePrice?: number;
+  priceMap?: Record<string, number>;
   onBack: () => void;
   onRunAgentAnalysis: (symbol: string, timeframe: Timeframe, mode: AnalysisMode) => Promise<DebateSession | null>;
   isAnalyzing: boolean;
@@ -73,6 +76,7 @@ const TIMEFRAMES: Timeframe[] = ['15m', '30m', '1h', '4h', '1d'];
 export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
   symbol,
   livePrice,
+  priceMap,
   onBack,
   onRunAgentAnalysis,
   isAnalyzing,
@@ -124,11 +128,15 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
   }, [activeSymbol, timeframe]);
 
   const effectivePrice = useMemo(() => {
-    if (!data) return 0;
-    return typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0 && activeSymbol === symbol
-      ? livePrice
-      : data.ticker.price;
-  }, [data, livePrice, activeSymbol, symbol]);
+    const mapped = priceMap?.[activeSymbol];
+    if (typeof mapped === 'number' && Number.isFinite(mapped) && mapped > 0) {
+      return mapped;
+    }
+    if (typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0 && activeSymbol === symbol) {
+      return livePrice;
+    }
+    return data?.ticker.price ?? 0;
+  }, [data, livePrice, priceMap, activeSymbol, symbol]);
 
   const activeSignal = useMemo(() => {
     const freshDebate =
@@ -193,21 +201,31 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto">
-          {POPULAR_COINS.map((c) => (
-            <button
-              key={c}
-              type="button"
-              onClick={() => setActiveSymbol(c)}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-mono font-medium whitespace-nowrap min-h-[36px] ${
-                activeSymbol === c
-                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45'
-                  : 'bg-[#12100E] border border-stone-800 text-stone-400 hover:text-stone-100'
-              }`}
-            >
-              {c.replace('USDT', '')}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
+          <div className="flex items-center gap-1.5 overflow-x-auto max-w-full">
+            {POPULAR_COINS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setActiveSymbol(c)}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-mono font-medium whitespace-nowrap shrink-0 min-h-[36px] ${
+                  activeSymbol === c
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45'
+                    : 'bg-[#12100E] border border-stone-800 text-stone-400 hover:text-stone-100'
+                }`}
+              >
+                {c.replace('USDT', '')}
+              </button>
+            ))}
+          </div>
+          <CoinSearchPicker
+            value={activeSymbol}
+            onChange={setActiveSymbol}
+            align="right"
+            compact
+            testId="coin-search-picker"
+            className="w-[180px] sm:w-[210px] shrink-0"
+          />
         </div>
       </div>
 
@@ -596,14 +614,24 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
           <PriceForecastD3Chart
             symbol={activeSymbol}
             timeframe={timeframe}
+            livePrice={effectivePrice}
             onOpenPriceAlert={onOpenPriceAlert}
           />
 
           {/* Long-Term Monthly / Yearly Linear Regression Trend Forecast */}
-          <LongTermRegressionPanel symbol={activeSymbol} />
+          <LongTermRegressionPanel
+            symbol={activeSymbol}
+            livePrice={effectivePrice}
+            priceMap={priceMap}
+          />
 
           {/* D3.js 24h Volatility Forecast for activeSymbol */}
-          <VolatilityForecastD3Chart symbol={activeSymbol} embedded />
+          <VolatilityForecastD3Chart
+            symbol={activeSymbol}
+            livePrice={effectivePrice}
+            priceMap={priceMap}
+            embedded
+          />
 
           {/* Technical, Quant, Smart Money Breakdowns */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -800,6 +828,20 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
             quant={data.quant}
             symbol={activeSymbol}
             currentPrice={data.ticker.price}
+          />
+
+          <QuantumIntelligenceLab
+            candles={syncedCandles}
+            symbol={activeSymbol}
+            timeframe={timeframe}
+            currentPrice={effectivePrice || data.ticker.price}
+            initialDecisionGate={
+              latestDebate &&
+              latestDebate.symbol === activeSymbol &&
+              latestDebate.timeframe === timeframe
+                ? latestDebate.decisionGate
+                : undefined
+            }
           />
         </>
       )}
