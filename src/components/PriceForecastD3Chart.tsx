@@ -3,7 +3,6 @@ import * as d3 from 'd3';
 import {
   AlertTriangle,
   BellPlus,
-  Bot,
   Compass,
   RefreshCw,
   ShieldCheck,
@@ -16,11 +15,13 @@ import {
   computeDomainWithLivePrice,
   shouldHideAxisTickNearPrice,
 } from '../engine/chartLiveOverlay';
+import { applyLivePriceToPriceForecast } from '../engine/priceForecast';
 import { PriceForecastPoint, PriceForecastResult, Timeframe } from '../engine/types';
 import { AppLocale } from '../i18n/translations';
 import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
 import { formatPrice } from '../utils/format';
+import { getSafeSvgPointerPos } from '../utils/svgPointer';
 import { PriceAlertDraft } from './PriceAlertsManagerView';
 import { PriceFlashValue } from './PriceFlashValue';
 
@@ -123,38 +124,36 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
     return forecast?.currentPrice ?? 0;
   }, [livePrice, forecast?.currentPrice]);
 
-  const { syncedHistorical, syncedForecast, combinedPoints } = useMemo(() => {
-    if (!forecast) {
+  const syncedForecast = useMemo(() => {
+    if (!forecast) return null;
+    return applyLivePriceToPriceForecast(forecast, effectiveLivePrice);
+  }, [forecast, effectiveLivePrice]);
+
+  const { syncedHistorical, syncedForecast: syncedForecastSeries, combinedPoints } = useMemo(() => {
+    if (!syncedForecast) {
       return {
         syncedHistorical: [] as PriceForecastPoint[],
         syncedForecast: [] as PriceForecastPoint[],
         combinedPoints: [] as PriceForecastPoint[],
       };
     }
-    const hist = forecast.historicalSeries.map((pt, idx) =>
-      idx === forecast.historicalSeries.length - 1 && effectiveLivePrice > 0
-        ? { ...pt, price: effectiveLivePrice }
-        : pt
-    );
-    const fc = forecast.forecastSeries.map((pt, idx) =>
-      idx === 0 && effectiveLivePrice > 0
-        ? { ...pt, price: effectiveLivePrice }
-        : pt
-    );
     return {
-      syncedHistorical: hist,
-      syncedForecast: fc,
-      combinedPoints: [...hist.slice(0, -1), ...fc],
+      syncedHistorical: syncedForecast.historicalSeries,
+      syncedForecast: syncedForecast.forecastSeries,
+      combinedPoints: [
+        ...syncedForecast.historicalSeries.slice(0, -1),
+        ...syncedForecast.forecastSeries,
+      ],
     };
-  }, [forecast, effectiveLivePrice]);
+  }, [syncedForecast]);
 
   useEffect(() => {
     const svgEl = svgRef.current;
     if (
       !svgEl ||
-      !forecast ||
+      !syncedForecast ||
       syncedHistorical.length === 0 ||
-      syncedForecast.length === 0
+      syncedForecastSeries.length === 0
     ) {
       return;
     }
@@ -183,8 +182,8 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
     histGrad.append('stop').attr('offset', '0%').attr('stop-color', '#D6D3D1').attr('stop-opacity', 0.2);
     histGrad.append('stop').attr('offset', '100%').attr('stop-color', '#D6D3D1').attr('stop-opacity', 0.01);
 
-    const isBull = forecast.biasLabel === 'TĂNG GIÁ (BULLISH)';
-    const isBear = forecast.biasLabel === 'GIẢM GIÁ (BEARISH)';
+    const isBull = syncedForecast.biasLabel === 'TĂNG GIÁ (BULLISH)';
+    const isBear = syncedForecast.biasLabel === 'GIẢM GIÁ (BEARISH)';
     const aiStroke = isBull ? '#10B981' : isBear ? '#F43F5E' : '#F59E0B';
     const bandTopColor = isBull ? '#10B981' : isBear ? '#F43F5E' : '#F59E0B';
 
@@ -202,21 +201,21 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
     const allTimes = [
       ...syncedHistorical.map((d) => d.timestamp),
-      ...syncedForecast.map((d) => d.timestamp),
+      ...syncedForecastSeries.map((d) => d.timestamp),
     ];
     const allPrices = [
       ...syncedHistorical.map((d) => d.price),
-      ...syncedForecast.map((d) => d.price),
-      ...syncedForecast.map((d) => d.upperBand ?? d.price),
-      ...syncedForecast.map((d) => d.lowerBand ?? d.price),
-      forecast.keySupport,
-      forecast.keyResistance,
+      ...syncedForecastSeries.map((d) => d.price),
+      ...syncedForecastSeries.map((d) => d.upperBand ?? d.price),
+      ...syncedForecastSeries.map((d) => d.lowerBand ?? d.price),
+      syncedForecast.keySupport,
+      syncedForecast.keyResistance,
     ].filter((v) => Number.isFinite(v) && v > 0);
 
     const xMin = d3.min(allTimes) ?? Date.now() - 36 * 3600_000;
     const xMax = d3.max(allTimes) ?? Date.now() + 12 * 3600_000;
-    const yMinRaw = d3.min(allPrices) ?? (effectiveLivePrice || forecast.currentPrice) * 0.95;
-    const yMaxRaw = d3.max(allPrices) ?? (effectiveLivePrice || forecast.currentPrice) * 1.05;
+    const yMinRaw = d3.min(allPrices) ?? (effectiveLivePrice || syncedForecast.currentPrice) * 0.95;
+    const yMaxRaw = d3.max(allPrices) ?? (effectiveLivePrice || syncedForecast.currentPrice) * 1.05;
     const [yLo, yHi] = computeDomainWithLivePrice(yMinRaw, yMaxRaw, effectiveLivePrice, 0.1);
 
     const xScale = d3.scaleTime().domain([new Date(xMin), new Date(xMax)]).range([0, innerW]);
@@ -238,7 +237,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       .attr('stroke-width', 1);
 
     // Future shaded region
-    const anchorPt = syncedForecast[0];
+    const anchorPt = syncedForecastSeries[0];
     const anchorX = xScale(new Date(anchorPt.timestamp));
     root
       .append('rect')
@@ -249,8 +248,8 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       .attr('fill', 'rgba(6, 182, 212, 0.04)');
 
     // Key Support & Resistance Reference Lines
-    if (forecast.keyResistance > 0) {
-      const ry = yScale(forecast.keyResistance);
+    if (syncedForecast.keyResistance > 0) {
+      const ry = yScale(syncedForecast.keyResistance);
       if (ry >= 0 && ry <= innerH) {
         root
           .append('line')
@@ -263,8 +262,8 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
           .attr('stroke-width', 1);
       }
     }
-    if (forecast.keySupport > 0) {
-      const sy = yScale(forecast.keySupport);
+    if (syncedForecast.keySupport > 0) {
+      const sy = yScale(syncedForecast.keySupport);
       if (sy >= 0 && sy <= innerH) {
         root
           .append('line')
@@ -298,7 +297,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
     root
       .append('path')
-      .datum(syncedForecast)
+      .datum(syncedForecastSeries)
       .attr('data-testid', 'd3-price-forecast-band')
       .attr('fill', 'url(#nexus-price-cone-grad)')
       .attr('stroke', 'rgba(34, 211, 238, 0.22)')
@@ -320,7 +319,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
       root
         .append('path')
-        .datum(syncedForecast)
+        .datum(syncedForecastSeries)
         .attr('fill', 'none')
         .attr('stroke', 'rgba(16, 185, 129, 0.5)')
         .attr('stroke-width', 1.2)
@@ -329,7 +328,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
       root
         .append('path')
-        .datum(syncedForecast)
+        .datum(syncedForecastSeries)
         .attr('fill', 'none')
         .attr('stroke', 'rgba(244, 63, 94, 0.5)')
         .attr('stroke-width', 1.2)
@@ -355,7 +354,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
 
     const forecastPath = root
       .append('path')
-      .datum(syncedForecast)
+      .datum(syncedForecastSeries)
       .attr('data-testid', 'd3-price-forecast-line')
       .attr('fill', 'none')
       .attr('stroke', aiStroke)
@@ -363,7 +362,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       .attr('stroke-dasharray', '6,4')
       .attr('d', priceLine);
 
-    const animKey = `${forecast.symbol}-${forecast.timeframe}-${forecast.horizonSteps}-${forecast.generatedAt}`;
+    const animKey = `${syncedForecast.symbol}-${syncedForecast.timeframe}-${syncedForecast.horizonSteps}-${syncedForecast.generatedAt}`;
     const shouldAnimateIntro = lastAnimatedKeyRef.current !== animKey;
     if (shouldAnimateIntro) {
       lastAnimatedKeyRef.current = animKey;
@@ -448,7 +447,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       .attr('stroke-width', 2);
 
     // Terminal target node
-    const terminal = syncedForecast[syncedForecast.length - 1];
+    const terminal = syncedForecastSeries[syncedForecastSeries.length - 1];
     const tx = xScale(new Date(terminal.timestamp));
     const ty = yScale(terminal.price);
     root
@@ -465,7 +464,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
     const xAxis = d3
       .axisBottom<Date>(xScale)
       .ticks(tickCountX)
-      .tickFormat((d) => formatAxisTime(d.getTime(), forecast.timeframe, locale));
+      .tickFormat((d) => formatAxisTime(d.getTime(), syncedForecast.timeframe, locale));
 
     const yAxis = d3
       .axisRight<number>(yScale)
@@ -480,7 +479,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
     xAxisG
       .selectAll('text')
       .attr('fill', '#94A3B8')
-      .attr('font-size', '10px')
+      .attr('font-size', '10.5px')
       .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace');
 
     const yAxisG = root
@@ -490,8 +489,8 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
     yAxisG.selectAll('path, line').attr('stroke', '#334155');
     yAxisG
       .selectAll<SVGTextElement, number>('text')
-      .attr('fill', '#94A3B8')
-      .attr('font-size', '10px')
+      .attr('fill', '#CBD5E1')
+      .attr('font-size', '10.5px')
       .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
       .style('opacity', (d) =>
         shouldHideAxisTickNearPrice(yScale(d), liveSpotY, 16) ? 0 : 1
@@ -549,7 +548,9 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       .style('cursor', 'crosshair')
       .on('mousemove', function (event: MouseEvent) {
         if (combinedPoints.length === 0) return;
-        const [mx] = d3.pointer(event, this);
+        const pos = getSafeSvgPointerPos(event, this, innerW);
+        if (!pos) return;
+        const [mx] = pos;
         const hoveredMs = xScale.invert(mx).getTime();
         const idx = bisectTime(combinedPoints, hoveredMs, 1);
         const d0 = combinedPoints[idx - 1];
@@ -579,19 +580,19 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
         hoverDot.style('opacity', 0);
         setHovered(null);
       });
-  }, [forecast, syncedHistorical, syncedForecast, chartWidth, combinedPoints, showScenarios, locale, t, effectiveLivePrice]);
+  }, [syncedForecast, syncedHistorical, syncedForecastSeries, chartWidth, combinedPoints, showScenarios, locale, t, effectiveLivePrice]);
 
   const biasColor =
-    forecast?.biasLabel === 'TĂNG GIÁ (BULLISH)'
+    syncedForecast?.biasLabel === 'TĂNG GIÁ (BULLISH)'
       ? 'text-emerald-400'
-      : forecast?.biasLabel === 'GIẢM GIÁ (BEARISH)'
+      : syncedForecast?.biasLabel === 'GIẢM GIÁ (BEARISH)'
       ? 'text-rose-400'
       : 'text-amber-300';
 
   const biasBorderColor =
-    forecast?.biasLabel === 'TĂNG GIÁ (BULLISH)'
+    syncedForecast?.biasLabel === 'TĂNG GIÁ (BULLISH)'
       ? 'border-emerald-400'
-      : forecast?.biasLabel === 'GIẢM GIÁ (BEARISH)'
+      : syncedForecast?.biasLabel === 'GIẢM GIÁ (BEARISH)'
       ? 'border-rose-400'
       : 'border-amber-400';
 
@@ -669,17 +670,14 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
       </div>
 
       {/* 4-Card KPI Strip */}
-      {forecast && (() => {
-        const refSpot = effectiveLivePrice > 0 ? effectiveLivePrice : forecast.currentPrice;
-        const liveTargetDeltaPct =
-          refSpot > 0
-            ? Number((((forecast.expectedTargetPrice - refSpot) / refSpot) * 100).toFixed(2))
-            : forecast.expectedChangePct;
+      {syncedForecast && (() => {
+        const refSpot = syncedForecast.currentPrice;
+        const liveTargetDeltaPct = syncedForecast.expectedChangePct;
         return (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
             <div className="text-stone-400 flex items-center justify-between">
-              <span>{t(`Mục tiêu AI (+${forecast.horizonSteps} nến)`, `AI Target (+${forecast.horizonSteps} bars)`)}</span>
+              <span>{t(`Mục tiêu AI (+${syncedForecast.horizonSteps} nến)`, `AI Target (+${syncedForecast.horizonSteps} bars)`)}</span>
               {liveTargetDeltaPct >= 0 ? (
                 <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               ) : (
@@ -687,7 +685,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
               )}
             </div>
             <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
-              {formatPrice(forecast.expectedTargetPrice)}
+              {formatPrice(syncedForecast.expectedTargetPrice)}
             </div>
             <div
               className={`text-[11px] font-mono tabular-nums flex flex-wrap items-center gap-1 ${
@@ -705,15 +703,15 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
             <div className="text-stone-400">{t('Biên độ tin cậy 95%', '95% Confidence Range')}</div>
             <div className="mt-1 text-sm font-bold font-mono tabular-nums text-amber-300 flex flex-wrap gap-x-1">
-              <span>{formatPrice(forecast.lowerTargetPrice)}</span>
+              <span>{formatPrice(syncedForecast.lowerTargetPrice)}</span>
               <span className="text-stone-500">–</span>
-              <span>{formatPrice(forecast.upperTargetPrice)}</span>
+              <span>{formatPrice(syncedForecast.upperTargetPrice)}</span>
             </div>
             <div className="text-[11px] font-mono tabular-nums text-stone-400 mt-0.5">
               {t('Độ rộng:', 'Half-Width:')} ±
               {(
-                ((forecast.upperTargetPrice - forecast.lowerTargetPrice) /
-                  (2 * Math.max(1e-9, forecast.expectedTargetPrice))) *
+                ((syncedForecast.upperTargetPrice - syncedForecast.lowerTargetPrice) /
+                  (2 * Math.max(1e-9, syncedForecast.expectedTargetPrice))) *
                 100
               ).toFixed(2)}
               %
@@ -723,9 +721,9 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3 min-w-0">
             <div className="text-stone-400">{t('Hỗ trợ / Kháng cự AI', 'AI Support / Resistance')}</div>
             <div className="mt-1 text-sm font-bold font-mono tabular-nums flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-              <span className="text-emerald-400">{formatPrice(forecast.keySupport)}</span>
+              <span className="text-emerald-400">{formatPrice(syncedForecast.keySupport)}</span>
               <span className="text-stone-600">/</span>
-              <span className="text-rose-400">{formatPrice(forecast.keyResistance)}</span>
+              <span className="text-rose-400">{formatPrice(syncedForecast.keyResistance)}</span>
             </div>
             <div className="text-[11px] font-mono tabular-nums text-stone-400 mt-0.5">
               {t('Vùng phản ứng giá trọng yếu', 'Key price reaction zones')}
@@ -737,9 +735,9 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
               <span>{t('Xu hướng & Tin cậy Agent', 'Bias & Agent Confidence')}</span>
               <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             </div>
-            <div className={`mt-1 text-sm font-bold ${biasColor}`}>{td(forecast.biasLabel)}</div>
+            <div className={`mt-1 text-sm font-bold ${biasColor}`}>{td(syncedForecast.biasLabel)}</div>
             <div className="text-[11px] font-mono tabular-nums text-stone-400 mt-0.5">
-              {t('Tin cậy:', 'Confidence:')} {forecast.confidenceScore}/100 · {forecast.dataQuality.source}
+              {t('Tin cậy:', 'Confidence:')} {syncedForecast.confidenceScore}/100 · {syncedForecast.dataQuality.source}
             </div>
           </div>
         </div>
@@ -769,25 +767,29 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
           )}
         </div>
 
-        {forecast && onOpenPriceAlert && (
+        {syncedForecast && onOpenPriceAlert && (
           <button
             type="button"
             onClick={() =>
               onOpenPriceAlert({
                 symbol,
-                condition: forecast.expectedTargetPrice >= forecast.currentPrice ? 'ABOVE' : 'BELOW',
-                targetPrice: forecast.expectedTargetPrice,
-                suggestedSide: forecast.expectedTargetPrice >= forecast.currentPrice ? 'LONG' : 'SHORT',
+                condition:
+                  syncedForecast.expectedTargetPrice >= syncedForecast.currentPrice ? 'ABOVE' : 'BELOW',
+                targetPrice: syncedForecast.expectedTargetPrice,
+                suggestedSide:
+                  syncedForecast.expectedTargetPrice >= syncedForecast.currentPrice ? 'LONG' : 'SHORT',
                 note: t(
-                  `Mục tiêu AI Price Forecast (+${forecast.horizonSteps} nến ${timeframe.toUpperCase()})`,
-                  `AI Price Forecast Target (+${forecast.horizonSteps} bars ${timeframe.toUpperCase()})`
+                  `Mục tiêu AI Price Forecast (+${syncedForecast.horizonSteps} nến ${timeframe.toUpperCase()})`,
+                  `AI Price Forecast Target (+${syncedForecast.horizonSteps} bars ${timeframe.toUpperCase()})`
                 ),
               })
             }
             className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 font-medium whitespace-nowrap"
           >
             <BellPlus className="w-3.5 h-3.5" />
-            <span>{t('Đặt cảnh báo tại Mục tiêu AI', 'Set Alert at AI Target')} ({formatPrice(forecast.expectedTargetPrice)})</span>
+            <span>
+              {t('Đặt cảnh báo tại Mục tiêu AI', 'Set Alert at AI Target')} ({formatPrice(syncedForecast.expectedTargetPrice)})
+            </span>
           </button>
         )}
       </div>
@@ -822,13 +824,13 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
           </div>
         )}
 
-        {forecast && (
+        {syncedForecast && (
           <>
             <svg
               ref={svgRef}
               data-testid="d3-price-forecast-chart"
               role="img"
-              aria-label={t(`Biểu đồ D3.js dự báo giá ngắn hạn AI Agent cho ${forecast.symbol}`, `D3.js AI short-term price forecast chart for ${forecast.symbol}`)}
+              aria-label={t(`Biểu đồ D3.js dự báo giá ngắn hạn AI Agent cho ${syncedForecast.symbol}`, `D3.js AI short-term price forecast chart for ${syncedForecast.symbol}`)}
               className="block w-full select-none"
             />
 
@@ -845,8 +847,8 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
                 className="pointer-events-none absolute z-10 w-[198px] rounded-lg border border-stone-700 bg-[#0B1220]/95 px-3 py-2 text-[11px] shadow-xl backdrop-blur-sm font-mono tabular-nums"
               >
                 <div className="flex items-center justify-between text-stone-300">
-                  <span>{formatStepOffset(hovered.point.stepIndex, forecast.timeframe, locale)}</span>
-                  <span className="text-stone-400">{formatAxisTime(hovered.point.timestamp, forecast.timeframe, locale)}</span>
+                  <span>{formatStepOffset(hovered.point.stepIndex, syncedForecast.timeframe, locale)}</span>
+                  <span className="text-stone-400">{formatAxisTime(hovered.point.timestamp, syncedForecast.timeframe, locale)}</span>
                 </div>
                 <div className="mt-1 flex items-center justify-between">
                   <span className="text-stone-400">
@@ -860,16 +862,16 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
                     {formatPrice(hovered.point.price)}
                   </span>
                 </div>
-                {forecast.currentPrice > 0 && (
+                {syncedForecast.currentPrice > 0 && (
                   <div className="mt-0.5 flex items-center justify-between text-[10px] text-stone-400">
                     <span>{t('Biến thiên:', 'Delta:')}</span>
                     <span
                       className={
-                        hovered.point.price >= forecast.currentPrice ? 'text-emerald-400' : 'text-rose-400'
+                        hovered.point.price >= syncedForecast.currentPrice ? 'text-emerald-400' : 'text-rose-400'
                       }
                     >
-                      {hovered.point.price >= forecast.currentPrice ? '+' : ''}
-                      {(((hovered.point.price - forecast.currentPrice) / forecast.currentPrice) * 100).toFixed(2)}%
+                      {hovered.point.price >= syncedForecast.currentPrice ? '+' : ''}
+                      {(((hovered.point.price - syncedForecast.currentPrice) / syncedForecast.currentPrice) * 100).toFixed(2)}%
                     </span>
                   </div>
                 )}
@@ -894,7 +896,7 @@ export const PriceForecastD3Chart: React.FC<PriceForecastD3ChartProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
           <div className="lg:col-span-5 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
             <div className="flex items-center gap-1.5 font-semibold text-amber-300 mb-1">
-              <Bot className="w-3.5 h-3.5 shrink-0" />
+              <Compass className="w-3.5 h-3.5 shrink-0" />
               <span>{t('Nhận định', 'Thesis')} · {td(forecast.agentTitle)}</span>
             </div>
             <p className="text-stone-300 leading-relaxed">{td(forecast.aiRationaleVi)}</p>

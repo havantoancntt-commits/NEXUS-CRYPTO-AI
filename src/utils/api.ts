@@ -377,7 +377,7 @@ async function performFetchJson<T>(
         res = await fetchWithTimeout(
           freshUrl,
           {
-            cache: 'reload',
+            cache: 'no-store',
             credentials: 'include',
             ...init,
             headers: freshHeaders,
@@ -400,18 +400,25 @@ async function performFetchJson<T>(
         }
       }
 
-      if (res.status === 304 && isMarketGet) {
-        const recovered = await executeReadOnlyMarketFallback<T>(url, true);
-        if (recovered) {
-          emitTelemetry({
-            mode: recovered.mode,
-            backendReachable: false,
-            lastSyncedAt: Date.now(),
-            cacheAgeMs: recovered.cacheAgeMs,
-            lastEndpoint: url,
-          });
-          return recovered.data;
+      if (res.status === 304) {
+        if (isMarketGet) {
+          const recovered = await executeReadOnlyMarketFallback<T>(url, true);
+          if (recovered) {
+            emitTelemetry({
+              mode: recovered.mode,
+              backendReachable: false,
+              lastSyncedAt: Date.now(),
+              cacheAgeMs: recovered.cacheAgeMs,
+              lastEndpoint: url,
+            });
+            return recovered.data;
+          }
         }
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        throw new Error(`${fallbackErrorVi} (Dữ liệu bộ nhớ đệm không khớp — vui lòng thử tải lại)`);
       }
     }
 

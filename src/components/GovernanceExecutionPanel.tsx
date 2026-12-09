@@ -10,8 +10,28 @@ import {
 } from 'lucide-react';
 import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
+import { enqueueOfflineMutation } from '../utils/offlineQueue';
 import { AuthUserProfile } from './AuthSecurityModal';
 import { CoinSearchPicker } from './CoinSearchPicker';
+
+interface UserRiskSettingsState {
+  maxRiskPerTradePct: number;
+  maxDailyLossPct: number;
+  maxPortfolioDrawdownPct: number;
+  maxTotalExposureRatio: number;
+  updatedAt: string;
+}
+
+interface DailyRiskSnapshotState {
+  utcDayStart: number | string;
+  utcDayIso?: string;
+  accountEquityUsd?: number;
+  startingEquityUsd?: number;
+  dailyRealizedPnlUsd: number;
+  openUnrealizedPnlUsd: number;
+  dailyLossPct: number;
+  portfolioDrawdownPct: number;
+}
 
 interface KillSwitchState {
   enabled: boolean;
@@ -77,6 +97,8 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
   } | null>(null);
   const [execStatus, setExecStatus] = useState<{
     stages: Array<{ stage: string; status: string; description: string }>;
+    stateMachineSequence?: string[];
+    fillConfirmationPolicy?: string;
     liveExecutionEnabled: boolean;
   } | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -95,6 +117,10 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
   const [simResult, setSimResult] = useState<ExecutionPreviewOutput | null>(null);
   const [simLoading, setSimLoading] = useState(false);
   const [panelError, setPanelError] = useState<string | null>(null);
+  const [userRiskSettings, setUserRiskSettings] = useState<UserRiskSettingsState | null>(null);
+  const [dailyRiskSnapshot, setDailyRiskSnapshot] = useState<DailyRiskSnapshotState | null>(null);
+  const [riskNotice, setRiskNotice] = useState<string | null>(null);
+  const [savingRisk, setSavingRisk] = useState(false);
 
   const loadGovernance = useCallback(async () => {
     try {
@@ -117,12 +143,20 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
       setExecStatus(exRes);
 
       if (currentUser) {
-        const logsRes = await fetchJsonSafe<{ logs: AuditLogEntry[] }>(
-          '/api/security/audit-logs?limit=25'
-        );
+        const [logsRes, riskRes] = await Promise.all([
+          fetchJsonSafe<{ logs: AuditLogEntry[] }>('/api/security/audit-logs?limit=25'),
+          fetchJsonSafe<{
+            settings: UserRiskSettingsState;
+            dailyRiskSnapshot: DailyRiskSnapshotState;
+          }>('/api/risk/settings'),
+        ]);
         setAuditLogs(logsRes.logs || []);
+        if (riskRes?.settings) setUserRiskSettings(riskRes.settings);
+        if (riskRes?.dailyRiskSnapshot) setDailyRiskSnapshot(riskRes.dailyRiskSnapshot);
       } else {
         setAuditLogs([]);
+        setUserRiskSettings(null);
+        setDailyRiskSnapshot(null);
       }
     } catch {
       // keep existing view on transient poll error
@@ -201,6 +235,69 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
       setPanelError(err instanceof Error ? err.message : 'Execution simulation error');
     } finally {
       setSimLoading(false);
+    }
+  };
+
+  const handleSaveUserRiskSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) {
+      onOpenAuthModal();
+      return;
+    }
+    if (!userRiskSettings) return;
+
+    const payload = {
+      maxRiskPerTradePct: Number(userRiskSettings.maxRiskPerTradePct),
+      maxDailyLossPct: Number(userRiskSettings.maxDailyLossPct),
+      maxPortfolioDrawdownPct: Number(userRiskSettings.maxPortfolioDrawdownPct),
+      maxTotalExposureRatio: Number(userRiskSettings.maxTotalExposureRatio),
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      enqueueOfflineMutation({
+        kind: 'RISK_SETTINGS_SAVE',
+        endpoint: '/api/risk/settings',
+        method: 'POST',
+        body: payload,
+        dedupeKey: 'RISK_SETTINGS_SAVE',
+      });
+      setRiskNotice(
+        t(
+          'Đang ngoại tuyến: cấu hình giới hạn rủi ro đã vào hàng đợi và sẽ tự đồng bộ khi có mạng.',
+          'Offline: risk limit updates queued and will sync automatically when online.'
+        )
+      );
+      return;
+    }
+
+    setSavingRisk(true);
+    setPanelError(null);
+    setRiskNotice(null);
+    try {
+      const res = await fetchJsonSafe<{
+        settings: UserRiskSettingsState;
+        dailyRiskSnapshot: DailyRiskSnapshotState;
+      }>(
+        '/api/risk/settings',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        t('Không thể lưu giới hạn rủi ro cá nhân', 'Failed to save user risk limits')
+      );
+      if (res.settings) setUserRiskSettings(res.settings);
+      if (res.dailyRiskSnapshot) setDailyRiskSnapshot(res.dailyRiskSnapshot);
+      setRiskNotice(
+        t(
+          'Đã lưu & kích hoạt giới hạn rủi ro thời gian thực cho tài khoản.',
+          'Saved & enforced live per-user risk limits.'
+        )
+      );
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Risk limit save error');
+    } finally {
+      setSavingRisk(false);
     }
   };
 
@@ -318,6 +415,148 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
         </div>
       </div>
 
+      {/* Per-User Risk Limits & Live UTC Daily PnL Guard */}
+      <div
+        data-testid="user-risk-settings-card"
+        className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-2.5">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-amber-400" />
+            <h3 className="text-sm font-semibold text-stone-100">
+              {t('Hạn mức Rủi ro Cá nhân & Bảo vệ Lỗ Ngày UTC', 'Per-User Risk Limits & UTC Daily PnL Guard')}
+            </h3>
+          </div>
+          {dailyRiskSnapshot && (
+            <span className="font-mono text-[11px] text-stone-400">
+              UTC Day:{' '}
+              {dailyRiskSnapshot.utcDayIso ||
+                (typeof dailyRiskSnapshot.utcDayStart === 'number'
+                  ? new Date(dailyRiskSnapshot.utcDayStart).toISOString().slice(0, 10)
+                  : String(dailyRiskSnapshot.utcDayStart))}{' '}
+              · Daily Loss:{' '}
+              <strong
+                className={
+                  dailyRiskSnapshot.dailyLossPct >= (userRiskSettings?.maxDailyLossPct ?? 5)
+                    ? 'text-rose-400'
+                    : 'text-emerald-300'
+                }
+              >
+                {dailyRiskSnapshot.dailyLossPct.toFixed(2)}%
+              </strong>{' '}
+              · Drawdown: <strong className="text-amber-300">{dailyRiskSnapshot.portfolioDrawdownPct.toFixed(2)}%</strong>
+            </span>
+          )}
+        </div>
+
+        {!currentUser ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-800 bg-[#0A0908] p-3 text-stone-400">
+            <span>
+              {t(
+                'Đăng nhập để tùy chỉnh ngưỡng lỗ ngày UTC, rủi ro mỗi lệnh và xem PnL thời gian thực.',
+                'Sign in to customize per-user UTC daily loss caps, risk-per-trade, and live equity drawdown tracking.'
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={onOpenAuthModal}
+              className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300"
+            >
+              {t('Đăng nhập', 'Sign In')}
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleSaveUserRiskSettings} className="space-y-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <label className="space-y-1">
+                <span className="text-[11px] text-stone-400">{t('Rủi ro/Lệnh (%)', 'Max Risk/Trade (%)')}</span>
+                <input
+                  type="number"
+                  step="0.25"
+                  min={0.1}
+                  max={10}
+                  value={userRiskSettings?.maxRiskPerTradePct ?? 2}
+                  onChange={(e) =>
+                    setUserRiskSettings((prev) =>
+                      prev ? { ...prev, maxRiskPerTradePct: Number(e.target.value) } : prev
+                    )
+                  }
+                  className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-2.5 py-2 font-mono text-stone-100"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-stone-400">{t('Lỗ ngày UTC tối đa (%)', 'UTC Daily Loss Cap (%)')}</span>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0.5}
+                  max={50}
+                  value={userRiskSettings?.maxDailyLossPct ?? 5}
+                  onChange={(e) =>
+                    setUserRiskSettings((prev) =>
+                      prev ? { ...prev, maxDailyLossPct: Number(e.target.value) } : prev
+                    )
+                  }
+                  className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-2.5 py-2 font-mono text-stone-100"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-stone-400">{t('Drawdown tối đa (%)', 'Max Drawdown (%)')}</span>
+                <input
+                  type="number"
+                  step="1"
+                  min={1}
+                  max={80}
+                  value={userRiskSettings?.maxPortfolioDrawdownPct ?? 15}
+                  onChange={(e) =>
+                    setUserRiskSettings((prev) =>
+                      prev ? { ...prev, maxPortfolioDrawdownPct: Number(e.target.value) } : prev
+                    )
+                  }
+                  className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-2.5 py-2 font-mono text-stone-100"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-stone-400">{t('Trần Exposure (x)', 'Max Exposure (x)')}</span>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0.5}
+                  max={15}
+                  value={userRiskSettings?.maxTotalExposureRatio ?? 3}
+                  onChange={(e) =>
+                    setUserRiskSettings((prev) =>
+                      prev ? { ...prev, maxTotalExposureRatio: Number(e.target.value) } : prev
+                    )
+                  }
+                  className="w-full rounded-lg border border-stone-700 bg-[#0A0908] px-2.5 py-2 font-mono text-stone-100"
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-mono text-[11px] text-stone-400">
+                {dailyRiskSnapshot
+                  ? `Realized Today: $${dailyRiskSnapshot.dailyRealizedPnlUsd.toFixed(2)} · Open Unrealized: $${dailyRiskSnapshot.openUnrealizedPnlUsd.toFixed(2)}`
+                  : ''}
+              </div>
+              <button
+                type="submit"
+                disabled={savingRisk || !userRiskSettings}
+                data-testid="save-user-risk-btn"
+                className="rounded-lg border border-amber-500/45 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+              >
+                {savingRisk ? t('Đang lưu...', 'Saving...') : t('Lưu Hạn mức Rủi ro', 'Save Risk Limits')}
+              </button>
+            </div>
+            {riskNotice && (
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-950/20 px-3 py-2 text-[11px] text-emerald-200">
+                {riskNotice}
+              </div>
+            )}
+          </form>
+        )}
+      </div>
+
       {/* Staged Exchange Execution Boundary & Pre-Trade Dry-Run */}
       <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-2.5">
@@ -353,6 +592,15 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
             </div>
           ))}
         </div>
+
+        {execStatus?.stateMachineSequence && execStatus.stateMachineSequence.length > 0 && (
+          <div className="rounded-lg border border-stone-800/80 bg-[#0A0908] px-3 py-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-stone-400">
+            <span>State Machine: {execStatus.stateMachineSequence.slice(0, 7).join(' → ')}</span>
+            <span className="text-amber-300">
+              Fill Policy: {execStatus.fillConfirmationPolicy || 'STRICT_EXCHANGE_POLL_REQUIRED'}
+            </span>
+          </div>
+        )}
 
         <form onSubmit={handlePreviewExecution} className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 pt-1">
           <select

@@ -39,6 +39,7 @@ import { EarlyAlphaRadarPanel } from './EarlyAlphaRadarPanel';
 import { LongTermRegressionPanel } from './LongTermRegressionPanel';
 import { MacroInstitutionalPanel } from './MacroInstitutionalPanel';
 import { MarketSentimentAiPanel } from './MarketSentimentAiPanel';
+import { MarketTrendPredictionPanel } from './MarketTrendPredictionPanel';
 import { NewsSentimentDashboardPanel } from './NewsSentimentDashboardPanel';
 import { NexusCommandBriefingPanel } from './NexusCommandBriefingPanel';
 import { OnChainFlowPanel } from './OnChainFlowPanel';
@@ -321,6 +322,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         scannerRows={scannerRows}
         onOpenCoin={onOpenCoin}
       />
+
+      {/* Multi-Factor Real-Time Market Trend Prediction & Conformal Trajectory Fan */}
+      {(showAlpha || showQuant) && (
+        <MarketTrendPredictionPanel
+          symbol="BTCUSDT"
+          allowSymbolSwitch
+          priceMap={priceMap}
+          btcTicker={btcTicker}
+          ethTicker={ethTicker}
+          scannerRows={scannerRows}
+          advancingPct={advancingPct}
+          global={global}
+          macro={macro}
+          onOpenCoin={onOpenCoin}
+          onQuickDebate={onQuickDebate}
+        />
+      )}
 
       {/* Proprietary 3-Venue Smart Early Warning & Real-Time Telemetry Command Center */}
       {showAlpha && (

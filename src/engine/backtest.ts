@@ -602,14 +602,19 @@ function runBacktestCore(
     tradeReturns.length > 1
       ? Math.sqrt(tradeReturns.reduce((a, b) => a + Math.pow(b - avgTradeRet, 2), 0) / (tradeReturns.length - 1))
       : 0;
-  const downTradeRets = tradeReturns.filter((r) => r < 0);
-  const downStd =
-    downTradeRets.length > 1
-      ? Math.sqrt(downTradeRets.reduce((a, b) => a + b * b, 0) / downTradeRets.length)
-      : stdTradeRet;
+  const downDevSqMean =
+    tradeReturns.length > 0
+      ? tradeReturns.reduce((a, r) => a + (r < 0 ? r * r : 0), 0) / tradeReturns.length
+      : 0;
+  const downStd = downDevSqMean > 0 ? Math.sqrt(downDevSqMean) : 0;
 
   const sharpeRatio = stdTradeRet > 0 ? Number(((avgTradeRet / stdTradeRet) * Math.sqrt(trades.length)).toFixed(2)) : 0;
-  const sortinoRatio = downStd > 0 ? Number(((avgTradeRet / downStd) * Math.sqrt(trades.length)).toFixed(2)) : 0;
+  const sortinoRatio =
+    downStd > 0
+      ? Number(((avgTradeRet / downStd) * Math.sqrt(trades.length)).toFixed(2))
+      : avgTradeRet > 0 && trades.length > 0
+        ? 99.9
+        : 0;
 
   if (trades.length < 30) {
     auditWarnings.push(`Cỡ mẫu chỉ có ${trades.length} lệnh (< 30 lệnh) — chưa đủ độ tin cậy để kết luận hiệu quả dài hạn.`);
@@ -680,6 +685,19 @@ function runBacktestCore(
     equityCurve,
     trades,
     auditWarnings,
+    assumptions: {
+      feeModel: 'Symmetric taker commission per fill (entry + exit)',
+      feePctPerSide: Number(config.feePct.toFixed(4)),
+      slippageBps: Number(config.slippageBps.toFixed(2)),
+      spreadBps: Number(spreadBps.toFixed(2)),
+      fundingMode: config.fundingRatePer8hPct !== 0 ? 'SIMULATED_CONSTANT_8H' : 'DISABLED',
+      fundingRatePer8hPct: Number(config.fundingRatePer8hPct.toFixed(4)),
+      maintenanceMarginRatePct: Number((maintenanceMarginRate * 100).toFixed(3)),
+      liquidationRule: 'Isolated margin caps loss at allocated position margin',
+      sameBarCollisionRule: 'CONSERVATIVE_SL_FIRST',
+      executionFillRule: 'NEXT_BAR_OPEN_WITH_COST',
+      lookAheadProtection: true,
+    },
     walkForward,
     monteCarlo,
     riskOfRuinPct,

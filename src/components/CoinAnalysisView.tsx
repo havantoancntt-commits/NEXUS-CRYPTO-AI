@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Bell, Cpu, Crosshair, Layers, ShieldAlert, Zap } from 'lucide-react';
 import { applyLiveTickToCandles } from '../engine/candlestick';
+import { selectMatchingDebate } from '../engine/liveStateSync';
 import { OrderBookMicrostructureAnalysis } from '../engine/orderbookDepth';
 import {
   AnalysisMode,
@@ -18,6 +19,7 @@ import {
   OrderBookSnapshot,
   OrderBookWallPersistenceReport,
   QuantMetrics,
+  ScannerRow,
   TechnicalMetrics,
   Timeframe,
   TradingSignal,
@@ -61,10 +63,12 @@ interface CoinAnalysisViewProps {
   symbol: string;
   livePrice?: number;
   priceMap?: Record<string, number>;
+  scannerRows?: ScannerRow[];
   onBack: () => void;
   onRunAgentAnalysis: (symbol: string, timeframe: Timeframe, mode: AnalysisMode) => Promise<DebateSession | null>;
   isAnalyzing: boolean;
   latestDebate: DebateSession | null;
+  debates?: DebateSession[];
   onOpenDebateTab: () => void;
   onOpenPaperTrade?: (draft: PaperOrderDraft) => void;
   onOpenPriceAlert?: (draft: PriceAlertDraft) => void;
@@ -77,10 +81,12 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
   symbol,
   livePrice,
   priceMap,
+  scannerRows,
   onBack,
   onRunAgentAnalysis,
   isAnalyzing,
   latestDebate,
+  debates,
   onOpenDebateTab,
   onOpenPaperTrade,
   onOpenPriceAlert,
@@ -127,6 +133,11 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
     };
   }, [activeSymbol, timeframe]);
 
+  const liveScannerTicker = useMemo(
+    () => scannerRows?.find((r) => r.ticker.symbol === activeSymbol)?.ticker ?? null,
+    [scannerRows, activeSymbol]
+  );
+
   const effectivePrice = useMemo(() => {
     const mapped = priceMap?.[activeSymbol];
     if (typeof mapped === 'number' && Number.isFinite(mapped) && mapped > 0) {
@@ -135,19 +146,28 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
     if (typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0 && activeSymbol === symbol) {
       return livePrice;
     }
+    if (liveScannerTicker && liveScannerTicker.price > 0) {
+      return liveScannerTicker.price;
+    }
     return data?.ticker.price ?? 0;
-  }, [data, livePrice, priceMap, activeSymbol, symbol]);
+  }, [data, livePrice, priceMap, activeSymbol, symbol, liveScannerTicker]);
+
+  const synced24hChangePct = liveScannerTicker?.priceChange24hPct ?? data?.ticker.priceChange24hPct ?? 0;
+  const synced24hVolume = Math.max(data?.ticker.volume24hQuote ?? 0, liveScannerTicker?.volume24hQuote ?? 0);
+
+  const matchedDebate = useMemo(() => {
+    const pool = debates && debates.length > 0 ? debates : latestDebate ? [latestDebate] : [];
+    return selectMatchingDebate({
+      debates: pool,
+      symbol: activeSymbol,
+      timeframe,
+      currentPrice: effectivePrice,
+    });
+  }, [debates, latestDebate, activeSymbol, timeframe, effectivePrice]);
 
   const activeSignal = useMemo(() => {
-    const freshDebate =
-      latestDebate &&
-      latestDebate.symbol === activeSymbol &&
-      latestDebate.timeframe === timeframe &&
-      Date.now() - latestDebate.completedAt < 4 * 3_600_000 &&
-      (effectivePrice <= 0 ||
-        Math.abs(latestDebate.finalSignal.referencePrice - effectivePrice) / effectivePrice <= 0.03);
-    return freshDebate ? latestDebate.finalSignal : data?.preliminarySignal ?? null;
-  }, [latestDebate, activeSymbol, timeframe, effectivePrice, data]);
+    return matchedDebate ? matchedDebate.finalSignal : data?.preliminarySignal ?? null;
+  }, [matchedDebate, data]);
 
   const syncedCandles = useMemo(() => {
     if (!data) return [];
@@ -221,6 +241,7 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
           <CoinSearchPicker
             value={activeSymbol}
             onChange={setActiveSymbol}
+            priceMap={priceMap}
             align="right"
             compact
             testId="coin-search-picker"
@@ -255,17 +276,17 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
               </div>
               <div
                 className={`text-xs font-mono tabular-nums ${
-                  data.ticker.priceChange24hPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  synced24hChangePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
-                {formatPct(data.ticker.priceChange24hPct)} (24h)
+                {formatPct(synced24hChangePct)} (24h)
               </div>
             </div>
 
             <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5">
               <div className="text-xs text-stone-400">Volume 24h</div>
               <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
-                {formatCompactUsd(data.ticker.volume24hQuote)}
+                {formatCompactUsd(synced24hVolume)}
               </div>
               <div className="text-xs text-stone-400 font-mono">
                 Spread {(data.ticker.spreadPct ?? 0).toFixed(3)}%
@@ -827,7 +848,7 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
           <QuantIntelligenceMatrix
             quant={data.quant}
             symbol={activeSymbol}
-            currentPrice={data.ticker.price}
+            currentPrice={effectivePrice || data.ticker.price}
           />
 
           <QuantumIntelligenceLab
@@ -835,13 +856,7 @@ export const CoinAnalysisView: React.FC<CoinAnalysisViewProps> = ({
             symbol={activeSymbol}
             timeframe={timeframe}
             currentPrice={effectivePrice || data.ticker.price}
-            initialDecisionGate={
-              latestDebate &&
-              latestDebate.symbol === activeSymbol &&
-              latestDebate.timeframe === timeframe
-                ? latestDebate.decisionGate
-                : undefined
-            }
+            initialDecisionGate={matchedDebate?.decisionGate}
           />
         </>
       )}

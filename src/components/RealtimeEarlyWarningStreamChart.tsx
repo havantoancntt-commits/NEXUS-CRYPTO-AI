@@ -14,6 +14,7 @@ import { OHLCV, ScannerRow } from '../engine/types';
 import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
 import { formatPct, formatPrice } from '../utils/format';
+import { getSafeSvgPointerPos } from '../utils/svgPointer';
 
 interface RealtimeEarlyWarningStreamChartProps {
   symbol: string;
@@ -49,8 +50,10 @@ export const RealtimeEarlyWarningStreamChart: React.FC<RealtimeEarlyWarningStrea
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [chartWidth, setChartWidth] = useState<number>(640);
+  const requestSeqRef = useRef(0);
 
   const loadAnchorKlines = useCallback(async (sym: string, silent = false) => {
+    const reqId = ++requestSeqRef.current;
     if (!silent) setLoadingKlines(true);
     try {
       const res = await fetchJsonSafe<KlinesResponse>(
@@ -58,15 +61,19 @@ export const RealtimeEarlyWarningStreamChart: React.FC<RealtimeEarlyWarningStrea
         undefined,
         'Không thể tải dữ liệu 1m thời gian thực'
       );
+      if (reqId !== requestSeqRef.current) return;
       if (Array.isArray(res?.candles) && res.candles.length > 0) {
         setKlines(res.candles);
       } else {
         setKlines([]);
       }
     } catch {
+      if (reqId !== requestSeqRef.current) return;
       if (!silent) setKlines([]);
     } finally {
-      setLoadingKlines(false);
+      if (reqId === requestSeqRef.current) {
+        setLoadingKlines(false);
+      }
     }
   }, []);
 
@@ -88,6 +95,7 @@ export const RealtimeEarlyWarningStreamChart: React.FC<RealtimeEarlyWarningStrea
       setChartWidth(Math.max(290, Math.floor(el.clientWidth)));
     };
     updateWidth();
+    if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(updateWidth);
     ro.observe(el);
     return () => ro.disconnect();
@@ -527,8 +535,10 @@ export const RealtimeEarlyWarningStreamChart: React.FC<RealtimeEarlyWarningStrea
       .attr('height', innerH)
       .attr('fill', 'transparent')
       .style('cursor', 'crosshair')
-      .on('pointermove', (event: PointerEvent) => {
-        const [mx] = d3.pointer(event);
+      .on('pointermove', function (event: PointerEvent) {
+        const pos = getSafeSvgPointerPos(event, this, innerW);
+        if (!pos) return;
+        const [mx] = pos;
         const hoveredDate = xScale.invert(mx).getTime();
         const idx = Math.min(series.length - 1, Math.max(0, bisectTs(series, hoveredDate, 1)));
         const d0 = series[idx - 1];

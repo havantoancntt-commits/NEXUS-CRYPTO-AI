@@ -10,20 +10,25 @@ import { computePaperAccountSummary } from './src/engine/paperTrading';
 import { analyzePortfolioRisk } from './src/engine/portfolio';
 import { analyzeLiquidityAndSMC } from './src/engine/quant';
 import { computeCalibrationMetrics } from './src/engine/signalAnalytics';
+import { computeSignalPerformanceStats } from './src/engine/liveStateSync';
 import { selectNewSignalsToPublish } from './src/engine/signalRadar';
 import { AnalysisMode, BacktestConfig, PortfolioPosition, Timeframe } from './src/engine/types';
 import { runCalibratedDecisionGateForSymbol, runMultiAgentAnalysis } from './server/agentsOrchestrator';
 import { computeTopCoinsCorrelationMatrix } from './server/correlationService';
 import {
   evaluateExecutionPreview,
+  executeGuardedLifecycleSubmission,
   ExecutionStage,
   getExecutionReadinessStatus,
+  globalLiveExecutionStateMachine,
 } from './server/exchangeExecutionService';
-import { formatGeminiErrorVi } from './server/geminiHelper';
+import { formatGeminiErrorVi, getGeminiCircuitStatus } from './server/geminiHelper';
+import { evaluateSystemHealthState } from './server/healthMonitorService';
 import {
   getAllLiveTicks,
   getStreamHealth,
   startLiveMarketStream,
+  stopLiveMarketStream,
   subscribeMarketTicks,
 } from './server/liveStream';
 import { fetchMacroContext } from './server/macroService';
@@ -39,6 +44,7 @@ import {
   fetchPerpKlines,
   fetchTop50HeatmapCoins,
   getAllSourcesHealth,
+  getExchangeRestResilienceSnapshot,
   searchMarketCoinDirectory,
   warmMarketCaches,
 } from './server/marketService';
@@ -48,6 +54,7 @@ import { fetchLiveOnChainFlow } from './server/onChainFlowService';
 import { buildPortfolioRiskAndHedgeReport } from './server/portfolioHedgeService';
 import { generateShortTermPriceForecast } from './server/priceForecastService';
 import { generateLongTermRegressionForecast } from './server/longTermForecastService';
+import { generateMarketTrendPrediction, normalizeTrendHorizon } from './server/marketTrendService';
 import {
   AuthenticatedRequest,
   IdempotencyCache,
@@ -65,6 +72,7 @@ import {
   sanitizeText,
   securityHeadersMiddleware,
   setSessionCookie,
+  validateSecurityConfiguration,
   verifyCookieMutationCsrf,
 } from './server/securityCore';
 import { generateAiMarketSentiment } from './server/sentimentService';
@@ -78,9 +86,12 @@ import {
   claimAdminAccount,
   clearReadAlerts,
   closeOrCancelPaperOrderRecord,
+  closeStorageAdapterGracefully,
+  computeUserDailyRiskSnapshot,
   createPriceAlertRuleRecord,
   deleteAlertById,
   deletePriceAlertRuleRecord,
+  evaluatePersistenceWriteGuard,
   evaluatePriceAlertRulesWithLivePrices,
   getAlerts,
   getAuditLogsForUser,
@@ -93,6 +104,7 @@ import {
   getPriceAlertRules,
   getSignals,
   getStorageAdapterStatus,
+  getUserRiskSettings,
   initStorageAdapter,
   listUserActiveSessions,
   listUsersForAdmin,
@@ -100,6 +112,7 @@ import {
   modifyPaperOrderProtection,
   placePaperOrderRecord,
   pushAlertWithCooldown,
+  refreshAuthenticatedSession,
   registerTraderAccount,
   removePortfolioPosition,
   resetPaperAccountRecord,
@@ -115,7 +128,9 @@ import {
   updatePaperOrdersWithLivePrices,
   updatePriceAlertRuleRecord,
   updateSignalsWithLivePrices,
+  updateUserRiskSettings,
   verifyStorageAdapterHealth,
+  withUserExecutionLock,
 } from './server/storage';
 import {
   computeTopCoinsVolatility24h,
@@ -137,10 +152,26 @@ function getValidatedSymbolParam(raw: unknown): string | null {
 }
 
 async function startServer() {
+  const securityAudit = validateSecurityConfiguration();
+  if (securityAudit.criticalFailure) {
+    throw new Error(securityAudit.criticalFailure);
+  }
+  for (const w of securityAudit.warnings) {
+    console.warn(`[Security] ${w}`);
+  }
   await initStorageAdapter();
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    const incomingId = typeof req.headers['x-request-id'] === 'string'
+      ? sanitizeText(req.headers['x-request-id'], 48).replace(/[^A-Za-z0-9._-]/g, '')
+      : '';
+    const requestId = incomingId || crypto.randomUUID().slice(0, 12);
+    (req as Request & { requestId?: string }).requestId = requestId;
+    res.setHeader('X-Request-Id', requestId);
+    next();
+  });
   app.use(securityHeadersMiddleware);
   app.use(corsAllowlistMiddleware);
   app.use(express.json({ limit: '1mb' }));
@@ -170,7 +201,23 @@ async function startServer() {
     cacheControl = 'no-cache, must-revalidate',
     varyAuth = false
   ): void {
+    const reqCacheControl =
+      typeof req.headers['cache-control'] === 'string' ? req.headers['cache-control'].toLowerCase() : '';
+    const bypassEtag =
+      req.query._cb !== undefined ||
+      req.query.refresh === '1' ||
+      reqCacheControl.includes('no-store');
+
     const serialized = JSON.stringify(payload);
+    if (bypassEtag) {
+      res.setHeader('Cache-Control', 'no-store');
+      if (varyAuth) {
+        res.append('Vary', 'Authorization, Cookie');
+      }
+      res.type('application/json; charset=utf-8').send(serialized);
+      return;
+    }
+
     // Strip volatile per-second wall-clock fields ONLY for ETag comparison so unchanged snapshots return 304
     const stableForHash = serialized
       .replace(/"freshnessSec":\d+/g, '"freshnessSec":0')
@@ -303,38 +350,33 @@ async function startServer() {
     next();
   }
 
+  function requireDurablePersistenceForMutation(req: Request, res: Response, next: NextFunction) {
+    const guard = evaluatePersistenceWriteGuard();
+    if (!guard.allowed) {
+      const authReq = req as AuthenticatedRequest;
+      appendAuditLog({
+        actorUserId: authReq.user?.id ?? null,
+        actorEmail: authReq.user?.email ?? null,
+        actorRole: authReq.user?.role ?? 'ANONYMOUS',
+        action: req.path,
+        resourceType: 'PERSISTENCE_GUARD',
+        outcome: 'DENIED',
+        ipAddress: getClientIp(req),
+        details: guard.reason,
+      });
+      res.status(503).json({
+        error: guard.reason,
+        code: guard.code || 'PERSISTENCE_UNAVAILABLE',
+      });
+      return;
+    }
+    next();
+  }
+
   function computeSignalStats(signals: ReturnType<typeof getDebateSessions>[number]['finalSignal'][]) {
-    const directional = signals.filter((s) => s.direction === 'LONG' || s.direction === 'SHORT');
-    const closedWins = directional.filter((s) => s.status.startsWith('TP'));
-    const closedLosses = directional.filter((s) => s.status === 'SL đạt');
-    const closedTotal = closedWins.length + closedLosses.length;
-
-    const longSignals = directional.filter((s) => s.direction === 'LONG');
-    const shortSignals = directional.filter((s) => s.direction === 'SHORT');
-    const longWins = longSignals.filter((s) => s.status.startsWith('TP')).length;
-    const longClosed = longSignals.filter((s) => s.status.startsWith('TP') || s.status === 'SL đạt').length;
-    const shortWins = shortSignals.filter((s) => s.status.startsWith('TP')).length;
-    const shortClosed = shortSignals.filter((s) => s.status.startsWith('TP') || s.status === 'SL đạt').length;
-
-    const calibrationMetrics = computeCalibrationMetrics(signals);
-
-    return {
-      totalSignals: signals.length,
-      directionalSignals: directional.length,
-      closedSampleSize: closedTotal,
-      overallWinRatePct: closedTotal > 0 ? Number(((closedWins.length / closedTotal) * 100).toFixed(1)) : null,
-      longWinRatePct: longClosed > 0 ? Number(((longWins / longClosed) * 100).toFixed(1)) : null,
-      shortWinRatePct: shortClosed > 0 ? Number(((shortWins / shortClosed) * 100).toFixed(1)) : null,
-      avgConfidence:
-        signals.length > 0
-          ? Math.round(signals.reduce((a, b) => a + b.confidenceScore, 0) / signals.length)
-          : 0,
-      sampleWarning:
-        closedTotal < 30
-          ? `Cỡ mẫu đã đóng hiện là ${closedTotal} lệnh (< 30 lệnh) — chưa đủ ý nghĩa thống kê để kết luận hiệu suất.`
-          : null,
-      calibrationMetrics,
-    };
+    // Keep reference to computeCalibrationMetrics cleanly aligned via shared engine logic
+    void computeCalibrationMetrics;
+    return computeSignalPerformanceStats(signals);
   }
 
   // ==================== AUTHENTICATION & SECURITY CORE ROUTES ====================
@@ -354,56 +396,65 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/claim-admin', authLimiter.middleware('auth'), (req, res) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    if (typeof body.email !== 'string' || typeof body.password !== 'string') {
-      res.status(400).json({ error: 'Email and password are required strings.' });
-      return;
-    }
-    const result = claimAdminAccount({
-      email: body.email,
-      displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
-      password: body.password,
-      passcode: typeof body.passcode === 'string' ? body.passcode : undefined,
-      ipAddress: getClientIp(req),
-      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
-    });
-    if (result.error || !result.user || !result.token) {
+  app.post(
+    '/api/auth/claim-admin',
+    requireDurablePersistenceForMutation,
+    authLimiter.middleware('auth'),
+    (req, res) => {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      if (typeof body.email !== 'string' || typeof body.password !== 'string') {
+        res.status(400).json({ error: 'Email and password are required strings.' });
+        return;
+      }
+      const result = claimAdminAccount({
+        email: body.email,
+        displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
+        password: body.password,
+        passcode: typeof body.passcode === 'string' ? body.passcode : undefined,
+        ipAddress: getClientIp(req),
+        userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+      });
+      if (result.error || !result.user || !result.token) {
+        appendAuditLog({
+          actorUserId: null,
+          actorEmail: body.email.slice(0, 80),
+          actorRole: 'ANONYMOUS',
+          action: 'AUTH_CLAIM_ADMIN',
+          resourceType: 'AUTH',
+          outcome: 'DENIED',
+          ipAddress: getClientIp(req),
+          details: result.error,
+        });
+        res.status(result.statusCode || 400).json({ error: result.error || 'Admin claim failed' });
+        return;
+      }
       appendAuditLog({
-        actorUserId: null,
-        actorEmail: body.email.slice(0, 80),
-        actorRole: 'ANONYMOUS',
+        actorUserId: result.user.id,
+        actorEmail: result.user.email,
+        actorRole: result.user.role,
         action: 'AUTH_CLAIM_ADMIN',
         resourceType: 'AUTH',
-        outcome: 'DENIED',
+        resourceId: result.user.id,
+        outcome: 'ALLOWED',
         ipAddress: getClientIp(req),
-        details: result.error,
+        details: 'First-run administrator account provisioned',
       });
-      res.status(result.statusCode || 400).json({ error: result.error || 'Admin claim failed' });
-      return;
+      setSessionCookie(res, result.token);
+      res.json({
+        user: result.user,
+        token: result.token,
+        expiresAt: result.expiresAt,
+        ...getAuthBootstrapStatus(),
+      });
     }
-    appendAuditLog({
-      actorUserId: result.user.id,
-      actorEmail: result.user.email,
-      actorRole: result.user.role,
-      action: 'AUTH_CLAIM_ADMIN',
-      resourceType: 'AUTH',
-      resourceId: result.user.id,
-      outcome: 'ALLOWED',
-      ipAddress: getClientIp(req),
-      details: 'First-run administrator account provisioned',
-    });
-    setSessionCookie(res, result.token);
-    res.json({
-      user: result.user,
-      token: result.token,
-      expiresAt: result.expiresAt,
-      ...getAuthBootstrapStatus(),
-    });
-  });
+  );
 
-  app.post('/api/auth/register', authLimiter.middleware('auth'), (req, res) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  app.post(
+    '/api/auth/register',
+    requireDurablePersistenceForMutation,
+    authLimiter.middleware('auth'),
+    (req, res) => {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     if (typeof body.email !== 'string' || typeof body.password !== 'string') {
       res.status(400).json({ error: 'Email and password are required strings.' });
       return;
@@ -556,6 +607,26 @@ async function startServer() {
     });
   });
 
+  app.post('/api/auth/refresh', requireAuth, mutationLimiter.middleware('auth_refresh'), (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const result = refreshAuthenticatedSession({
+      sessionId: authReq.sessionId!,
+      userId: authReq.user!.id,
+      ipAddress: getClientIp(req),
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+    });
+    if (result.error || !result.user || !result.token) {
+      res.status(result.statusCode || 401).json({ error: result.error || 'Session refresh failed.' });
+      return;
+    }
+    setSessionCookie(res, result.token);
+    res.json({
+      user: result.user,
+      token: result.token,
+      expiresAt: result.expiresAt,
+    });
+  });
+
   app.get('/api/auth/sessions', requireAuth, (req, res) => {
     const authReq = req as AuthenticatedRequest;
     res.json({
@@ -589,6 +660,7 @@ async function startServer() {
 
   app.post(
     '/api/auth/change-password',
+    requireDurablePersistenceForMutation,
     requireAuth,
     passwordLimiter.middleware('password'),
     (req, res) => {
@@ -667,8 +739,62 @@ async function startServer() {
     res.json({ killSwitch: getKillSwitchState() });
   });
 
+  app.get('/api/risk/settings', requireAuth, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const userId = authReq.user!.id;
+    res.json({
+      settings: getUserRiskSettings(userId),
+      dailyRiskSnapshot: computeUserDailyRiskSnapshot(userId),
+      globalKillSwitch: getKillSwitchState(),
+    });
+  });
+
+  app.post(
+    '/api/risk/settings',
+    requireDurablePersistenceForMutation,
+    requireAuth,
+    mutationLimiter.middleware('risk_settings'),
+    async (req, res) => {
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.user!.id;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const outcome = await withUserExecutionLock(userId, () => {
+        const updated = updateUserRiskSettings(userId, {
+          maxRiskPerTradePct:
+            body.maxRiskPerTradePct !== undefined ? Number(body.maxRiskPerTradePct) : undefined,
+          maxDailyLossPct:
+            body.maxDailyLossPct !== undefined ? Number(body.maxDailyLossPct) : undefined,
+          maxPortfolioDrawdownPct:
+            body.maxPortfolioDrawdownPct !== undefined
+              ? Number(body.maxPortfolioDrawdownPct)
+              : undefined,
+          maxTotalExposureRatio:
+            body.maxTotalExposureRatio !== undefined
+              ? Number(body.maxTotalExposureRatio)
+              : undefined,
+        });
+        appendAuditLog({
+          actorUserId: userId,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'USER_RISK_SETTINGS_UPDATE',
+          resourceType: 'RISK_CONTROL',
+          outcome: 'ALLOWED',
+          ipAddress: getClientIp(req),
+          details: `maxRisk=${updated.maxRiskPerTradePct}%, maxDailyLoss=${updated.maxDailyLossPct}%, maxDD=${updated.maxPortfolioDrawdownPct}%, maxExp=${updated.maxTotalExposureRatio}x`,
+        });
+        return {
+          settings: updated,
+          dailyRiskSnapshot: computeUserDailyRiskSnapshot(userId),
+        };
+      });
+      res.json(outcome);
+    }
+  );
+
   app.post(
     '/api/risk/kill-switch',
+    requireDurablePersistenceForMutation,
     requireAuth,
     requireRole('ADMIN'),
     mutationLimiter.middleware('killswitch'),
@@ -753,6 +879,125 @@ async function startServer() {
     res.json(getExecutionReadinessStatus(ks));
   });
 
+  app.get('/api/execution/lifecycle', requireAuth, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const isAdmin = authReq.user!.role === 'ADMIN';
+    res.json({
+      orders: globalLiveExecutionStateMachine.listForUser(authReq.user!.id, isAdmin, 40),
+      readiness: getExecutionReadinessStatus(getKillSwitchState()),
+    });
+  });
+
+  app.post(
+    '/api/execution/submit',
+    requireDurablePersistenceForMutation,
+    requireAuth,
+    requireKillSwitchOff,
+    mutationLimiter.middleware('exec_submit'),
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const userId = authReq.user!.id;
+        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+        const idempKey =
+          (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+          (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) ||
+          `exec-${crypto.randomUUID()}`;
+
+        const symbol = getValidatedSymbolParam(body.symbol || 'BTCUSDT');
+        if (!symbol) {
+          res.status(400).json({ error: 'Invalid symbol format.' });
+          return;
+        }
+        const exchange =
+          body.exchange === 'BYBIT' || body.exchange === 'OKX' ? body.exchange : 'BINANCE';
+        const side = body.side === 'SHORT' ? 'SHORT' : 'LONG';
+        const orderType = body.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET';
+        const requestedStage: ExecutionStage =
+          body.requestedStage === 'EXCHANGE_TESTNET_DRY_RUN' ||
+          body.requestedStage === 'LIVE_EXECUTION_LOCKED'
+            ? body.requestedStage
+            : 'PAPER_SIMULATION';
+
+        const entryPrice = Number(body.entryPrice);
+        const stopLoss = Number(body.stopLoss);
+        const takeProfit = Number(body.takeProfit);
+        const marginUsd = Number(body.marginUsd);
+        const leverage = Math.min(50, Math.max(1, Math.round(Number(body.leverage) || 1)));
+        if (
+          !Number.isFinite(entryPrice) ||
+          entryPrice <= 0 ||
+          !Number.isFinite(stopLoss) ||
+          stopLoss <= 0 ||
+          !Number.isFinite(takeProfit) ||
+          takeProfit <= 0 ||
+          !Number.isFinite(marginUsd) ||
+          marginUsd <= 0
+        ) {
+          res.status(400).json({ error: 'Invalid numeric order parameters.' });
+          return;
+        }
+
+        const { quality: marketQuality } = await fetchAllTickers().catch(() => ({
+          quality: { status: 'ERROR' as const, isIntegrityVerified: false, freshnessSec: 9999 },
+        }));
+
+        const { record, preview } = await withUserExecutionLock(userId, () => {
+          const dailyRisk = computeUserDailyRiskSnapshot(userId);
+          const userRiskSettings = getUserRiskSettings(userId);
+          return executeGuardedLifecycleSubmission(
+            {
+              userId,
+              actorRole: authReq.user!.role,
+              idempotencyKey: idempKey,
+              exchange,
+              symbol,
+              side,
+              orderType,
+              entryPrice,
+              stopLoss,
+              takeProfit,
+              marginUsd,
+              leverage,
+              accountEquityUsd: dailyRisk.accountEquityUsd,
+              currentOpenExposureUsd: dailyRisk.openExposureUsd,
+              dailyRealizedLossPct: dailyRisk.dailyLossPct,
+              portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+              userRiskSettings,
+              dataQualityStatus: marketQuality.status,
+              isIntegrityVerified: marketQuality.isIntegrityVerified,
+              freshnessSec: marketQuality.freshnessSec,
+              requestedStage,
+              confirmLiveToken:
+                typeof body.confirmLiveToken === 'string' ? body.confirmLiveToken : undefined,
+              explicitLiveConfirm: body.explicitLiveConfirm === true,
+            },
+            getKillSwitchState()
+          );
+        });
+
+        appendAuditLog({
+          actorUserId: userId,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: `EXECUTION_LIFECYCLE_${requestedStage}`,
+          resourceType: 'EXECUTION_ORDER',
+          resourceId: record.executionId,
+          outcome: record.state === 'ACKNOWLEDGED' ? 'ALLOWED' : 'DENIED',
+          ipAddress: getClientIp(req),
+          details: `state=${record.state}${record.failureReason ? ` · ${record.failureReason}` : ''}`,
+        });
+
+        const httpStatus = record.state === 'REJECTED' ? 403 : record.state === 'FAILED' ? 423 : 200;
+        res.status(httpStatus).json({ record, preview });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Guarded execution lifecycle submission failed.',
+        });
+      }
+    }
+  );
+
   app.post(
     '/api/execution/preview',
     requireAuth,
@@ -806,33 +1051,38 @@ async function startServer() {
           return;
         }
 
-        const paper = getPaperAccountState(userId);
-        const summary = computePaperAccountSummary(paper);
-        const openExposure = paper.orders
-          .filter((o) => o.status === 'OPEN' || o.status === 'PARTIAL_TP1')
-          .reduce((acc, o) => acc + o.remainingQuantity * (o.markPrice || o.entryPrice), 0);
-        const equity = Math.max(100, summary.totalEquityUsd || paper.initialBalanceUsd || 10000);
-        const dailyLossPct = summary.realizedPnlUsd < 0 ? (Math.abs(summary.realizedPnlUsd) / equity) * 100 : 0;
+        const { quality: marketQuality } = await fetchAllTickers().catch(() => ({
+          quality: { status: 'STALE' as const, isIntegrityVerified: false, freshnessSec: 9999 },
+        }));
 
-        const result = evaluateExecutionPreview(
-          {
-            userId,
-            exchange,
-            symbol,
-            side,
-            orderType,
-            entryPrice,
-            stopLoss,
-            takeProfit,
-            marginUsd,
-            leverage,
-            accountEquityUsd: equity,
-            currentOpenExposureUsd: openExposure,
-            dailyRealizedLossPct: dailyLossPct,
-            requestedStage,
-          },
-          getKillSwitchState()
-        );
+        const result = await withUserExecutionLock(userId, () => {
+          const dailyRisk = computeUserDailyRiskSnapshot(userId);
+          const userRiskSettings = getUserRiskSettings(userId);
+          return evaluateExecutionPreview(
+            {
+              userId,
+              exchange,
+              symbol,
+              side,
+              orderType,
+              entryPrice,
+              stopLoss,
+              takeProfit,
+              marginUsd,
+              leverage,
+              accountEquityUsd: dailyRisk.accountEquityUsd,
+              currentOpenExposureUsd: dailyRisk.openExposureUsd,
+              dailyRealizedLossPct: dailyRisk.dailyLossPct,
+              portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+              userRiskSettings,
+              dataQualityStatus: marketQuality.status,
+              isIntegrityVerified: marketQuality.isIntegrityVerified,
+              freshnessSec: marketQuality.freshnessSec,
+              requestedStage,
+            },
+            getKillSwitchState()
+          );
+        });
 
         appendAuditLog({
           actorUserId: userId,
@@ -860,16 +1110,56 @@ async function startServer() {
 
   // ==================== PUBLIC MARKET INTELLIGENCE & BOOTSTRAP ====================
 
-  app.get('/api/health', async (req, res) => {
+  async function buildFullHealthPayload() {
     const storage = await verifyStorageAdapterHealth();
-    sendJsonWithETag(req, res, {
-      status: 'ok',
-      timestamp: Date.now(),
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
-      sourcesHealth: getAllSourcesHealth(),
+    const rawSources = getAllSourcesHealth();
+    const mappedSources = rawSources.map((s) => ({
+      source: s.name || s.id,
+      online: s.status === 'ONLINE',
+      degradedReason: s.status !== 'ONLINE' ? s.detail : undefined,
+      lastSuccessAt: s.lastUpdatedAt,
+    }));
+    const streamHealth = getStreamHealth();
+    const aiCircuit = getGeminiCircuitStatus();
+    const evalState = evaluateSystemHealthState({
+      maintenanceMode: process.env.NEXUS_MAINTENANCE_MODE?.trim().toLowerCase() === 'true',
       storage,
-      killSwitch: getKillSwitchState(),
+      sourcesHealth: mappedSources,
+      streamConnected: streamHealth.status === 'ONLINE',
+      aiCircuitOpen: aiCircuit.circuitOpen,
     });
+    return {
+      evalState,
+      payload: {
+        status: evalState.status,
+        operationalState: evalState.state,
+        ready: evalState.ready,
+        reasons: evalState.reasons,
+        timestamp: evalState.timestamp,
+        geminiConfigured: Boolean(
+          process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+        ),
+        aiCircuit,
+        restCircuitBreakers: getExchangeRestResilienceSnapshot(),
+        sourcesHealth: rawSources,
+        storage,
+        killSwitch: getKillSwitchState(),
+      },
+    };
+  }
+
+  app.get('/api/health', async (req, res) => {
+    const { payload } = await buildFullHealthPayload();
+    sendJsonWithETag(req, res, payload);
+  });
+
+  app.get('/api/health/live', (_req, res) => {
+    res.status(200).json({ live: true, timestamp: Date.now() });
+  });
+
+  app.get('/api/health/ready', async (_req, res) => {
+    const { evalState, payload } = await buildFullHealthPayload();
+    res.status(evalState.httpStatus).json(payload);
   });
 
   app.get('/api/bootstrap', async (req, res) => {
@@ -955,7 +1245,69 @@ async function startServer() {
     }
   });
 
+  const sseClients = new Set<{ userId?: string; res: Response }>();
+
+  subscribeMarketTicks((ticks, streamHealth) => {
+    const priceMap: Record<string, number> = {};
+    const compactTicks: Record<
+      string,
+      {
+        price: number;
+        priceChange24hPct: number;
+        volumeQuote: number;
+        crossExchangeSpreadBps?: number;
+        consensusSources?: number;
+        leadVenue?: 'Binance' | 'Bybit' | 'OKX' | null;
+        velocity1mPct?: number | null;
+        venuePrices?: Partial<Record<'Binance' | 'Bybit' | 'OKX', number>>;
+      }
+    > = {};
+    for (const [sym, t] of Object.entries(ticks)) {
+      priceMap[sym] = t.price;
+      compactTicks[sym] = {
+        price: t.price,
+        priceChange24hPct: t.priceChange24hPct,
+        volumeQuote: t.volumeQuote,
+        crossExchangeSpreadBps: t.crossExchangeSpreadBps,
+        consensusSources: t.consensusSources,
+        leadVenue: t.leadVenue,
+        velocity1mPct: t.velocity1mPct,
+        venuePrices: t.venuePrices,
+      };
+    }
+
+    const sigEval = updateSignalsWithLivePrices(priceMap);
+    const paperEval = updatePaperOrdersWithLivePrices(priceMap);
+    const priceAlertEval = evaluatePriceAlertRulesWithLivePrices(priceMap);
+
+    if (sseClients.size === 0) return;
+
+    const dirtyUserIds = new Set<string>([
+      ...Object.keys(paperEval.changedByUserId),
+      ...Object.keys(priceAlertEval.changedByUserId),
+    ]);
+    const statsPayload = sigEval.changed ? computeSignalStats(sigEval.signals) : undefined;
+    const now = Date.now();
+
+    for (const client of Array.from(sseClients)) {
+      if (client.res.writableEnded) {
+        sseClients.delete(client);
+        continue;
+      }
+      const eventPayload = {
+        ts: now,
+        streamHealth,
+        ticks: compactTicks,
+        signals: sigEval.changed ? sigEval.signals : undefined,
+        stats: statsPayload,
+        privateStateDirty: Boolean(client.userId && dirtyUserIds.has(client.userId)),
+      };
+      client.res.write(`data: ${JSON.stringify(eventPayload)}\n\n`);
+    }
+  });
+
   app.get('/api/stream/market', (req, res) => {
+    const authReq = req as AuthenticatedRequest;
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -1007,62 +1359,18 @@ async function startServer() {
       );
     }
 
+    const clientEntry = { userId: authReq.user?.id, res };
+    sseClients.add(clientEntry);
+
     const heartbeat = setInterval(() => {
       if (!res.writableEnded) {
         res.write(': keepalive\n\n');
       }
     }, 20_000);
 
-    const unsubscribe = subscribeMarketTicks((ticks, streamHealth) => {
-      if (res.writableEnded) return;
-      const priceMap: Record<string, number> = {};
-      for (const [sym, t] of Object.entries(ticks)) {
-        priceMap[sym] = t.price;
-      }
-      const sigEval = updateSignalsWithLivePrices(priceMap);
-      const paperEval = updatePaperOrdersWithLivePrices(priceMap);
-      const priceAlertEval = evaluatePriceAlertRulesWithLivePrices(priceMap);
-
-      const compactTicks: Record<
-        string,
-        {
-          price: number;
-          priceChange24hPct: number;
-          volumeQuote: number;
-          crossExchangeSpreadBps?: number;
-          consensusSources?: number;
-          leadVenue?: 'Binance' | 'Bybit' | 'OKX' | null;
-          velocity1mPct?: number | null;
-          venuePrices?: Partial<Record<'Binance' | 'Bybit' | 'OKX', number>>;
-        }
-      > = {};
-      for (const [sym, t] of Object.entries(ticks)) {
-        compactTicks[sym] = {
-          price: t.price,
-          priceChange24hPct: t.priceChange24hPct,
-          volumeQuote: t.volumeQuote,
-          crossExchangeSpreadBps: t.crossExchangeSpreadBps,
-          consensusSources: t.consensusSources,
-          leadVenue: t.leadVenue,
-          velocity1mPct: t.velocity1mPct,
-          venuePrices: t.venuePrices,
-        };
-      }
-      // Only stream public market ticks, streamHealth, and public signals to unauthenticated SSE subscribers
-      const eventPayload = {
-        ts: Date.now(),
-        streamHealth,
-        ticks: compactTicks,
-        signals: sigEval.changed ? sigEval.signals : undefined,
-        stats: sigEval.changed ? computeSignalStats(sigEval.signals) : undefined,
-        privateStateDirty: paperEval.changed || priceAlertEval.changed,
-      };
-      res.write(`data: ${JSON.stringify(eventPayload)}\n\n`);
-    });
-
     req.on('close', () => {
       clearInterval(heartbeat);
-      unsubscribe();
+      sseClients.delete(clientEntry);
     });
   });
 
@@ -1417,6 +1725,28 @@ async function startServer() {
     }
   });
 
+  app.get('/api/market/trend-prediction', async (req, res) => {
+    try {
+      const symbol = getValidatedSymbolParam(String(req.query.symbol || 'BTCUSDT'));
+      if (!symbol) {
+        res.status(400).json({ error: 'Invalid asset symbol format.' });
+        return;
+      }
+      const horizon = normalizeTrendHorizon(req.query.horizon);
+      const forceRefresh = req.query.refresh === '1';
+      const prediction = forceRefresh
+        ? await generateMarketTrendPrediction({ symbol, horizon, forceRefresh: true })
+        : await coalescePublicRead(`market:trend:${symbol}:${horizon}`, () =>
+            generateMarketTrendPrediction({ symbol, horizon, forceRefresh: false })
+          );
+      sendJsonWithETag(req, res, prediction);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Lỗi tính toán mô hình dự đoán xu hướng thị trường',
+      });
+    }
+  });
+
   app.get('/api/market/sentiment', async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === '1';
@@ -1643,6 +1973,7 @@ async function startServer() {
 
   app.post(
     '/api/signals/scan',
+    requireDurablePersistenceForMutation,
     requireAuth,
     requireKillSwitchOff,
     mutationLimiter.middleware('signals'),
@@ -1721,6 +2052,7 @@ async function startServer() {
 
   app.post(
     '/api/signals/lock',
+    requireDurablePersistenceForMutation,
     requireAuth,
     requireKillSwitchOff,
     mutationLimiter.middleware('signals'),
@@ -1799,6 +2131,7 @@ async function startServer() {
 
   app.post(
     '/api/signals/:id/cancel',
+    requireDurablePersistenceForMutation,
     requireAuth,
     mutationLimiter.middleware('signals'),
     (req, res) => {
@@ -1947,10 +2280,11 @@ async function startServer() {
 
   app.post(
     '/api/portfolio',
+    requireDurablePersistenceForMutation,
     requireAuth,
     requireKillSwitchOff,
     mutationLimiter.middleware('portfolio'),
-    (req, res) => {
+    async (req, res) => {
       const authReq = req as AuthenticatedRequest;
       const userId = authReq.user!.id;
       const body = req.body as Partial<PortfolioPosition> & { accountEquityUsd?: number; onlyEquity?: boolean };
@@ -1961,16 +2295,19 @@ async function startServer() {
           res.status(400).json({ error: 'Vốn tài khoản (accountEquityUsd) phải lớn hơn 0.' });
           return;
         }
-        const updated = updateAccountEquity(eq, userId);
-        appendAuditLog({
-          actorUserId: userId,
-          actorEmail: authReq.user!.email,
-          actorRole: authReq.user!.role,
-          action: 'PORTFOLIO_EQUITY_UPDATE',
-          resourceType: 'PORTFOLIO',
-          outcome: 'ALLOWED',
-          ipAddress: getClientIp(req),
-          details: `Equity updated to $${eq}`,
+        const updated = await withUserExecutionLock(userId, () => {
+          const resData = updateAccountEquity(eq, userId);
+          appendAuditLog({
+            actorUserId: userId,
+            actorEmail: authReq.user!.email,
+            actorRole: authReq.user!.role,
+            action: 'PORTFOLIO_EQUITY_UPDATE',
+            resourceType: 'PORTFOLIO',
+            outcome: 'ALLOWED',
+            ipAddress: getClientIp(req),
+            details: `Equity updated to $${eq}`,
+          });
+          return resData;
         });
         res.json(updated);
         return;
@@ -2061,17 +2398,20 @@ async function startServer() {
             ? Number(body.openedAt)
             : Date.now(),
       };
-      const updated = addPortfolioPosition(pos, safeEquity, userId);
-      appendAuditLog({
-        actorUserId: userId,
-        actorEmail: authReq.user!.email,
-        actorRole: authReq.user!.role,
-        action: 'PORTFOLIO_ADD_POSITION',
-        resourceType: 'PORTFOLIO',
-        resourceId: pos.id,
-        outcome: 'ALLOWED',
-        ipAddress: getClientIp(req),
-        details: `${pos.symbol} ${pos.side} qty=${pos.quantity}`,
+      const updated = await withUserExecutionLock(userId, () => {
+        const resData = addPortfolioPosition(pos, safeEquity, userId);
+        appendAuditLog({
+          actorUserId: userId,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'PORTFOLIO_ADD_POSITION',
+          resourceType: 'PORTFOLIO',
+          resourceId: pos.id,
+          outcome: 'ALLOWED',
+          ipAddress: getClientIp(req),
+          details: `${pos.symbol} ${pos.side} qty=${pos.quantity}`,
+        });
+        return resData;
       });
       if (typeof idempKey === 'string' && idempKey.trim()) {
         idempotencyCache.set(`${userId}:portfolio`, idempKey.trim(), 200, updated);
@@ -2082,21 +2422,26 @@ async function startServer() {
 
   app.delete(
     '/api/portfolio/:id',
+    requireDurablePersistenceForMutation,
     requireAuth,
     mutationLimiter.middleware('portfolio'),
-    (req, res) => {
+    async (req, res) => {
       const authReq = req as AuthenticatedRequest;
+      const userId = authReq.user!.id;
       const posId = sanitizeText(req.params.id, 80);
-      const updated = removePortfolioPosition(posId, authReq.user!.id);
-      appendAuditLog({
-        actorUserId: authReq.user!.id,
-        actorEmail: authReq.user!.email,
-        actorRole: authReq.user!.role,
-        action: 'PORTFOLIO_REMOVE_POSITION',
-        resourceType: 'PORTFOLIO',
-        resourceId: posId,
-        outcome: 'ALLOWED',
-        ipAddress: getClientIp(req),
+      const updated = await withUserExecutionLock(userId, () => {
+        const resData = removePortfolioPosition(posId, userId);
+        appendAuditLog({
+          actorUserId: userId,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'PORTFOLIO_REMOVE_POSITION',
+          resourceType: 'PORTFOLIO',
+          resourceId: posId,
+          outcome: 'ALLOWED',
+          ipAddress: getClientIp(req),
+        });
+        return resData;
       });
       res.json(updated);
     }
@@ -2155,6 +2500,7 @@ async function startServer() {
 
   app.post(
     '/api/price-alerts',
+    requireDurablePersistenceForMutation,
     requireAuth,
     mutationLimiter.middleware('alerts'),
     async (req, res) => {
@@ -2182,23 +2528,25 @@ async function startServer() {
             ? body.condition
             : 'ABOVE';
 
-        const result = createPriceAlertRuleRecord(
-          {
-            symbol,
-            condition,
-            targetPrice: body.targetPrice !== undefined ? Number(body.targetPrice) : undefined,
-            zoneMin: body.zoneMin !== undefined ? Number(body.zoneMin) : undefined,
-            zoneMax: body.zoneMax !== undefined ? Number(body.zoneMax) : undefined,
-            note: typeof body.note === 'string' ? sanitizeText(body.note, 180) : undefined,
-            suggestedSide:
-              body.suggestedSide === 'LONG' || body.suggestedSide === 'SHORT'
-                ? body.suggestedSide
-                : undefined,
-            repeatMode: body.repeatMode === 'RECURRING' ? 'RECURRING' : 'ONCE',
-            pushEnabled: typeof body.pushEnabled === 'boolean' ? body.pushEnabled : true,
-          },
-          liveMarketPrice,
-          userId
+        const result = await withUserExecutionLock(userId, () =>
+          createPriceAlertRuleRecord(
+            {
+              symbol,
+              condition,
+              targetPrice: body.targetPrice !== undefined ? Number(body.targetPrice) : undefined,
+              zoneMin: body.zoneMin !== undefined ? Number(body.zoneMin) : undefined,
+              zoneMax: body.zoneMax !== undefined ? Number(body.zoneMax) : undefined,
+              note: typeof body.note === 'string' ? sanitizeText(body.note, 180) : undefined,
+              suggestedSide:
+                body.suggestedSide === 'LONG' || body.suggestedSide === 'SHORT'
+                  ? body.suggestedSide
+                  : undefined,
+              repeatMode: body.repeatMode === 'RECURRING' ? 'RECURRING' : 'ONCE',
+              pushEnabled: typeof body.pushEnabled === 'boolean' ? body.pushEnabled : true,
+            },
+            liveMarketPrice,
+            userId
+          )
         );
 
         if (result.error) {
@@ -2220,23 +2568,26 @@ async function startServer() {
 
   app.patch(
     '/api/price-alerts/:id',
+    requireDurablePersistenceForMutation,
     requireAuth,
     mutationLimiter.middleware('alerts'),
-    (req, res) => {
+    async (req, res) => {
       const authReq = req as AuthenticatedRequest;
       const body = req.body as Record<string, unknown>;
-      const result = updatePriceAlertRuleRecord(
-        sanitizeText(req.params.id, 80),
-        {
-          status: body.status === 'ACTIVE' || body.status === 'PAUSED' ? body.status : undefined,
-          pushEnabled: typeof body.pushEnabled === 'boolean' ? body.pushEnabled : undefined,
-          note: typeof body.note === 'string' ? sanitizeText(body.note, 180) : undefined,
-          repeatMode: body.repeatMode === 'ONCE' || body.repeatMode === 'RECURRING' ? body.repeatMode : undefined,
-          targetPrice: body.targetPrice !== undefined ? Number(body.targetPrice) : undefined,
-          zoneMin: body.zoneMin !== undefined ? Number(body.zoneMin) : undefined,
-          zoneMax: body.zoneMax !== undefined ? Number(body.zoneMax) : undefined,
-        },
-        authReq.user!.id
+      const result = await withUserExecutionLock(authReq.user!.id, () =>
+        updatePriceAlertRuleRecord(
+          sanitizeText(req.params.id, 80),
+          {
+            status: body.status === 'ACTIVE' || body.status === 'PAUSED' ? body.status : undefined,
+            pushEnabled: typeof body.pushEnabled === 'boolean' ? body.pushEnabled : undefined,
+            note: typeof body.note === 'string' ? sanitizeText(body.note, 180) : undefined,
+            repeatMode: body.repeatMode === 'ONCE' || body.repeatMode === 'RECURRING' ? body.repeatMode : undefined,
+            targetPrice: body.targetPrice !== undefined ? Number(body.targetPrice) : undefined,
+            zoneMin: body.zoneMin !== undefined ? Number(body.zoneMin) : undefined,
+            zoneMax: body.zoneMax !== undefined ? Number(body.zoneMax) : undefined,
+          },
+          authReq.user!.id
+        )
       );
       if (result.error) {
         res.status(404).json({ error: result.error });
@@ -2248,11 +2599,14 @@ async function startServer() {
 
   app.delete(
     '/api/price-alerts/:id',
+    requireDurablePersistenceForMutation,
     requireAuth,
     mutationLimiter.middleware('alerts'),
-    (req, res) => {
+    async (req, res) => {
       const authReq = req as AuthenticatedRequest;
-      const rules = deletePriceAlertRuleRecord(sanitizeText(req.params.id, 80), authReq.user!.id);
+      const rules = await withUserExecutionLock(authReq.user!.id, () =>
+        deletePriceAlertRuleRecord(sanitizeText(req.params.id, 80), authReq.user!.id)
+      );
       res.json({ rules });
     }
   );
@@ -2282,6 +2636,7 @@ async function startServer() {
 
   app.post(
     '/api/paper-trading/order',
+    requireDurablePersistenceForMutation,
     requireAuth,
     requireKillSwitchOff,
     mutationLimiter.middleware('paper'),
@@ -2304,40 +2659,129 @@ async function startServer() {
           res.status(400).json({ error: 'Invalid asset symbol format.' });
           return;
         }
+        const side = body.side === 'SHORT' ? 'SHORT' : 'LONG';
+        const orderType = body.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET';
+        const leverage = Number(body.leverage);
+        const quantity = Number(body.quantity);
+        const limitPrice = body.limitPrice !== undefined ? Number(body.limitPrice) : undefined;
+        const stopLoss = Number(body.stopLoss);
+        const takeProfit2 = Number(body.takeProfit2);
+
+        if (
+          !Number.isFinite(quantity) ||
+          quantity <= 0 ||
+          !Number.isFinite(leverage) ||
+          leverage < 1 ||
+          leverage > 50 ||
+          !Number.isFinite(stopLoss) ||
+          stopLoss <= 0 ||
+          !Number.isFinite(takeProfit2) ||
+          takeProfit2 <= 0 ||
+          (orderType === 'LIMIT' && (!limitPrice || !Number.isFinite(limitPrice) || limitPrice <= 0))
+        ) {
+          res.status(400).json({
+            error:
+              'Tham số đặt lệnh không hợp lệ (Khối lượng > 0, Đòn bẩy 1–50x, Stop Loss > 0, Take Profit > 0).',
+          });
+          return;
+        }
+
         const liveTick = getAllLiveTicks().get(symbol);
-        const { tickers } = await fetchAllTickers();
+        const hasFreshWsTick = Boolean(liveTick && liveTick.price > 0 && Date.now() - liveTick.updatedAt <= 15_000);
+        const { tickers, quality: tickerQuality } = await fetchAllTickers();
         const ticker = tickers.find((t) => t.symbol === symbol);
         const liveMarketPrice = liveTick?.price || ticker?.price || 0;
 
         if (!liveMarketPrice || liveMarketPrice <= 0) {
-          res.status(400).json({ error: `Không lấy được giá thị trường trực tiếp cho ${symbol}.` });
+          res.status(422).json({
+            error: `Không lấy được giá thị trường trực tiếp cho ${symbol}.`,
+            code: 'MARKET_DATA_UNAVAILABLE',
+          });
+          return;
+        }
+
+        const effectiveDataQualityStatus: 'FRESH' | 'LIVE' | 'STALE' | 'ERROR' =
+          tickerQuality.status === 'ERROR'
+            ? 'ERROR'
+            : hasFreshWsTick
+            ? 'LIVE'
+            : tickerQuality.status;
+        const effectiveIntegrityVerified =
+          tickerQuality.status !== 'ERROR' && (hasFreshWsTick || tickerQuality.isIntegrityVerified !== false);
+
+        if (
+          effectiveDataQualityStatus === 'ERROR' ||
+          effectiveDataQualityStatus === 'STALE' ||
+          !effectiveIntegrityVerified
+        ) {
+          res.status(422).json({
+            error: `Market data feed for ${symbol} is ${effectiveDataQualityStatus} — refusing paper trade until verified live feed recovers.`,
+            code: 'MARKET_DATA_STALE_OR_ERROR',
+            dataQuality: tickerQuality,
+          });
           return;
         }
 
         const deriv = await fetchOrderBookAndDerivatives(symbol, liveMarketPrice);
-        const result = placePaperOrderRecord(
-          {
-            symbol,
-            side: body.side === 'SHORT' ? 'SHORT' : 'LONG',
-            orderType: body.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET',
-            leverage: Number(body.leverage) || 1,
-            quantity: Number(body.quantity),
-            liveMarketPrice,
-            bestBid: deriv.orderBook?.bestBid,
-            bestAsk: deriv.orderBook?.bestAsk,
-            limitPrice: body.limitPrice ? Number(body.limitPrice) : undefined,
-            stopLoss: Number(body.stopLoss),
-            takeProfit1: body.takeProfit1 ? Number(body.takeProfit1) : undefined,
-            takeProfit2: Number(body.takeProfit2),
-            trailingStopPct: body.trailingStopPct ? Number(body.trailingStopPct) : undefined,
-            autoBreakeven: Boolean(body.autoBreakeven),
-            signalId: body.signalId ? sanitizeText(body.signalId, 80) : undefined,
-          },
-          userId
-        );
+        const refEntry = orderType === 'LIMIT' && limitPrice ? limitPrice : liveMarketPrice;
 
-        if (result.error) {
-          res.status(400).json({ error: result.error });
+        const lockedOutcome = await withUserExecutionLock(userId, () => {
+          const dailyRisk = computeUserDailyRiskSnapshot(userId);
+          const userRiskSettings = getUserRiskSettings(userId);
+          const marginUsd = (quantity * refEntry) / Math.max(1, Math.round(leverage));
+
+          const gate = evaluateExecutionPreview(
+            {
+              userId,
+              exchange: 'BINANCE',
+              symbol,
+              side,
+              orderType,
+              entryPrice: refEntry,
+              stopLoss,
+              takeProfit: takeProfit2,
+              marginUsd,
+              leverage: Math.round(leverage),
+              accountEquityUsd: dailyRisk.accountEquityUsd,
+              currentOpenExposureUsd: dailyRisk.openExposureUsd,
+              dailyRealizedLossPct: dailyRisk.dailyLossPct,
+              portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+              userRiskSettings,
+              dataQualityStatus: effectiveDataQualityStatus,
+              isIntegrityVerified: effectiveIntegrityVerified,
+              freshnessSec: tickerQuality.freshnessSec,
+              requestedStage: 'PAPER_SIMULATION',
+            },
+            getKillSwitchState()
+          );
+          if (!gate.approved) {
+            return { error: gate.rejectionReason || 'Order rejected by portfolio risk guard.' };
+          }
+
+          return placePaperOrderRecord(
+            {
+              symbol,
+              side,
+              orderType,
+              leverage: Math.round(leverage),
+              quantity,
+              liveMarketPrice,
+              bestBid: deriv.orderBook?.bestBid,
+              bestAsk: deriv.orderBook?.bestAsk,
+              limitPrice,
+              stopLoss,
+              takeProfit1: body.takeProfit1 ? Number(body.takeProfit1) : undefined,
+              takeProfit2,
+              trailingStopPct: body.trailingStopPct ? Number(body.trailingStopPct) : undefined,
+              autoBreakeven: Boolean(body.autoBreakeven),
+              signalId: body.signalId ? sanitizeText(body.signalId, 80) : undefined,
+            },
+            userId
+          );
+        });
+
+        if (lockedOutcome.error || !('order' in lockedOutcome) || !lockedOutcome.order) {
+          res.status(400).json({ error: lockedOutcome.error || 'Không thể đặt lệnh mô phỏng.' });
           return;
         }
 
@@ -2347,16 +2791,16 @@ async function startServer() {
           actorRole: authReq.user!.role,
           action: 'PAPER_ORDER_PLACE',
           resourceType: 'PAPER_ORDER',
-          resourceId: result.order?.orderId,
+          resourceId: lockedOutcome.order.orderId,
           outcome: 'ALLOWED',
           ipAddress: getClientIp(req),
-          details: `${symbol} ${result.order?.side} ${result.order?.leverage}x`,
+          details: `${symbol} ${lockedOutcome.order.side} ${lockedOutcome.order.leverage}x`,
         });
 
         const payload = {
-          order: result.order,
-          account: result.paperAccount,
-          summary: computePaperAccountSummary(result.paperAccount),
+          order: lockedOutcome.order,
+          account: lockedOutcome.paperAccount,
+          summary: computePaperAccountSummary(lockedOutcome.paperAccount),
         };
         if (typeof idempKey === 'string' && idempKey.trim()) {
           idempotencyCache.set(`${userId}:paper`, idempKey.trim(), 200, payload);
@@ -2370,21 +2814,24 @@ async function startServer() {
 
   app.patch(
     '/api/paper-trading/order/:id',
+    requireDurablePersistenceForMutation,
     requireAuth,
     mutationLimiter.middleware('paper'),
-    (req, res) => {
+    async (req, res) => {
       const authReq = req as AuthenticatedRequest;
       const body = req.body as Record<string, unknown>;
-      const result = modifyPaperOrderProtection(
-        sanitizeText(req.params.id, 80),
-        {
-          stopLoss: body.stopLoss !== undefined ? Number(body.stopLoss) : undefined,
-          takeProfit1: body.takeProfit1 !== undefined ? Number(body.takeProfit1) : undefined,
-          takeProfit2: body.takeProfit2 !== undefined ? Number(body.takeProfit2) : undefined,
-          trailingStopPct: body.trailingStopPct !== undefined ? Number(body.trailingStopPct) : undefined,
-          autoBreakeven: typeof body.autoBreakeven === 'boolean' ? body.autoBreakeven : undefined,
-        },
-        authReq.user!.id
+      const result = await withUserExecutionLock(authReq.user!.id, () =>
+        modifyPaperOrderProtection(
+          sanitizeText(req.params.id, 80),
+          {
+            stopLoss: body.stopLoss !== undefined ? Number(body.stopLoss) : undefined,
+            takeProfit1: body.takeProfit1 !== undefined ? Number(body.takeProfit1) : undefined,
+            takeProfit2: body.takeProfit2 !== undefined ? Number(body.takeProfit2) : undefined,
+            trailingStopPct: body.trailingStopPct !== undefined ? Number(body.trailingStopPct) : undefined,
+            autoBreakeven: typeof body.autoBreakeven === 'boolean' ? body.autoBreakeven : undefined,
+          },
+          authReq.user!.id
+        )
       );
       if (result.error) {
         res.status(400).json({ error: result.error });
@@ -2400,6 +2847,7 @@ async function startServer() {
 
   app.post(
     '/api/paper-trading/order/:id/close',
+    requireDurablePersistenceForMutation,
     requireAuth,
     mutationLimiter.middleware('paper'),
     async (req, res) => {
@@ -2407,8 +2855,8 @@ async function startServer() {
         const authReq = req as AuthenticatedRequest;
         const userId = authReq.user!.id;
         const orderId = sanitizeText(req.params.id, 80);
-        const account = getPaperAccountState(userId);
-        const target = account.orders.find((o) => o.orderId === orderId);
+        const preAccount = getPaperAccountState(userId);
+        const target = preAccount.orders.find((o) => o.orderId === orderId);
         if (!target) {
           res.status(404).json({ error: 'Không tìm thấy lệnh mô phỏng.' });
           return;
@@ -2418,7 +2866,9 @@ async function startServer() {
           const { tickers } = await fetchAllTickers();
           livePrice = tickers.find((t) => t.symbol === target.symbol)?.price;
         }
-        const result = closeOrCancelPaperOrderRecord(orderId, livePrice, userId);
+        const result = await withUserExecutionLock(userId, () =>
+          closeOrCancelPaperOrderRecord(orderId, livePrice, userId)
+        );
         if (result.error) {
           res.status(400).json({ error: result.error });
           return;
@@ -2446,9 +2896,10 @@ async function startServer() {
 
   app.post(
     '/api/paper-trading/reset',
+    requireDurablePersistenceForMutation,
     requireAuth,
     mutationLimiter.middleware('paper'),
-    (req, res) => {
+    async (req, res) => {
       const authReq = req as AuthenticatedRequest;
       const rawBalance = req.body?.initialBalanceUsd;
       let initialBalanceUsd = 10000;
@@ -2460,16 +2911,19 @@ async function startServer() {
         }
         initialBalanceUsd = parsed;
       }
-      const account = resetPaperAccountRecord(initialBalanceUsd, authReq.user!.id);
-      appendAuditLog({
-        actorUserId: authReq.user!.id,
-        actorEmail: authReq.user!.email,
-        actorRole: authReq.user!.role,
-        action: 'PAPER_ACCOUNT_RESET',
-        resourceType: 'PAPER_ACCOUNT',
-        outcome: 'ALLOWED',
-        ipAddress: getClientIp(req),
-        details: `Reset balance to $${account.initialBalanceUsd}`,
+      const account = await withUserExecutionLock(authReq.user!.id, () => {
+        const nextAcc = resetPaperAccountRecord(initialBalanceUsd, authReq.user!.id);
+        appendAuditLog({
+          actorUserId: authReq.user!.id,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: 'PAPER_ACCOUNT_RESET',
+          resourceType: 'PAPER_ACCOUNT',
+          outcome: 'ALLOWED',
+          ipAddress: getClientIp(req),
+          details: `Reset balance to $${nextAcc.initialBalanceUsd}`,
+        });
+        return nextAcc;
       });
       res.json({
         account,
@@ -2505,12 +2959,50 @@ async function startServer() {
     });
   }
 
+  // Centralized Express error boundary (sanitized malformed JSON & uncaught route exceptions)
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    void next;
+    const reqId = (req as Request & { requestId?: string }).requestId;
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({
+        error: 'Malformed JSON request payload.',
+        code: 'INVALID_JSON',
+        requestId: reqId,
+      });
+      return;
+    }
+    const message = err instanceof Error ? err.message : 'Internal server error';
+    console.error(`[API Error][${reqId || 'no-req-id'}] ${req.method} ${req.originalUrl}:`, message);
+    res.status(500).json({
+      error: process.env.NODE_ENV === 'production' ? 'Internal server error' : message,
+      code: 'INTERNAL_SERVER_ERROR',
+      requestId: reqId,
+    });
+  });
+
   startLiveMarketStream();
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`NEXUS CRYPTO INTELLIGENCE AI server listening on http://0.0.0.0:${PORT}`);
     void warmMarketCaches();
   });
+
+  let shuttingDown = false;
+  const handleGracefulShutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Shutdown] Received ${signal} — stopping streams and flushing storage...`);
+    stopLiveMarketStream();
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => resolve());
+      setTimeout(resolve, 4000);
+    });
+    await closeStorageAdapterGracefully();
+    process.exit(0);
+  };
+
+  process.once('SIGINT', () => void handleGracefulShutdown('SIGINT'));
+  process.once('SIGTERM', () => void handleGracefulShutdown('SIGTERM'));
 }
 
 startServer().catch((err) => {

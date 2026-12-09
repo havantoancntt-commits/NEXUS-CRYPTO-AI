@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Bell,
-  BrainCircuit,
   Calculator,
   CandlestickChart,
   Cpu,
@@ -10,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Focus,
+  Layers,
   Lock,
   Network,
   Plus,
@@ -408,7 +408,7 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
           <div className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800/80 pb-3">
               <div className="flex items-center gap-2.5">
-                <BrainCircuit className="w-5 h-5 text-amber-400 shrink-0" />
+                <Layers className="w-5 h-5 text-amber-400 shrink-0" />
                 <div>
                   <h3 className="text-base font-bold text-stone-100">
                     {t('Không gian Phân tích Chuyên sâu 15 AI Agents', '15 AI Agents Deep Analysis Workspace')}

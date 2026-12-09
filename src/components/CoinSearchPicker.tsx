@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, Search, Sparkles, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, Search, X } from 'lucide-react';
 import {
   CoinDirectoryItem,
   CoinSector,
@@ -339,7 +339,7 @@ export const CoinSearchPicker: React.FC<CoinSearchPickerProps> = ({
                     className="w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs text-amber-300 hover:bg-amber-500/15"
                   >
                     <span className="inline-flex items-center gap-1.5 font-medium">
-                      <Sparkles className="w-3.5 h-3.5" />
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                       {t(`Chọn cặp ${customSymbolCandidate}`, `Select pair ${customSymbolCandidate}`)}
                     </span>
                     <span className="font-mono text-[11px] text-stone-400">{t('Mở trực tiếp', 'Open')}</span>

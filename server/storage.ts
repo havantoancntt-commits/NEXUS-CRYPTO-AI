@@ -55,7 +55,28 @@ import {
   createPgPoolFromEnv,
   PersistedSnapshot,
   PostgresStorageAdapter,
+  UserRiskSettings,
 } from './postgresAdapter';
+
+export const DEFAULT_USER_RISK_SETTINGS: UserRiskSettings = {
+  maxRiskPerTradePct: 2.0,
+  maxDailyLossPct: 5.0,
+  maxPortfolioDrawdownPct: 15.0,
+  maxTotalExposureRatio: 3.0,
+  timezone: 'UTC',
+};
+
+export interface UserDailyRiskSnapshot {
+  utcDayStart: number;
+  utcDayIso: string;
+  accountEquityUsd: number;
+  openExposureUsd: number;
+  dailyRealizedPnlUsd: number;
+  openUnrealizedPnlUsd: number;
+  dailyNetPnlUsd: number;
+  dailyLossPct: number;
+  portfolioDrawdownPct: number;
+}
 
 export interface UserWorkspace {
   portfolio: PortfolioPosition[];
@@ -75,6 +96,9 @@ export interface UserWorkspace {
     totalTrades: number;
     createdAt: number;
   }>;
+  acknowledgedGlobalAlertIds?: string[];
+  dismissedGlobalAlertIds?: string[];
+  riskSettings?: UserRiskSettings;
 }
 
 interface SessionRecord {
@@ -111,6 +135,34 @@ const STORE_PATH = process.env.NEXUS_STORE_PATH?.trim()
 const DATA_DIR = path.dirname(STORE_PATH);
 const DEFAULT_WORKSPACE_ID = 'legacy-default';
 
+function sanitizeUserRiskSettings(
+  raw?: Partial<UserRiskSettings>,
+  fallback: UserRiskSettings = DEFAULT_USER_RISK_SETTINGS
+): UserRiskSettings {
+  const clampNum = (v: unknown, min: number, max: number, def: number): number => {
+    const n = typeof v === 'number' && Number.isFinite(v) ? v : def;
+    return Number(Math.min(max, Math.max(min, n)).toFixed(2));
+  };
+  return {
+    maxRiskPerTradePct: clampNum(raw?.maxRiskPerTradePct, 0.1, 10, fallback.maxRiskPerTradePct),
+    maxDailyLossPct: clampNum(raw?.maxDailyLossPct, 0.5, 50, fallback.maxDailyLossPct),
+    maxPortfolioDrawdownPct: clampNum(
+      raw?.maxPortfolioDrawdownPct,
+      1,
+      80,
+      fallback.maxPortfolioDrawdownPct
+    ),
+    maxTotalExposureRatio: clampNum(
+      raw?.maxTotalExposureRatio,
+      0.5,
+      20,
+      fallback.maxTotalExposureRatio
+    ),
+    timezone: 'UTC',
+    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : fallback.updatedAt,
+  };
+}
+
 function createEmptyWorkspace(): UserWorkspace {
   return {
     portfolio: [],
@@ -123,6 +175,9 @@ function createEmptyWorkspace(): UserWorkspace {
     alerts: [],
     priceAlertRules: [],
     backtestResults: [],
+    acknowledgedGlobalAlertIds: [],
+    dismissedGlobalAlertIds: [],
+    riskSettings: { ...DEFAULT_USER_RISK_SETTINGS },
   };
 }
 
@@ -138,29 +193,60 @@ const DEFAULT_KILL_SWITCH: KillSwitchState = {
 
 let memoryStore: NexusStore | null = null;
 let lastDiskFlushAt = 0;
+let lastPgFlushAt = 0;
 let writeInProgress = false;
 let pgAdapter: PostgresStorageAdapter | null = null;
 let pgLastError: string | null = null;
-let pgFlushChain: Promise<void> = Promise.resolve();
-let pgFlushQueued = false;
+let storeRevision = 0;
+let flushedRevision = 0;
+let pgFlushLoopPromise: Promise<void> | null = null;
+let pgConsecutiveFlushFailures = 0;
+let pgTotalFlushSuccesses = 0;
+let pgTotalFlushFailures = 0;
+let pgLastFlushSuccessAt: number | null = null;
+let pgReconnectInFlight: Promise<boolean> | null = null;
+const userExecutionMutexes = new Map<string, Promise<void>>();
 
 function normalizeWorkspace(raw?: Partial<UserWorkspace>): UserWorkspace {
   const base = createEmptyWorkspace();
   if (!raw || typeof raw !== 'object') return base;
   const rawPaper = raw.paperAccount;
+  const validPaper =
+    rawPaper &&
+    typeof rawPaper.balanceUsd === 'number' &&
+    Number.isFinite(rawPaper.balanceUsd) &&
+    rawPaper.balanceUsd >= 0 &&
+    Array.isArray(rawPaper.orders);
+  const validInitialBal =
+    validPaper &&
+    typeof rawPaper.initialBalanceUsd === 'number' &&
+    Number.isFinite(rawPaper.initialBalanceUsd) &&
+    rawPaper.initialBalanceUsd > 0
+      ? rawPaper.initialBalanceUsd
+      : 10000;
   return {
     portfolio: Array.isArray(raw.portfolio) ? raw.portfolio : [],
     accountEquityUsd:
       typeof raw.accountEquityUsd === 'number' && Number.isFinite(raw.accountEquityUsd) && raw.accountEquityUsd > 0
         ? raw.accountEquityUsd
         : 10000,
-    paperAccount:
-      rawPaper && typeof rawPaper.balanceUsd === 'number' && Array.isArray(rawPaper.orders)
-        ? rawPaper
-        : base.paperAccount,
+    paperAccount: validPaper
+      ? {
+          balanceUsd: Number(rawPaper.balanceUsd.toFixed(2)),
+          initialBalanceUsd: Number(validInitialBal.toFixed(2)),
+          orders: rawPaper.orders,
+        }
+      : base.paperAccount,
     alerts: Array.isArray(raw.alerts) ? raw.alerts : [],
     priceAlertRules: Array.isArray(raw.priceAlertRules) ? raw.priceAlertRules : [],
     backtestResults: Array.isArray(raw.backtestResults) ? raw.backtestResults : [],
+    acknowledgedGlobalAlertIds: Array.isArray(raw.acknowledgedGlobalAlertIds)
+      ? raw.acknowledgedGlobalAlertIds.filter((id): id is string => typeof id === 'string').slice(-300)
+      : [],
+    dismissedGlobalAlertIds: Array.isArray(raw.dismissedGlobalAlertIds)
+      ? raw.dismissedGlobalAlertIds.filter((id): id is string => typeof id === 'string').slice(-300)
+      : [],
+    riskSettings: sanitizeUserRiskSettings(raw.riskSettings),
   };
 }
 
@@ -237,44 +323,101 @@ function readStore(): NexusStore {
 }
 
 function toPersistedSnapshot(store: NexusStore): PersistedSnapshot {
-  return {
-    signals: store.signals,
-    debates: store.debates,
-    usersById: store.usersById,
-    sessionsById: store.sessionsById,
-    userWorkspaces: store.userWorkspaces,
-    globalAlerts: store.globalAlerts,
-    killSwitch: store.killSwitch,
-    auditLogs: store.auditLogs,
-  };
+  // Deep-copy mutable collections so concurrent in-memory updates cannot mutate an in-flight flush payload
+  return JSON.parse(
+    JSON.stringify({
+      signals: store.signals,
+      debates: store.debates,
+      usersById: store.usersById,
+      sessionsById: store.sessionsById,
+      userWorkspaces: store.userWorkspaces,
+      globalAlerts: store.globalAlerts,
+      killSwitch: store.killSwitch,
+      auditLogs: store.auditLogs,
+    })
+  ) as PersistedSnapshot;
 }
 
-function schedulePostgresFlush(store: NexusStore) {
-  if (!pgAdapter || !pgAdapter.getStatus().dbConnected) return;
-  const snapshot = toPersistedSnapshot(store);
-  if (pgFlushQueued) return;
-  pgFlushQueued = true;
-  pgFlushChain = pgFlushChain
-    .then(async () => {
-      pgFlushQueued = false;
-      if (!pgAdapter || !pgAdapter.getStatus().dbConnected) return;
-      await pgAdapter.saveFullSnapshot(snapshot);
-      pgLastError = null;
-    })
-    .catch((err) => {
-      pgFlushQueued = false;
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function flushSnapshotWithRetry(adapter: PostgresStorageAdapter, snapshot: PersistedSnapshot): Promise<void> {
+  const maxAttempts = 3;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      await adapter.saveFullSnapshot(snapshot);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts - 1) {
+        const baseBackoff = 120 * Math.pow(2, attempt);
+        const jitter = Math.floor(Math.random() * 60);
+        await sleepMs(baseBackoff + jitter);
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('PostgreSQL snapshot flush failed after retries');
+}
+
+function schedulePostgresFlush(): Promise<void> {
+  if (!pgAdapter || !pgAdapter.getStatus().dbConnected) {
+    return Promise.resolve();
+  }
+  if (pgFlushLoopPromise) {
+    return pgFlushLoopPromise;
+  }
+
+  pgFlushLoopPromise = (async () => {
+    try {
+      while (flushedRevision < storeRevision) {
+        if (!pgAdapter || !pgAdapter.getStatus().dbConnected) break;
+        const targetRevision = storeRevision;
+        const currentStore = readStore();
+        const snapshot = toPersistedSnapshot(currentStore);
+        await flushSnapshotWithRetry(pgAdapter, snapshot);
+        flushedRevision = Math.max(flushedRevision, targetRevision);
+        pgConsecutiveFlushFailures = 0;
+        pgTotalFlushSuccesses += 1;
+        pgLastFlushSuccessAt = Date.now();
+        pgLastError = null;
+      }
+    } catch (err) {
+      pgConsecutiveFlushFailures += 1;
+      pgTotalFlushFailures += 1;
       pgLastError = err instanceof Error ? err.message : 'PostgreSQL write failed';
       console.error('[Storage] PostgreSQL flush error:', pgLastError);
-    });
+    } finally {
+      pgFlushLoopPromise = null;
+      // Check once more in case another mutation arrived between loop exit and finally
+      if (flushedRevision < storeRevision && pgAdapter && pgAdapter.getStatus().dbConnected && pgConsecutiveFlushFailures === 0) {
+        void schedulePostgresFlush();
+      }
+    }
+  })();
+
+  return pgFlushLoopPromise;
+}
+
+export async function flushPendingPostgresWrites(): Promise<void> {
+  if (pgFlushLoopPromise) {
+    await pgFlushLoopPromise;
+  }
+  if (flushedRevision < storeRevision && pgAdapter && pgAdapter.getStatus().dbConnected) {
+    await schedulePostgresFlush();
+  }
 }
 
 function writeStore(store: NexusStore, immediate = true) {
   memoryStore = store;
-  const pgConnected = Boolean(pgAdapter && pgAdapter.getStatus().dbConnected);
-  if (pgConnected) {
-    schedulePostgresFlush(store);
-  }
+  storeRevision += 1;
   const now = Date.now();
+  const pgConnected = Boolean(pgAdapter && pgAdapter.getStatus().dbConnected);
+  if (pgConnected && (immediate || now - lastPgFlushAt >= 15_000)) {
+    lastPgFlushAt = now;
+    void schedulePostgresFlush();
+  }
   if (!immediate && now - lastDiskFlushAt < 8000) return;
   if (writeInProgress) return;
   writeInProgress = true;
@@ -332,7 +475,17 @@ function enforceMaxUserSessions(store: NexusStore, userId: string, maxSessions =
 export function resetInMemoryStoreForTests(customDataDir?: string) {
   memoryStore = null;
   lastDiskFlushAt = 0;
+  lastPgFlushAt = 0;
   pgLastError = null;
+  storeRevision = 0;
+  flushedRevision = 0;
+  pgFlushLoopPromise = null;
+  pgConsecutiveFlushFailures = 0;
+  pgTotalFlushSuccesses = 0;
+  pgTotalFlushFailures = 0;
+  pgLastFlushSuccessAt = null;
+  pgReconnectInFlight = null;
+  userExecutionMutexes.clear();
   if (customDataDir && fs.existsSync(STORE_PATH)) {
     // Only memory reset; tests can also pass clean objects via storage API
   }
@@ -340,7 +493,9 @@ export function resetInMemoryStoreForTests(customDataDir?: string) {
 
 export async function closeStorageAdapterForTests(): Promise<void> {
   try {
-    await pgFlushChain;
+    if (pgFlushLoopPromise) {
+      await pgFlushLoopPromise;
+    }
     if (pgAdapter) {
       await pgAdapter.close();
     }
@@ -349,12 +504,23 @@ export async function closeStorageAdapterForTests(): Promise<void> {
   } finally {
     pgAdapter = null;
     pgLastError = null;
+    pgFlushLoopPromise = null;
   }
+}
+
+export async function closeStorageAdapterGracefully(): Promise<void> {
+  try {
+    await flushPendingPostgresWrites();
+  } catch (err) {
+    console.error('[Storage] Error flushing pending PostgreSQL writes during shutdown:', err);
+  }
+  await closeStorageAdapterForTests();
 }
 
 export function setPostgresAdapterForTests(adapter: PostgresStorageAdapter | null): void {
   pgAdapter = adapter;
   pgLastError = null;
+  pgConsecutiveFlushFailures = 0;
 }
 
 export function syncEnvConfiguredAdminAccount(): void {
@@ -430,6 +596,7 @@ export async function initStorageAdapter(): Promise<ReturnType<typeof getStorage
     if (!pingOk) {
       pgAdapter = adapter;
       pgLastError = adapter.getStatus().dbError || 'PostgreSQL SELECT 1 ping failed';
+      syncEnvConfiguredAdminAccount();
       return getStorageAdapterStatus();
     }
 
@@ -474,24 +641,60 @@ export async function initStorageAdapter(): Promise<ReturnType<typeof getStorage
   return getStorageAdapterStatus();
 }
 
+async function recoverPostgresConnection(): Promise<boolean> {
+  if (pgReconnectInFlight) return pgReconnectInFlight;
+  pgReconnectInFlight = (async () => {
+    try {
+      if (!pgAdapter) {
+        const dbUrl = process.env.DATABASE_URL?.trim();
+        if (!dbUrl) return false;
+        const pool = createPgPoolFromEnv(dbUrl);
+        pgAdapter = new PostgresStorageAdapter(pool as never, true);
+      }
+      const pingOk = await pgAdapter.ping();
+      if (!pingOk) {
+        pgLastError = pgAdapter.getStatus().dbError || 'PostgreSQL SELECT 1 ping failed';
+        return false;
+      }
+      await pgAdapter.runMigrations();
+      pgLastError = null;
+      // Re-sync any un-flushed local mutations created while PG was offline
+      if (storeRevision > flushedRevision || pgConsecutiveFlushFailures > 0) {
+        await schedulePostgresFlush();
+      }
+      return true;
+    } catch (err) {
+      pgLastError = err instanceof Error ? err.message : 'PostgreSQL recovery failed';
+      return false;
+    } finally {
+      pgReconnectInFlight = null;
+    }
+  })();
+  return pgReconnectInFlight;
+}
+
 export async function verifyStorageAdapterHealth(): Promise<ReturnType<typeof getStorageAdapterStatus>> {
   const dbUrl = process.env.DATABASE_URL?.trim();
-  if (!dbUrl) {
+  if (!dbUrl && !pgAdapter) {
     pgLastError = null;
     return getStorageAdapterStatus();
   }
   if (!pgAdapter) {
-    return initStorageAdapter();
+    await initStorageAdapter();
+    return getStorageAdapterStatus();
   }
+  const wasDisconnected = !pgAdapter.getStatus().dbConnected;
   const ok = await pgAdapter.ping();
   if (!ok) {
     pgLastError = pgAdapter.getStatus().dbError || 'PostgreSQL SELECT 1 ping failed';
+  } else if (wasDisconnected || storeRevision > flushedRevision || pgConsecutiveFlushFailures > 0) {
+    await recoverPostgresConnection();
   }
   return getStorageAdapterStatus();
 }
 
 export function getStorageAdapterStatus() {
-  const hasDatabaseUrl = Boolean(process.env.DATABASE_URL?.trim());
+  const hasDatabaseUrl = Boolean(process.env.DATABASE_URL?.trim()) || Boolean(pgAdapter?.getStatus().dbConfigured);
   const pgStatus = pgAdapter?.getStatus();
   const isConnected = Boolean(hasDatabaseUrl && pgStatus?.dbConnected);
   const errorDetail = pgLastError || pgStatus?.dbError || null;
@@ -503,18 +706,55 @@ export function getStorageAdapterStatus() {
     dbConnected: isConnected,
     lastVerifiedAt: pgStatus?.lastVerifiedAt ?? null,
     dbError: isConnected
-      ? null
+      ? pgConsecutiveFlushFailures > 0
+        ? errorDetail || `Flush degraded (${pgConsecutiveFlushFailures} consecutive failures)`
+        : null
       : hasDatabaseUrl
         ? errorDetail || 'PostgreSQL connection not yet verified via SELECT 1.'
         : null,
     migrationsApplied: pgStatus?.migrationsApplied ?? [],
+    flushMetrics: {
+      storeRevision,
+      flushedRevision,
+      dirty: storeRevision > flushedRevision,
+      consecutiveFailures: pgConsecutiveFlushFailures,
+      totalSuccesses: pgTotalFlushSuccesses,
+      totalFailures: pgTotalFlushFailures,
+      lastFlushSuccessAt: pgLastFlushSuccessAt,
+    },
     schemaFile: 'db/schema.sql',
     storeFile: isConnected ? null : 'data/nexus-store.json',
     warning: isConnected
-      ? null
+      ? pgConsecutiveFlushFailures > 0
+        ? `PostgreSQL connected, but ${pgConsecutiveFlushFailures} snapshot flush(es) failed and are queued for retry.`
+        : null
       : hasDatabaseUrl
         ? `DATABASE_URL is configured but PostgreSQL connectivity is NOT verified (${errorDetail || 'connection unverified'}). Using local ephemeral JSON store.`
         : 'Running on local ephemeral JSON store (data/nexus-store.json). Configure DATABASE_URL for durable PostgreSQL persistence across cloud restarts.',
+  };
+}
+
+export function evaluatePersistenceWriteGuard(
+  env: NodeJS.ProcessEnv = process.env,
+  status: ReturnType<typeof getStorageAdapterStatus> = getStorageAdapterStatus()
+): { allowed: boolean; code?: string; reason?: string } {
+  const isProd = (env.NODE_ENV || '').trim().toLowerCase() === 'production';
+  if (!isProd) {
+    return { allowed: true };
+  }
+  if (status.isDurableProductionDb) {
+    return { allowed: true };
+  }
+  const allowEphemeral = (env.ALLOW_EPHEMERAL_PRODUCTION_STORAGE || '').trim().toLowerCase() === 'true';
+  if (allowEphemeral) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    code: 'PERSISTENCE_UNAVAILABLE',
+    reason:
+      status.dbError ||
+      'Fail-closed: NODE_ENV=production requires a verified PostgreSQL connection (DATABASE_URL) before accepting state mutations. Set ALLOW_EPHEMERAL_PRODUCTION_STORAGE=true only for temporary non-durable staging.',
   };
 }
 
@@ -718,6 +958,32 @@ export function resolveAuthenticatedSession(token: string): { user: AuthUser; se
   return { user: toPublicUser(record), sessionId: session.sessionId };
 }
 
+export function refreshAuthenticatedSession(input: {
+  sessionId: string;
+  userId: string;
+  ipAddress?: string;
+  userAgent?: string;
+}): { user?: AuthUser; token?: string; expiresAt?: number; error?: string; statusCode?: number } {
+  const store = readStore();
+  const existing = store.sessionsById[input.sessionId];
+  const record = store.usersById[input.userId];
+  if (!existing || existing.revoked || existing.userId !== input.userId || existing.expiresAt < Date.now()) {
+    return { error: 'Session is expired or revoked.', statusCode: 401 };
+  }
+  if (!record || !record.isActive) {
+    return { error: 'Account not found or inactive.', statusCode: 403 };
+  }
+  const now = Date.now();
+  const publicUser = toPublicUser(record);
+  const { token, expiresAt } = signSessionToken(publicUser, existing.sessionId);
+  existing.expiresAt = expiresAt;
+  existing.lastActiveAt = now;
+  if (input.ipAddress) existing.ipPrefix = maskIpAddress(input.ipAddress);
+  if (input.userAgent) existing.userAgentSummary = summarizeUserAgent(input.userAgent);
+  writeStore(store, true);
+  return { user: publicUser, token, expiresAt };
+}
+
 export function revokeSession(sessionId: string): void {
   const store = readStore();
   if (store.sessionsById[sessionId]) {
@@ -896,6 +1162,142 @@ export function setKillSwitchState(
   store.killSwitch = next;
   writeStore(store, true);
   return { ...next };
+}
+
+export function getUserRiskSettings(userId = DEFAULT_WORKSPACE_ID): UserRiskSettings {
+  const store = readStore();
+  const ws = getOrCreateWorkspace(store, userId);
+  ws.riskSettings = sanitizeUserRiskSettings(ws.riskSettings);
+  return { ...ws.riskSettings };
+}
+
+export function updateUserRiskSettings(
+  userId: string,
+  patch: Partial<UserRiskSettings>
+): UserRiskSettings {
+  const store = readStore();
+  const ws = getOrCreateWorkspace(store, userId);
+  const current = sanitizeUserRiskSettings(ws.riskSettings);
+  const next = sanitizeUserRiskSettings(
+    {
+      ...current,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    },
+    current
+  );
+  ws.riskSettings = next;
+  writeStore(store, true);
+  return { ...next };
+}
+
+export async function withUserExecutionLock<T>(
+  userId: string,
+  fn: () => Promise<T> | T
+): Promise<T> {
+  const key = userId || DEFAULT_WORKSPACE_ID;
+  const previous = userExecutionMutexes.get(key) ?? Promise.resolve();
+  let releaseCurrent: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releaseCurrent = resolve;
+  });
+  const chained = previous.then(() => gate);
+  userExecutionMutexes.set(key, chained);
+
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    releaseCurrent();
+    if (userExecutionMutexes.get(key) === chained) {
+      userExecutionMutexes.delete(key);
+    }
+  }
+}
+
+export function computeUserDailyRiskSnapshot(
+  userId = DEFAULT_WORKSPACE_ID,
+  nowMs = Date.now()
+): UserDailyRiskSnapshot {
+  const store = readStore();
+  const ws = getOrCreateWorkspace(store, userId);
+  const d = new Date(nowMs);
+  const utcDayStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+
+  const orders = ws.paperAccount?.orders ?? [];
+  const openOrders = orders.filter(
+    (o) => o.status === 'OPEN' || o.status === 'PARTIAL_TP1'
+  );
+  const openExposureUsd = openOrders.reduce(
+    (acc, o) => acc + o.remainingQuantity * (o.markPrice || o.entryPrice),
+    0
+  );
+  const openMarginUsd = openOrders.reduce((acc, o) => acc + (o.marginUsedUsd || 0), 0);
+  const openUnrealizedPnlUsd = openOrders.reduce(
+    (acc, o) => acc + (Number.isFinite(o.unrealizedPnlUsd) ? o.unrealizedPnlUsd : 0),
+    0
+  );
+
+  // Strict UTC calendar-day realized PnL from closed orders or same-day partial fills
+  let dailyRealizedPnlUsd = 0;
+  for (const order of orders) {
+    if (!Number.isFinite(order.realizedPnlUsd) || order.realizedPnlUsd === 0) continue;
+    const isClosed =
+      order.status === 'CLOSED_TP' ||
+      order.status === 'CLOSED_SL' ||
+      order.status === 'CLOSED_MANUAL' ||
+      order.status === 'LIQUIDATED';
+    if (isClosed) {
+      const resolvedAt = order.closedAt ?? order.filledAt ?? order.createdAt;
+      if (resolvedAt >= utcDayStart) {
+        dailyRealizedPnlUsd += order.realizedPnlUsd;
+      }
+    } else if (order.status === 'PARTIAL_TP1') {
+      const partialAt =
+        order.events.find((e) => e.label.includes('TP1'))?.time ??
+        order.filledAt ??
+        order.createdAt;
+      if (partialAt >= utcDayStart) {
+        dailyRealizedPnlUsd += order.realizedPnlUsd;
+      }
+    }
+  }
+
+  const initialBal = Math.max(100, ws.paperAccount?.initialBalanceUsd || 10000);
+  const totalEquity = Math.max(
+    100,
+    (ws.paperAccount?.balanceUsd || 0) + openMarginUsd + openUnrealizedPnlUsd
+  );
+
+  // Compute historical peak equity from sequential closed trades to measure portfolio drawdown accurately
+  let runningEquity = initialBal;
+  let peakEquity = Math.max(initialBal, ws.accountEquityUsd || initialBal);
+  const chronologicalClosed = [...orders]
+    .filter((o) => o.closedAt && Number.isFinite(o.realizedPnlUsd))
+    .sort((a, b) => (a.closedAt ?? 0) - (b.closedAt ?? 0));
+  for (const ord of chronologicalClosed) {
+    runningEquity += ord.realizedPnlUsd;
+    if (runningEquity > peakEquity) peakEquity = runningEquity;
+  }
+  peakEquity = Math.max(peakEquity, totalEquity);
+
+  const dailyNetPnlUsd = dailyRealizedPnlUsd + openUnrealizedPnlUsd;
+  const dailyLossPct =
+    dailyNetPnlUsd < 0 ? (Math.abs(dailyNetPnlUsd) / Math.max(100, totalEquity)) * 100 : 0;
+  const portfolioDrawdownPct =
+    totalEquity < peakEquity ? ((peakEquity - totalEquity) / peakEquity) * 100 : 0;
+
+  return {
+    utcDayStart,
+    utcDayIso: new Date(utcDayStart).toISOString().slice(0, 10),
+    accountEquityUsd: Number(totalEquity.toFixed(2)),
+    openExposureUsd: Number(openExposureUsd.toFixed(2)),
+    dailyRealizedPnlUsd: Number(dailyRealizedPnlUsd.toFixed(2)),
+    openUnrealizedPnlUsd: Number(openUnrealizedPnlUsd.toFixed(2)),
+    dailyNetPnlUsd: Number(dailyNetPnlUsd.toFixed(2)),
+    dailyLossPct: Number(dailyLossPct.toFixed(2)),
+    portfolioDrawdownPct: Number(portfolioDrawdownPct.toFixed(2)),
+  };
 }
 
 export function appendAuditLog(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): AuditLogEntry {
@@ -1143,7 +1545,12 @@ export function getAlerts(userId?: string): AlertEvent[] {
   const store = readStore();
   if (!userId) return store.globalAlerts;
   const ws = getOrCreateWorkspace(store, userId);
-  return [...ws.alerts, ...store.globalAlerts].sort((a, b) => b.timestamp - a.timestamp).slice(0, 120);
+  const dismissedSet = new Set(ws.dismissedGlobalAlertIds ?? []);
+  const ackSet = new Set(ws.acknowledgedGlobalAlertIds ?? []);
+  const visibleGlobal = store.globalAlerts
+    .filter((a) => !dismissedSet.has(a.id))
+    .map((a) => (ackSet.has(a.id) && !a.acknowledged ? { ...a, acknowledged: true } : a));
+  return [...ws.alerts, ...visibleGlobal].sort((a, b) => b.timestamp - a.timestamp).slice(0, 120);
 }
 
 export function pushAlertWithCooldown(
@@ -1170,9 +1577,13 @@ export function acknowledgeAlerts(id?: string, userId = DEFAULT_WORKSPACE_ID) {
   const store = readStore();
   const ws = getOrCreateWorkspace(store, userId);
   ws.alerts = ws.alerts.map((a) => (!id || a.id === id ? { ...a, acknowledged: true } : a));
-  store.globalAlerts = store.globalAlerts.map((a) =>
-    !id || a.id === id ? { ...a, acknowledged: true } : a
-  );
+  const ackSet = new Set(ws.acknowledgedGlobalAlertIds ?? []);
+  for (const ga of store.globalAlerts) {
+    if (!id || ga.id === id) {
+      ackSet.add(ga.id);
+    }
+  }
+  ws.acknowledgedGlobalAlertIds = Array.from(ackSet).slice(-300);
   writeStore(store);
   return getAlerts(userId);
 }
@@ -1181,7 +1592,11 @@ export function deleteAlertById(id: string, userId = DEFAULT_WORKSPACE_ID): Aler
   const store = readStore();
   const ws = getOrCreateWorkspace(store, userId);
   ws.alerts = ws.alerts.filter((a) => a.id !== id);
-  store.globalAlerts = store.globalAlerts.filter((a) => a.id !== id);
+  if (store.globalAlerts.some((a) => a.id === id)) {
+    const dismissedSet = new Set(ws.dismissedGlobalAlertIds ?? []);
+    dismissedSet.add(id);
+    ws.dismissedGlobalAlertIds = Array.from(dismissedSet).slice(-300);
+  }
   writeStore(store);
   return getAlerts(userId);
 }
@@ -1190,7 +1605,14 @@ export function clearReadAlerts(userId = DEFAULT_WORKSPACE_ID): AlertEvent[] {
   const store = readStore();
   const ws = getOrCreateWorkspace(store, userId);
   ws.alerts = ws.alerts.filter((a) => !a.acknowledged);
-  store.globalAlerts = store.globalAlerts.filter((a) => !a.acknowledged);
+  const ackSet = new Set(ws.acknowledgedGlobalAlertIds ?? []);
+  const dismissedSet = new Set(ws.dismissedGlobalAlertIds ?? []);
+  for (const ga of store.globalAlerts) {
+    if (ga.acknowledged || ackSet.has(ga.id)) {
+      dismissedSet.add(ga.id);
+    }
+  }
+  ws.dismissedGlobalAlertIds = Array.from(dismissedSet).slice(-300);
   writeStore(store);
   return getAlerts(userId);
 }
@@ -1373,8 +1795,8 @@ export function updatePaperOrdersWithLivePrices(priceMap: Record<string, number>
 } {
   const store = readStore();
   const changedByUserId: Record<string, { paperAccount: PaperAccountState; newlyTriggeredAlerts: AlertEvent[] }> = {};
-  let anyChanged = false;
-  let shouldPersistNow = false;
+  let anyMtmChanged = false;
+  let anyStateChanged = false;
 
   for (const [uid, ws] of Object.entries(store.userWorkspaces)) {
     const activeOrders = ws.paperAccount.orders.filter(
@@ -1410,18 +1832,20 @@ export function updatePaperOrdersWithLivePrices(priceMap: Record<string, number>
       ws.alerts = ws.alerts.slice(0, 120);
     }
 
-    anyChanged = true;
-    if (evaluated.changed || evaluated.alerts.length > 0) shouldPersistNow = true;
-    changedByUserId[uid] = {
-      paperAccount: ws.paperAccount,
-      newlyTriggeredAlerts,
-    };
+    anyMtmChanged = true;
+    if (evaluated.changed || evaluated.alerts.length > 0) {
+      anyStateChanged = true;
+      changedByUserId[uid] = {
+        paperAccount: ws.paperAccount,
+        newlyTriggeredAlerts,
+      };
+    }
   }
 
-  if (anyChanged) {
-    writeStore(store, shouldPersistNow);
+  if (anyMtmChanged) {
+    writeStore(store, anyStateChanged);
   }
-  return { changedByUserId, changed: anyChanged };
+  return { changedByUserId, changed: anyStateChanged };
 }
 
 export function modifyPaperOrderProtection(

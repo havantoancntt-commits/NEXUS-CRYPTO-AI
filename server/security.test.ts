@@ -13,6 +13,7 @@ import {
   sanitizeText,
   signSessionToken,
   stripPrototypeKeys,
+  validateSecurityConfiguration,
   validateStrongPassword,
   verifyCookieMutationCsrf,
   verifyPassword,
@@ -541,7 +542,23 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
       return { rows: [], rowCount: 1 } as never;
     }
     if (norm.includes('DELETE FROM nexus_sessions')) {
-      return { rows: [], rowCount: 0 } as never;
+      if (norm === 'DELETE FROM nexus_sessions') {
+        const count = dbTables.sessions.size;
+        dbTables.sessions.clear();
+        return { rows: [], rowCount: count } as never;
+      }
+      const nowCutoff = Number(params?.[0] ?? 0);
+      const keepIds = Array.isArray(params?.[1]) ? new Set((params[1] as unknown[]).map(String)) : null;
+      let removed = 0;
+      for (const [sid, ses] of Array.from(dbTables.sessions.entries())) {
+        const exp = Number((ses as { expires_at?: unknown }).expires_at ?? 0);
+        const rev = Boolean((ses as { revoked?: unknown }).revoked);
+        if (exp < nowCutoff || rev || (keepIds && !keepIds.has(sid))) {
+          dbTables.sessions.delete(sid);
+          removed++;
+        }
+      }
+      return { rows: [], rowCount: removed } as never;
     }
     if (norm.includes('INSERT INTO nexus_sessions')) {
       dbTables.sessions.set(String(params?.[0]), {
@@ -550,6 +567,9 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
         created_at: params?.[2],
         expires_at: params?.[3],
         revoked: params?.[4],
+        last_active_at: params?.[5] ?? null,
+        ip_prefix: params?.[6] ?? null,
+        user_agent_summary: params?.[7] ?? null,
       });
       return { rows: [], rowCount: 1 } as never;
     }
@@ -644,10 +664,18 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
   assert.equal(adapter.getStatus().dbConnected, true);
 
   const applied1 = await adapter.runMigrations();
-  assert.deepEqual(applied1, ['001_nexus_runtime_core']);
+  assert.deepEqual(applied1, [
+    '001_nexus_runtime_core',
+    '002_session_metadata',
+    '003_risk_settings_and_rate_limits',
+  ]);
   const queriesAfterFirstMig = queries.length;
   const applied2 = await adapter.runMigrations();
-  assert.deepEqual(applied2, ['001_nexus_runtime_core']);
+  assert.deepEqual(applied2, [
+    '001_nexus_runtime_core',
+    '002_session_metadata',
+    '003_risk_settings_and_rate_limits',
+  ]);
   // Second migration run must be idempotent (BEGIN + schema_migrations check + SELECT + COMMIT, no app-table DDL re-run)
   assert.equal(queries.length - queriesAfterFirstMig, 4);
   assert.equal(
@@ -709,6 +737,51 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
   assert.equal(loaded.usersById['usr-pg-1'].email, "o'reilly@nexus.io");
   assert.equal(loaded.userWorkspaces['usr-pg-1'].accountEquityUsd, 25000);
   assert.equal(loaded.killSwitch.enabled, true);
+
+  // Verify session metadata roundtrip AND pruning of deleted/revoked sessions across saveFullSnapshot
+  const withTwoSessions = {
+    ...snapshot,
+    sessionsById: {
+      'ses-keep': {
+        sessionId: 'ses-keep',
+        userId: 'usr-pg-1',
+        createdAt: Date.now() - 10_000,
+        expiresAt: Date.now() + 3600_000,
+        revoked: false,
+        lastActiveAt: Date.now(),
+        ipPrefix: '203.0.113.*',
+        userAgentSummary: 'Chrome Desktop',
+      },
+      'ses-revoke': {
+        sessionId: 'ses-revoke',
+        userId: 'usr-pg-1',
+        createdAt: Date.now() - 10_000,
+        expiresAt: Date.now() + 3600_000,
+        revoked: false,
+      },
+    },
+  };
+  await adapter.saveFullSnapshot(withTwoSessions);
+  const loadedTwo = await adapter.loadFullSnapshot(snapshot.killSwitch);
+  assert.equal(Object.keys(loadedTwo.sessionsById).length, 2);
+  assert.equal(loadedTwo.sessionsById['ses-keep'].ipPrefix, '203.0.113.*');
+  assert.equal(loadedTwo.sessionsById['ses-keep'].userAgentSummary, 'Chrome Desktop');
+
+  // Remove ses-revoke from in-memory map (simulating logout/revokeSession) and verify PostgreSQL prunes it
+  const afterLogoutSnapshot = {
+    ...withTwoSessions,
+    sessionsById: {
+      'ses-keep': withTwoSessions.sessionsById['ses-keep'],
+    },
+  };
+  await adapter.saveFullSnapshot(afterLogoutSnapshot);
+  const loadedOne = await adapter.loadFullSnapshot(snapshot.killSwitch);
+  assert.deepEqual(Object.keys(loadedOne.sessionsById), ['ses-keep']);
+
+  // Empty sessionsById clears remaining rows cleanly
+  await adapter.saveFullSnapshot({ ...afterLogoutSnapshot, sessionsById: {} });
+  const loadedZero = await adapter.loadFullSnapshot(snapshot.killSwitch);
+  assert.equal(Object.keys(loadedZero.sessionsById).length, 0);
 
   // Verify transaction rollback + client release when query fails mid-transaction
   txEvents = [];
@@ -859,6 +932,95 @@ test('Auth Hardening: session list/revocation, password rotation, env admin sync
     else process.env.ADMIN_PASSWORD = prevPw;
   }
 });
+
+test('Workspace Alert Isolation: acknowledging, deleting, or clearing global alerts for one user never affects another user', async () => {
+  const storage = await import('./storage');
+
+  storage.pushAlertWithCooldown(
+    {
+      id: 'ALT-GLOBAL-ISO-1',
+      type: 'BTC_BREAKOUT',
+      priority: 'CAO',
+      symbol: 'BTCUSDT',
+      title: 'BTC Breakout Test',
+      message: 'Global market alert visibility isolation check',
+      timestamp: Date.now(),
+      acknowledged: false,
+    },
+    0
+  );
+
+  const userAAlertsBefore = storage.getAlerts('usr-iso-a');
+  const userBAlertsBefore = storage.getAlerts('usr-iso-b');
+  assert.ok(userAAlertsBefore.some((a) => a.id === 'ALT-GLOBAL-ISO-1' && !a.acknowledged));
+  assert.ok(userBAlertsBefore.some((a) => a.id === 'ALT-GLOBAL-ISO-1' && !a.acknowledged));
+
+  // User A acknowledges and clears read alerts
+  const ackedA = storage.acknowledgeAlerts('ALT-GLOBAL-ISO-1', 'usr-iso-a');
+  assert.equal(ackedA.find((a) => a.id === 'ALT-GLOBAL-ISO-1')?.acknowledged, true);
+  const clearedA = storage.clearReadAlerts('usr-iso-a');
+  assert.equal(clearedA.some((a) => a.id === 'ALT-GLOBAL-ISO-1'), false);
+
+  // User B still sees the global alert unread!
+  const userBAlertsAfter = storage.getAlerts('usr-iso-b');
+  assert.equal(userBAlertsAfter.find((a) => a.id === 'ALT-GLOBAL-ISO-1')?.acknowledged, false);
+
+  // User A deleting a global alert only dismisses it for User A
+  storage.pushAlertWithCooldown(
+    {
+      id: 'ALT-GLOBAL-ISO-2',
+      type: 'DATA_ERROR',
+      priority: 'KHẨN CẤP',
+      symbol: 'SYSTEM',
+      title: 'System Notice 2',
+      message: 'Dismissal scope check',
+      timestamp: Date.now(),
+      acknowledged: false,
+    },
+    0
+  );
+  const deletedA = storage.deleteAlertById('ALT-GLOBAL-ISO-2', 'usr-iso-a');
+  assert.equal(deletedA.some((a) => a.id === 'ALT-GLOBAL-ISO-2'), false);
+  assert.equal(storage.getAlerts('usr-iso-b').some((a) => a.id === 'ALT-GLOBAL-ISO-2'), true);
+});
+
+test('Production fail-closed SESSION_SECRET validation and session refresh rotate expiry cleanly', async () => {
+  const missingProd = validateSecurityConfiguration({ NODE_ENV: 'production' });
+  assert.equal(missingProd.isProduction, true);
+  assert.ok(missingProd.criticalFailure && missingProd.criticalFailure.includes('SESSION_SECRET'));
+
+  const weakProd = validateSecurityConfiguration({
+    NODE_ENV: 'production',
+    SESSION_SECRET: 'short-secret',
+  });
+  assert.ok(weakProd.criticalFailure !== null);
+
+  const validProd = validateSecurityConfiguration({
+    NODE_ENV: 'production',
+    SESSION_SECRET: 'nexus-production-secret-32-bytes-minimum-key',
+  });
+  assert.equal(validProd.criticalFailure, null);
+  assert.equal(validProd.sessionSecretStrong, true);
+
+  const storage = await import('./storage');
+  const reg = storage.registerTraderAccount({
+    email: 'refresh.trader@nexus-crypto.io',
+    password: 'StrongRefreshPassword99!',
+  });
+  assert.ok(reg.user && reg.token);
+  const resolved = storage.resolveAuthenticatedSession(reg.token!);
+  assert.ok(resolved);
+  const refreshed = storage.refreshAuthenticatedSession({
+    sessionId: resolved!.sessionId,
+    userId: reg.user!.id,
+    ipAddress: '203.0.113.45',
+    userAgent: 'Chrome/128.0.0.0',
+  });
+  assert.ok(refreshed.token && refreshed.expiresAt);
+  assert.ok(storage.resolveAuthenticatedSession(refreshed.token!));
+});
+
+
 
 
 

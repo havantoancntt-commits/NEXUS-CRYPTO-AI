@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { KillSwitchState } from './securityCore.ts';
+import type { UserRiskSettings } from './postgresAdapter.ts';
 
 export type ExecutionStage = 'PAPER_SIMULATION' | 'EXCHANGE_TESTNET_DRY_RUN' | 'LIVE_EXECUTION_LOCKED';
 
@@ -17,6 +18,11 @@ export interface ExecutionPreviewRequest {
   accountEquityUsd: number;
   currentOpenExposureUsd: number;
   dailyRealizedLossPct: number;
+  portfolioDrawdownPct?: number;
+  userRiskSettings?: UserRiskSettings;
+  dataQualityStatus?: 'FRESH' | 'LIVE' | 'STALE' | 'ERROR';
+  isIntegrityVerified?: boolean;
+  freshnessSec?: number;
   requestedStage: ExecutionStage;
   confirmLiveToken?: string;
 }
@@ -57,6 +63,360 @@ export interface ExecutionPreviewResult {
   } | null;
 }
 
+export type LiveExecutionLifecycleState =
+  | 'CREATED'
+  | 'VALIDATED'
+  | 'AUTHORIZED'
+  | 'SUBMITTED'
+  | 'ACKNOWLEDGED'
+  | 'PARTIALLY_FILLED'
+  | 'FILLED'
+  | 'CANCELED'
+  | 'REJECTED'
+  | 'FAILED';
+
+export const LIVE_EXECUTION_STATE_SEQUENCE: readonly LiveExecutionLifecycleState[] = [
+  'CREATED',
+  'VALIDATED',
+  'AUTHORIZED',
+  'SUBMITTED',
+  'ACKNOWLEDGED',
+  'PARTIALLY_FILLED',
+  'FILLED',
+  'CANCELED',
+  'REJECTED',
+  'FAILED',
+] as const;
+
+export const ALLOWED_EXECUTION_TRANSITIONS: Record<
+  LiveExecutionLifecycleState,
+  readonly LiveExecutionLifecycleState[]
+> = {
+  CREATED: ['VALIDATED', 'REJECTED', 'CANCELED', 'FAILED'],
+  VALIDATED: ['AUTHORIZED', 'REJECTED', 'CANCELED', 'FAILED'],
+  AUTHORIZED: ['SUBMITTED', 'REJECTED', 'CANCELED', 'FAILED'],
+  // Rule: SUBMITTED can NEVER jump directly to FILLED from an HTTP 200 ACK
+  SUBMITTED: ['ACKNOWLEDGED', 'REJECTED', 'CANCELED', 'FAILED'],
+  ACKNOWLEDGED: ['PARTIALLY_FILLED', 'FILLED', 'CANCELED', 'REJECTED', 'FAILED'],
+  PARTIALLY_FILLED: ['PARTIALLY_FILLED', 'FILLED', 'CANCELED', 'FAILED'],
+  FILLED: [],
+  CANCELED: [],
+  REJECTED: [],
+  FAILED: [],
+};
+
+export interface LiveExecutionTransitionEvent {
+  fromState: LiveExecutionLifecycleState | null;
+  toState: LiveExecutionLifecycleState;
+  at: number;
+  actorUserId: string;
+  reason: string;
+  exchangeOrderId?: string;
+  verifiedByExchangePoll?: boolean;
+  executedQty?: number;
+  avgFillPrice?: number;
+}
+
+export interface LiveOrderLifecycleRecord {
+  executionId: string;
+  idempotencyKey: string;
+  userId: string;
+  exchange: 'BINANCE' | 'BYBIT' | 'OKX';
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  orderType: 'MARKET' | 'LIMIT';
+  requestedStage: ExecutionStage;
+  state: LiveExecutionLifecycleState;
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+  marginUsd: number;
+  leverage: number;
+  quantity: number;
+  executedQty: number;
+  avgFillPrice: number | null;
+  payloadDigest: string;
+  exchangeOrderId: string | null;
+  failureReason: string | null;
+  createdAt: number;
+  updatedAt: number;
+  history: LiveExecutionTransitionEvent[];
+}
+
+export interface VerifiedFillConfirmation {
+  verifiedByExchangePoll: boolean;
+  executedQty: number;
+  avgFillPrice: number;
+  exchangeOrderId?: string;
+}
+
+export class LiveExecutionStateMachine {
+  private readonly records = new Map<string, LiveOrderLifecycleRecord>();
+  private readonly idempotencyIndex = new Map<string, string>();
+  private readonly maxRecords: number;
+
+  constructor(maxRecords = 200) {
+    this.maxRecords = Math.max(20, maxRecords);
+  }
+
+  private pruneIfNeeded() {
+    if (this.records.size <= this.maxRecords) return;
+    const ordered = Array.from(this.records.values()).sort((a, b) => a.updatedAt - b.updatedAt);
+    const excess = ordered.length - this.maxRecords;
+    for (let i = 0; i < excess; i++) {
+      const rec = ordered[i];
+      this.records.delete(rec.executionId);
+      this.idempotencyIndex.delete(`${rec.userId}:${rec.idempotencyKey}`);
+    }
+  }
+
+  public getById(executionId: string): LiveOrderLifecycleRecord | null {
+    return this.records.get(executionId) ?? null;
+  }
+
+  public getByIdempotencyKey(userId: string, idempotencyKey: string): LiveOrderLifecycleRecord | null {
+    const existingId = this.idempotencyIndex.get(`${userId}:${idempotencyKey}`);
+    if (!existingId) return null;
+    return this.records.get(existingId) ?? null;
+  }
+
+  public listForUser(userId: string, isAdmin = false, limit = 40): LiveOrderLifecycleRecord[] {
+    const list = Array.from(this.records.values())
+      .filter((rec) => isAdmin || rec.userId === userId)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    return list.slice(0, Math.max(1, Math.min(100, limit)));
+  }
+
+  public createOrder(
+    req: ExecutionPreviewRequest & { idempotencyKey?: string; actorUserId?: string },
+    now = Date.now()
+  ): LiveOrderLifecycleRecord {
+    const idemp = req.idempotencyKey?.trim() || `auto-${crypto.randomUUID()}`;
+    const existing = this.getByIdempotencyKey(req.userId, idemp);
+    if (existing) {
+      return existing;
+    }
+
+    const notionalUsd = Math.max(0, req.marginUsd * Math.max(1, req.leverage));
+    const quantity = req.entryPrice > 0 ? Number((notionalUsd / req.entryPrice).toFixed(6)) : 0;
+    const payloadDigest = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          u: req.userId,
+          ex: req.exchange,
+          sym: req.symbol,
+          side: req.side,
+          qty: quantity,
+          ep: req.entryPrice,
+          sl: req.stopLoss,
+          tp: req.takeProfit,
+          lev: req.leverage,
+          stage: req.requestedStage,
+          idemp,
+        })
+      )
+      .digest('hex')
+      .slice(0, 24);
+
+    const record: LiveOrderLifecycleRecord = {
+      executionId: `EX-${crypto.randomUUID().slice(0, 12).toUpperCase()}`,
+      idempotencyKey: idemp,
+      userId: req.userId,
+      exchange: req.exchange,
+      symbol: req.symbol,
+      side: req.side,
+      orderType: req.orderType,
+      requestedStage: req.requestedStage,
+      state: 'CREATED',
+      entryPrice: req.entryPrice,
+      stopLoss: req.stopLoss,
+      takeProfit: req.takeProfit,
+      marginUsd: req.marginUsd,
+      leverage: req.leverage,
+      quantity,
+      executedQty: 0,
+      avgFillPrice: null,
+      payloadDigest,
+      exchangeOrderId: null,
+      failureReason: null,
+      createdAt: now,
+      updatedAt: now,
+      history: [
+        {
+          fromState: null,
+          toState: 'CREATED',
+          at: now,
+          actorUserId: req.actorUserId || req.userId,
+          reason: `Execution intent created for ${req.exchange} ${req.symbol} ${req.side}`,
+        },
+      ],
+    };
+
+    this.records.set(record.executionId, record);
+    this.idempotencyIndex.set(`${req.userId}:${idemp}`, record.executionId);
+    this.pruneIfNeeded();
+    return record;
+  }
+
+  public transition(
+    executionId: string,
+    toState: LiveExecutionLifecycleState,
+    opts: {
+      actorUserId: string;
+      reason: string;
+      exchangeOrderId?: string;
+      fillConfirmation?: VerifiedFillConfirmation;
+      now?: number;
+    }
+  ): LiveOrderLifecycleRecord {
+    const rec = this.records.get(executionId);
+    if (!rec) {
+      throw new Error(`Execution lifecycle record not found: ${executionId}`);
+    }
+    const allowed = ALLOWED_EXECUTION_TRANSITIONS[rec.state];
+    if (!allowed.includes(toState)) {
+      throw new Error(`Illegal execution state transition: ${rec.state} -> ${toState}`);
+    }
+
+    if (toState === 'PARTIALLY_FILLED' || toState === 'FILLED') {
+      const conf = opts.fillConfirmation;
+      if (
+        !conf ||
+        conf.verifiedByExchangePoll !== true ||
+        !Number.isFinite(conf.executedQty) ||
+        conf.executedQty <= 0 ||
+        !Number.isFinite(conf.avgFillPrice) ||
+        conf.avgFillPrice <= 0
+      ) {
+        throw new Error(
+          `Cannot transition to ${toState} without verified exchange fill confirmation (verifiedByExchangePoll=true, executedQty>0, avgFillPrice>0).`
+        );
+      }
+      rec.executedQty = Number(conf.executedQty.toFixed(6));
+      rec.avgFillPrice = Number(conf.avgFillPrice.toFixed(6));
+      if (conf.exchangeOrderId) {
+        rec.exchangeOrderId = conf.exchangeOrderId;
+      }
+    }
+
+    if (opts.exchangeOrderId) {
+      rec.exchangeOrderId = opts.exchangeOrderId;
+    }
+    if (toState === 'REJECTED' || toState === 'FAILED') {
+      rec.failureReason = opts.reason;
+    }
+
+    const now = opts.now ?? Date.now();
+    const prevState = rec.state;
+    rec.state = toState;
+    rec.updatedAt = now;
+    rec.history.push({
+      fromState: prevState,
+      toState,
+      at: now,
+      actorUserId: opts.actorUserId,
+      reason: opts.reason,
+      exchangeOrderId: opts.exchangeOrderId,
+      verifiedByExchangePoll: opts.fillConfirmation?.verifiedByExchangePoll,
+      executedQty: opts.fillConfirmation?.executedQty,
+      avgFillPrice: opts.fillConfirmation?.avgFillPrice,
+    });
+    return rec;
+  }
+}
+
+export const globalLiveExecutionStateMachine = new LiveExecutionStateMachine(200);
+
+export function executeGuardedLifecycleSubmission(
+  req: ExecutionPreviewRequest & {
+    idempotencyKey: string;
+    actorRole: 'ADMIN' | 'TRADER';
+    explicitLiveConfirm?: boolean;
+  },
+  killSwitch: KillSwitchState,
+  machine: LiveExecutionStateMachine = globalLiveExecutionStateMachine
+): { record: LiveOrderLifecycleRecord; preview: ExecutionPreviewResult } {
+  const existing = machine.getByIdempotencyKey(req.userId, req.idempotencyKey);
+  const preview = evaluateExecutionPreview(req, killSwitch);
+  if (existing) {
+    return { record: existing, preview };
+  }
+
+  const record = machine.createOrder(
+    {
+      ...req,
+      actorUserId: req.userId,
+    },
+    Date.now()
+  );
+
+  if (!preview.approved) {
+    machine.transition(record.executionId, 'REJECTED', {
+      actorUserId: req.userId,
+      reason: preview.rejectionReason || 'Failed pre-trade risk & market integrity validation',
+    });
+    return { record, preview };
+  }
+
+  machine.transition(record.executionId, 'VALIDATED', {
+    actorUserId: req.userId,
+    reason: 'Pre-trade risk checks, bracket geometry & fresh market data validated',
+  });
+
+  if (req.requestedStage === 'LIVE_EXECUTION_LOCKED') {
+    const hasAdminRole = req.actorRole === 'ADMIN';
+    const hasDoubleConfirm =
+      req.explicitLiveConfirm === true &&
+      typeof req.confirmLiveToken === 'string' &&
+      req.confirmLiveToken.trim().length >= 8;
+
+    if (!isLiveExchangePermitted() || !hasAdminRole || !hasDoubleConfirm) {
+      machine.transition(record.executionId, 'REJECTED', {
+        actorUserId: req.userId,
+        reason:
+          'Fail-closed authorization gate: live execution requires ENABLE_LIVE_EXCHANGE_EXECUTION=true, exchange keys, ADMIN role, explicit confirmation flag, and confirmLiveToken (>=8 chars).',
+      });
+      return { record, preview };
+    }
+  }
+
+  machine.transition(record.executionId, 'AUTHORIZED', {
+    actorUserId: req.userId,
+    reason:
+      req.requestedStage === 'LIVE_EXECUTION_LOCKED'
+        ? 'Admin double-confirmation and live gate verified'
+        : `Authorized for ${req.requestedStage}`,
+  });
+
+  if (req.requestedStage === 'EXCHANGE_TESTNET_DRY_RUN' || req.requestedStage === 'PAPER_SIMULATION') {
+    const dryRunOrderId = `DRY-${record.payloadDigest.slice(0, 10).toUpperCase()}`;
+    machine.transition(record.executionId, 'SUBMITTED', {
+      actorUserId: req.userId,
+      reason: `Dispatched guarded payload to ${req.requestedStage} handler`,
+    });
+    // Explicitly stop at ACKNOWLEDGED (never auto-mark FILLED without verified execution confirmation)
+    machine.transition(record.executionId, 'ACKNOWLEDGED', {
+      actorUserId: req.userId,
+      exchangeOrderId: dryRunOrderId,
+      reason: 'Payload accepted by dry-run gate; awaiting verified execution fill confirmation',
+    });
+    return { record, preview };
+  }
+
+  // LIVE_EXECUTION_LOCKED remains fail-closed in this runtime unless a real signed connector adapter is wired
+  machine.transition(record.executionId, 'SUBMITTED', {
+    actorUserId: req.userId,
+    reason: 'Dispatched signed order envelope to exchange REST connector boundary',
+  });
+  machine.transition(record.executionId, 'FAILED', {
+    actorUserId: req.userId,
+    reason:
+      'Live order routing connector is disabled in safe fail-closed server mode; submit blocked before real capital deployment.',
+  });
+  return { record, preview };
+}
+
 export function isLiveExchangePermitted(): boolean {
   const flag = process.env.ENABLE_LIVE_EXCHANGE_EXECUTION?.trim().toLowerCase() === 'true';
   const hasServerKeys = Boolean(
@@ -83,10 +443,12 @@ export function getExecutionReadinessStatus(killSwitch: KillSwitchState) {
         stage: 'LIVE_EXECUTION_LOCKED' as ExecutionStage,
         status: livePermitted && !killSwitch.enabled ? 'ARMED_SERVER_KEY' : 'LOCKED',
         description: livePermitted
-          ? 'Server-side keys verified; requires Admin approval and double confirmation per order.'
+          ? 'Server-side keys verified; requires Admin approval, double confirmation, and verified fill polling per order.'
           : 'Fail-closed: requires server env ENABLE_LIVE_EXCHANGE_EXECUTION=true and encrypted EXCHANGE_API_KEY/SECRET.',
       },
     ],
+    stateMachineSequence: LIVE_EXECUTION_STATE_SEQUENCE,
+    fillConfirmationPolicy: 'STRICT_EXCHANGE_POLL_REQUIRED',
     killSwitchActive: killSwitch.enabled,
     liveExecutionEnabled: livePermitted,
     supportedExchanges: ['BINANCE', 'BYBIT', 'OKX'] as const,
@@ -100,6 +462,20 @@ export function evaluateExecutionPreview(
   const checks: ExecutionCheckResult[] = [];
   const liveEnabled = isLiveExchangePermitted();
 
+  const maxExposureRatio = Math.min(
+    killSwitch.maxTotalExposureRatio,
+    req.userRiskSettings?.maxTotalExposureRatio ?? killSwitch.maxTotalExposureRatio
+  );
+  const maxDailyLossPct = Math.min(
+    killSwitch.maxDailyLossPct,
+    req.userRiskSettings?.maxDailyLossPct ?? killSwitch.maxDailyLossPct
+  );
+  const maxDrawdownPct = Math.min(
+    killSwitch.maxPortfolioDrawdownPct,
+    req.userRiskSettings?.maxPortfolioDrawdownPct ?? killSwitch.maxPortfolioDrawdownPct
+  );
+  const maxRiskPerTradePct = req.userRiskSettings?.maxRiskPerTradePct ?? 5.0;
+
   checks.push({
     name: 'Global Emergency Kill Switch',
     passed: !killSwitch.enabled,
@@ -107,6 +483,27 @@ export function evaluateExecutionPreview(
       ? `Trading halted: ${killSwitch.reason || 'Manual emergency halt active'}`
       : 'No global halt active',
   });
+
+  const dataBlocked =
+    req.dataQualityStatus === 'ERROR' ||
+    req.dataQualityStatus === 'STALE' ||
+    req.isIntegrityVerified === false;
+
+  if (dataBlocked) {
+    checks.push({
+      name: 'Market Data Quality Gate',
+      passed: false,
+      detail: `Market feed is ${req.dataQualityStatus ?? 'UNVERIFIED'}${req.isIntegrityVerified === false ? ' (integrity unverified)' : ''} — pre-trade execution refused until fresh verified feed recovers.`,
+    });
+  } else {
+    checks.push({
+      name: 'Market Data Quality Gate',
+      passed: true,
+      detail: req.dataQualityStatus
+        ? `Market data feed status ${req.dataQualityStatus}`
+        : 'Live quote snapshot verified',
+    });
+  }
 
   if (req.requestedStage === 'LIVE_EXECUTION_LOCKED' && !liveEnabled) {
     checks.push({
@@ -121,7 +518,9 @@ export function evaluateExecutionPreview(
       detail:
         req.requestedStage === 'PAPER_SIMULATION'
           ? 'Stage 1 Paper Simulation authorized'
-          : 'Stage 2 Testnet Dry-Run pre-trade validation active',
+          : req.requestedStage === 'EXCHANGE_TESTNET_DRY_RUN'
+          ? 'Stage 2 Testnet Dry-Run pre-trade validation active'
+          : 'Stage 3 Live execution pre-flight armed',
     });
   }
 
@@ -133,6 +532,7 @@ export function evaluateExecutionPreview(
   const riskPctOfEquity = (riskUsd / equity) * 100;
   const rewardToRisk = stopDistPct > 0 ? rewardDistPct / stopDistPct : 0;
   const projectedExposureRatio = (req.currentOpenExposureUsd + notionalUsd) / equity;
+  const currentDrawdownPct = Math.max(0, req.portfolioDrawdownPct ?? 0);
 
   const slValid =
     req.side === 'LONG'
@@ -147,25 +547,32 @@ export function evaluateExecutionPreview(
       : 'Stop-Loss and Take-Profit must lie on opposite valid sides of entry price',
   });
 
-  const exposureOk = projectedExposureRatio <= killSwitch.maxTotalExposureRatio;
+  const exposureOk = projectedExposureRatio <= maxExposureRatio;
   checks.push({
     name: 'Portfolio Exposure Ceiling',
     passed: exposureOk,
-    detail: `Projected gross exposure ${projectedExposureRatio.toFixed(2)}x vs max ${killSwitch.maxTotalExposureRatio.toFixed(2)}x`,
+    detail: `Projected gross exposure ${projectedExposureRatio.toFixed(2)}x vs max ${maxExposureRatio.toFixed(2)}x`,
   });
 
-  const dailyLossOk = Math.abs(req.dailyRealizedLossPct) <= killSwitch.maxDailyLossPct;
+  const dailyLossOk = Math.abs(req.dailyRealizedLossPct) <= maxDailyLossPct;
   checks.push({
     name: 'Daily Loss Circuit Breaker',
     passed: dailyLossOk,
-    detail: `Daily loss ${Math.abs(req.dailyRealizedLossPct).toFixed(2)}% vs limit ${killSwitch.maxDailyLossPct.toFixed(2)}%`,
+    detail: `UTC daily net loss ${Math.abs(req.dailyRealizedLossPct).toFixed(2)}% vs limit ${maxDailyLossPct.toFixed(2)}%`,
   });
 
-  const riskCapOk = riskPctOfEquity <= 5.0;
+  const drawdownOk = currentDrawdownPct <= maxDrawdownPct;
+  checks.push({
+    name: 'Portfolio Drawdown Guard',
+    passed: drawdownOk,
+    detail: `Portfolio peak-to-trough drawdown ${currentDrawdownPct.toFixed(2)}% vs limit ${maxDrawdownPct.toFixed(2)}%`,
+  });
+
+  const riskCapOk = riskPctOfEquity <= maxRiskPerTradePct;
   checks.push({
     name: 'Single-Trade Equity Risk Guard',
     passed: riskCapOk,
-    detail: `Trade risk ${riskPctOfEquity.toFixed(2)}% of equity (max institutional cap 5.00%)`,
+    detail: `Trade risk ${riskPctOfEquity.toFixed(2)}% of equity (user limit ${maxRiskPerTradePct.toFixed(2)}%)`,
   });
 
   const failedCheck = checks.find((c) => !c.passed);

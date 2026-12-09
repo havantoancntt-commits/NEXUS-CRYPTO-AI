@@ -416,3 +416,83 @@ export function mergeAiAgentPriceForecast(
     forecastSeries: mergedForecast,
   };
 }
+
+/**
+ * Pure live-tick overlay for short-term PriceForecastResult.
+ * Anchors the historical endpoint & step-0 forecast seamlessly to the latest live tick,
+ * smoothly blends near-term trajectory without distortion, and keeps bias/delta/bands consistent.
+ */
+export function applyLivePriceToPriceForecast(
+  forecast: PriceForecastResult,
+  livePrice: number | null | undefined
+): PriceForecastResult {
+  if (typeof livePrice !== 'number' || !Number.isFinite(livePrice) || livePrice <= 0) {
+    return forecast;
+  }
+
+  const syncedPrice = roundPricePrecision(livePrice, livePrice);
+  const oldSpot = forecast.currentPrice > 0 ? forecast.currentPrice : syncedPrice;
+  const rawRatio = syncedPrice / oldSpot;
+  if (!Number.isFinite(rawRatio) || rawRatio < 0.65 || rawRatio > 1.35) {
+    return forecast;
+  }
+  const clampedRatio = Math.max(0.85, Math.min(1.15, rawRatio));
+
+  const historicalSeries = forecast.historicalSeries.map((pt, idx) =>
+    idx === forecast.historicalSeries.length - 1 ? { ...pt, price: syncedPrice } : pt
+  );
+
+  const forecastSeries = forecast.forecastSeries.map((pt, idx) => {
+    if (idx === 0) {
+      return {
+        ...pt,
+        price: syncedPrice,
+        lowerBand: syncedPrice,
+        upperBand: syncedPrice,
+        bullScenarioPrice: syncedPrice,
+        bearScenarioPrice: syncedPrice,
+      };
+    }
+    const anchorWeight = Math.max(0.3, 0.3 + 0.7 * Math.exp(-0.3 * idx));
+    const mult = 1 + (clampedRatio - 1) * anchorWeight;
+
+    const priceRounded = roundPricePrecision(pt.price * mult, syncedPrice);
+    const rawLo = pt.lowerBand ? roundPricePrecision(pt.lowerBand * mult, syncedPrice) : priceRounded;
+    const rawHi = pt.upperBand ? roundPricePrecision(pt.upperBand * mult, syncedPrice) : priceRounded;
+    const rawBull = pt.bullScenarioPrice
+      ? roundPricePrecision(pt.bullScenarioPrice * mult, syncedPrice)
+      : priceRounded;
+    const rawBear = pt.bearScenarioPrice
+      ? roundPricePrecision(pt.bearScenarioPrice * mult, syncedPrice)
+      : priceRounded;
+
+    return {
+      ...pt,
+      price: priceRounded,
+      lowerBand: Math.min(priceRounded, rawLo),
+      upperBand: Math.max(priceRounded, rawHi),
+      bullScenarioPrice: Math.max(priceRounded, rawBull),
+      bearScenarioPrice: Math.min(priceRounded, rawBear),
+    };
+  });
+
+  const terminal = forecastSeries[forecastSeries.length - 1];
+  const expectedTargetPrice = terminal.price;
+  const expectedChangePct =
+    syncedPrice > 0 ? Number((((expectedTargetPrice - syncedPrice) / syncedPrice) * 100).toFixed(2)) : 0;
+  const upperTargetPrice = Math.max(expectedTargetPrice, terminal.upperBand ?? expectedTargetPrice);
+  const lowerTargetPrice = Math.min(expectedTargetPrice, terminal.lowerBand ?? expectedTargetPrice);
+  const biasLabel = classifyPriceForecastBias(expectedChangePct, 0.55);
+
+  return {
+    ...forecast,
+    currentPrice: syncedPrice,
+    expectedTargetPrice,
+    expectedChangePct,
+    upperTargetPrice,
+    lowerTargetPrice,
+    biasLabel,
+    historicalSeries,
+    forecastSeries,
+  };
+}

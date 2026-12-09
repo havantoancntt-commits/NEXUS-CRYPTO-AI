@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import type { AuditLogEntry, KillSwitchState, StoredUserRecord } from './securityCore';
 import type { AlertEvent, DebateSession, TradingSignal } from '../src/engine/types';
@@ -25,6 +26,18 @@ export interface StoredSessionRecord {
   createdAt: number;
   expiresAt: number;
   revoked: boolean;
+  lastActiveAt?: number;
+  ipPrefix?: string;
+  userAgentSummary?: string;
+}
+
+export interface UserRiskSettings {
+  maxRiskPerTradePct: number;
+  maxDailyLossPct: number;
+  maxPortfolioDrawdownPct: number;
+  maxTotalExposureRatio: number;
+  timezone: 'UTC';
+  updatedAt?: string;
 }
 
 export interface PersistedWorkspacePayload {
@@ -34,6 +47,9 @@ export interface PersistedWorkspacePayload {
   alerts: AlertEvent[];
   priceAlertRules: unknown[];
   backtestResults: unknown[];
+  acknowledgedGlobalAlertIds?: string[];
+  dismissedGlobalAlertIds?: string[];
+  riskSettings?: UserRiskSettings;
 }
 
 export interface PersistedSnapshot {
@@ -122,7 +138,54 @@ const RUNTIME_MIGRATIONS: Array<{ version: string; description: string; sql: str
       );
     `,
   },
+  {
+    version: '002_session_metadata',
+    description: 'Persist last_active_at, ip_prefix, and user_agent_summary on nexus_sessions',
+    sql: `
+      ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS last_active_at BIGINT;
+      ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS ip_prefix TEXT;
+      ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS user_agent_summary TEXT;
+    `,
+  },
+  {
+    version: '003_risk_settings_and_rate_limits',
+    description: 'Create nexus_user_risk_settings and nexus_rate_limits tables for isolated risk caps and distributed throttling',
+    sql: `
+      CREATE TABLE IF NOT EXISTS nexus_user_risk_settings (
+        user_id TEXT PRIMARY KEY REFERENCES nexus_users(id) ON DELETE CASCADE,
+        max_risk_per_trade_pct NUMERIC(5, 2) NOT NULL DEFAULT 2.00,
+        max_daily_loss_pct NUMERIC(5, 2) NOT NULL DEFAULT 5.00,
+        max_portfolio_drawdown_pct NUMERIC(5, 2) NOT NULL DEFAULT 15.00,
+        max_total_exposure_ratio NUMERIC(6, 2) NOT NULL DEFAULT 3.00,
+        timezone TEXT NOT NULL DEFAULT 'UTC',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS nexus_rate_limits (
+        bucket_key TEXT PRIMARY KEY,
+        timestamps JSONB NOT NULL DEFAULT '[]'::jsonb,
+        locked_until BIGINT NOT NULL DEFAULT 0,
+        failures INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_nexus_rate_limits_updated ON nexus_rate_limits(updated_at);
+    `,
+  },
 ];
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 export class PostgresStorageAdapter {
   private pool: PgPoolLike;
@@ -167,9 +230,9 @@ export class PostgresStorageAdapter {
     }
   }
 
-  async ping(): Promise<boolean> {
+  async ping(timeoutMs = 3500): Promise<boolean> {
     try {
-      await this.pool.query('SELECT 1 AS ok');
+      await withTimeout(this.pool.query('SELECT 1 AS ok'), timeoutMs, 'PostgreSQL health ping');
       this.status.dbConnected = true;
       this.status.lastVerifiedAt = Date.now();
       this.status.dbError = null;
@@ -248,17 +311,39 @@ export class PostgresStorageAdapter {
         );
       }
 
-      // Sessions
-      await client.query('DELETE FROM nexus_sessions WHERE expires_at < $1 OR revoked = TRUE', [Date.now()]);
-      for (const ses of Object.values(snapshot.sessionsById)) {
-        if (!snapshot.usersById[ses.userId]) continue;
+      // Sessions: delete expired, revoked, or explicitly removed sessions so revocations survive restarts
+      const activeSessions = Object.values(snapshot.sessionsById).filter(
+        (ses) => Boolean(snapshot.usersById[ses.userId]) && !ses.revoked
+      );
+      const activeSessionIds = activeSessions.map((ses) => ses.sessionId);
+      if (activeSessionIds.length === 0) {
+        await client.query('DELETE FROM nexus_sessions');
+      } else {
         await client.query(
-          `INSERT INTO nexus_sessions (session_id, user_id, created_at, expires_at, revoked)
-           VALUES ($1, $2, $3, $4, $5)
+          'DELETE FROM nexus_sessions WHERE expires_at < $1 OR revoked = TRUE OR NOT (session_id = ANY($2::text[]))',
+          [Date.now(), activeSessionIds]
+        );
+      }
+      for (const ses of activeSessions) {
+        await client.query(
+          `INSERT INTO nexus_sessions (session_id, user_id, created_at, expires_at, revoked, last_active_at, ip_prefix, user_agent_summary)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
            ON CONFLICT (session_id) DO UPDATE SET
              expires_at = EXCLUDED.expires_at,
-             revoked = EXCLUDED.revoked`,
-          [ses.sessionId, ses.userId, ses.createdAt, ses.expiresAt, ses.revoked]
+             revoked = EXCLUDED.revoked,
+             last_active_at = EXCLUDED.last_active_at,
+             ip_prefix = EXCLUDED.ip_prefix,
+             user_agent_summary = EXCLUDED.user_agent_summary`,
+          [
+            ses.sessionId,
+            ses.userId,
+            ses.createdAt,
+            ses.expiresAt,
+            ses.revoked,
+            ses.lastActiveAt ?? ses.createdAt,
+            ses.ipPrefix ?? null,
+            ses.userAgentSummary ?? null,
+          ]
         );
       }
 
@@ -272,6 +357,27 @@ export class PostgresStorageAdapter {
              updated_at = NOW()`,
           [userId, JSON.stringify(ws)]
         );
+        if (ws.riskSettings && snapshot.usersById[userId]) {
+          await client.query(
+            `INSERT INTO nexus_user_risk_settings (user_id, max_risk_per_trade_pct, max_daily_loss_pct, max_portfolio_drawdown_pct, max_total_exposure_ratio, timezone, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, NOW())
+             ON CONFLICT (user_id) DO UPDATE SET
+               max_risk_per_trade_pct = EXCLUDED.max_risk_per_trade_pct,
+               max_daily_loss_pct = EXCLUDED.max_daily_loss_pct,
+               max_portfolio_drawdown_pct = EXCLUDED.max_portfolio_drawdown_pct,
+               max_total_exposure_ratio = EXCLUDED.max_total_exposure_ratio,
+               timezone = EXCLUDED.timezone,
+               updated_at = NOW()`,
+            [
+              userId,
+              ws.riskSettings.maxRiskPerTradePct,
+              ws.riskSettings.maxDailyLossPct,
+              ws.riskSettings.maxPortfolioDrawdownPct,
+              ws.riskSettings.maxTotalExposureRatio,
+              ws.riskSettings.timezone,
+            ]
+          );
+        }
       }
 
       // Signals (keep latest 200)
@@ -362,7 +468,12 @@ export class PostgresStorageAdapter {
       created_at: string | number;
       expires_at: string | number;
       revoked: boolean;
-    }>('SELECT session_id, user_id, created_at, expires_at, revoked FROM nexus_sessions WHERE revoked = FALSE');
+      last_active_at?: string | number | null;
+      ip_prefix?: string | null;
+      user_agent_summary?: string | null;
+    }>(
+      'SELECT session_id, user_id, created_at, expires_at, revoked, last_active_at, ip_prefix, user_agent_summary FROM nexus_sessions WHERE revoked = FALSE'
+    );
 
     const sessionsById: Record<string, StoredSessionRecord> = {};
     for (const row of sessionsRes.rows) {
@@ -372,6 +483,9 @@ export class PostgresStorageAdapter {
         createdAt: Number(row.created_at),
         expiresAt: Number(row.expires_at),
         revoked: row.revoked,
+        lastActiveAt: row.last_active_at != null ? Number(row.last_active_at) : undefined,
+        ipPrefix: row.ip_prefix ?? undefined,
+        userAgentSummary: row.user_agent_summary ?? undefined,
       };
     }
 
@@ -438,17 +552,78 @@ export class PostgresStorageAdapter {
   }
 }
 
+export interface PgSslConfigResult {
+  ssl: undefined | { rejectUnauthorized: boolean; ca?: string };
+  warnings: string[];
+}
+
+export function buildPgSslConfigFromEnv(
+  databaseUrl: string,
+  env: NodeJS.ProcessEnv = process.env
+): PgSslConfigResult {
+  const warnings: string[] = [];
+  const sslMode = (env.DATABASE_SSL || '').trim().toLowerCase();
+  const normalizedUrl = databaseUrl.toLowerCase();
+  const explicitNoVerify =
+    (env.DATABASE_SSL_REJECT_UNAUTHORIZED || '').trim().toLowerCase() === 'false' ||
+    normalizedUrl.includes('sslmode=no-verify') ||
+    sslMode === 'no-verify';
+
+  const sslEnabled =
+    sslMode === 'true' ||
+    sslMode === 'require' ||
+    sslMode === 'verify-ca' ||
+    sslMode === 'verify-full' ||
+    sslMode === 'no-verify' ||
+    normalizedUrl.includes('sslmode=require') ||
+    normalizedUrl.includes('sslmode=verify-ca') ||
+    normalizedUrl.includes('sslmode=verify-full') ||
+    normalizedUrl.includes('sslmode=no-verify');
+
+  if (!sslEnabled) {
+    return { ssl: undefined, warnings };
+  }
+
+  let ca: string | undefined;
+  const inlineCa = env.DATABASE_SSL_CA?.trim();
+  const caFile = env.DATABASE_SSL_CA_FILE?.trim();
+  if (inlineCa) {
+    ca = inlineCa.replace(/\\n/g, '\n');
+  } else if (caFile) {
+    if (!fs.existsSync(caFile)) {
+      throw new Error(`DATABASE_SSL_CA_FILE does not exist or is unreadable: ${caFile}`);
+    }
+    ca = fs.readFileSync(caFile, 'utf-8');
+  }
+
+  if (explicitNoVerify) {
+    warnings.push(
+      'DATABASE_SSL_REJECT_UNAUTHORIZED=false (or sslmode=no-verify) disables TLS certificate verification for PostgreSQL. Use DATABASE_SSL_CA or DATABASE_SSL_CA_FILE in production.'
+    );
+    return {
+      ssl: ca ? { rejectUnauthorized: false, ca } : { rejectUnauthorized: false },
+      warnings,
+    };
+  }
+
+  return {
+    ssl: ca ? { rejectUnauthorized: true, ca } : { rejectUnauthorized: true },
+    warnings,
+  };
+}
+
 export function createPgPoolFromEnv(databaseUrl: string): Pool {
-  const sslMode = (process.env.DATABASE_SSL || '').trim().toLowerCase();
-  const ssl =
-    sslMode === 'true' || sslMode === 'require' || databaseUrl.includes('sslmode=require')
-      ? { rejectUnauthorized: false }
-      : undefined;
+  const { ssl, warnings } = buildPgSslConfigFromEnv(databaseUrl, process.env);
+  for (const w of warnings) {
+    console.warn(`[Storage TLS Warning] ${w}`);
+  }
   return new Pool({
     connectionString: databaseUrl,
-    max: 10,
+    max: Number(process.env.DATABASE_POOL_MAX) || 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 4_000,
+    statement_timeout: 15_000,
+    query_timeout: 15_000,
     ssl,
   }) as unknown as Pool & { connect: () => Promise<PoolClient> };
 }

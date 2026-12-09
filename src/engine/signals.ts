@@ -540,7 +540,14 @@ export function buildDeterministicSignal(input: SignalBuildInput): TradingSignal
     mainThesis = `⚠️ CẢNH BÁO BIẾN ĐỘNG CAO (${primaryTech.atrPct.toFixed(2)}%): ${riskGateNotes} ${mainThesis}`;
   } else if (candleConfirmationStatus === 'PREVIEW_ONLY' && previewDirection) {
     mainThesis = `⏳ [PREVIEW_ONLY · KHÔNG GIAO DỊCH] Xu hướng tham khảo nến mở: ${previewDirection}. ${mainThesis}`;
-  } else if (finalDirection === 'WAIT' && !input.aiMainThesis) {
+  } else if (aiConflictDetected) {
+    mainThesis = `⚠️ XUNG ĐỘT AI vs ĐỊNH LƯỢNG (${timeframe}): AI đề xuất ${
+      input.aiDirectionOverride ?? 'ngược chiều'
+    } nhưng chỉ báo kỹ thuật/MTF chưa đồng thuận (TrendScore=${techBias}). Hệ thống chuyển sang CHỜ XÁC NHẬN (WAIT) — ưu tiên đứng ngoài quan sát.${advSuffix}`;
+  } else if (
+    finalDirection === 'WAIT' &&
+    (!input.aiMainThesis || input.aiDirectionOverride === 'LONG' || input.aiDirectionOverride === 'SHORT')
+  ) {
     mainThesis = `Thị trường chưa có sự đồng thuận rõ ràng giữa khung ${timeframe} (Điểm xu hướng: ${techBias}) và cấu trúc thanh khoản. Ưu tiên đứng ngoài quan sát.${advSuffix}`;
   }
 

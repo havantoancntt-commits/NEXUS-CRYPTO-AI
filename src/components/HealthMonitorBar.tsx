@@ -18,6 +18,8 @@ interface HealthMonitorBarProps {
   sseConnected: boolean;
   syncMode?: SyncTransportMode;
   lastSyncedAt?: number;
+  offlineQueueCount?: number;
+  isStaleData?: boolean;
   isChecking?: boolean;
   onCheckHealth: () => Promise<void> | void;
   onOpenDataWorkspace?: () => void;
@@ -47,6 +49,8 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
   sseConnected,
   syncMode,
   lastSyncedAt,
+  offlineQueueCount = 0,
+  isStaleData = false,
   isChecking = false,
   onCheckHealth,
   onOpenDataWorkspace,
@@ -74,8 +78,8 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
   const syncBadgeLabel = useMemo(() => {
     if (syncMode === 'DIRECT_EDGE_WS') return t('EDGE WS', 'EDGE WS');
     if (syncMode === 'DIRECT_EDGE_REST') return t('EDGE SWR', 'EDGE SWR');
-    if (syncMode === 'CACHE_HYDRATED') return t('CACHE SWR', 'CACHE SWR');
-    if (syncMode === 'OFFLINE') return 'OFFLINE';
+    if (syncMode === 'CACHE_HYDRATED') return t('CACHE SWR (STALE)', 'CACHE SWR (STALE)');
+    if (syncMode === 'OFFLINE') return 'OFFLINE · STALE';
     return sseConnected ? 'LIVE' : 'RETRY';
   }, [syncMode, sseConnected, t]);
 
@@ -177,6 +181,22 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
                   : 'SSE:'}
               </span>
               <span className={`${syncBadgeTone} font-semibold`}>{syncBadgeLabel}</span>
+              {(isStaleData || syncMode === 'OFFLINE' || syncMode === 'CACHE_HYDRATED') && (
+                <span
+                  data-testid="health-stale-badge"
+                  className="ml-1 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-bold text-amber-200"
+                >
+                  STALE
+                </span>
+              )}
+              {offlineQueueCount > 0 && (
+                <span
+                  data-testid="health-offline-queue-badge"
+                  className="ml-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-sky-200"
+                >
+                  {t(`Hàng đợi: ${offlineQueueCount}`, `Queued: ${offlineQueueCount}`)}
+                </span>
+              )}
               {lastSyncedAt && lastSyncedAt > 0 ? (
                 <span className="hidden sm:inline text-stone-500">· {fmtRelTime(lastSyncedAt)}</span>
               ) : null}

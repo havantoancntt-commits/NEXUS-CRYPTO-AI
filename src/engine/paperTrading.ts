@@ -279,17 +279,21 @@ export function evaluatePaperAccountWithPrices(
       const fillPrice = next.limitPrice;
       const notional = fillPrice * next.remainingQuantity;
       const fee = notional * PAPER_MAKER_FEE_RATE;
-      const margin = notional / next.leverage;
-      balanceUsd = Number((balanceUsd - fee).toFixed(4));
+      const rawMargin = notional / next.leverage;
+      const fromBal = Math.min(Math.max(0, balanceUsd), fee);
+      const feeShortfall = fee - fromBal;
+      const adjustedMargin = Math.max(0.01, rawMargin - feeShortfall);
+      balanceUsd = Number((balanceUsd - fromBal).toFixed(4));
+      const effectiveLev = feeShortfall > 0 ? Math.max(next.leverage, notional / adjustedMargin) : next.leverage;
 
       next = {
         ...next,
         status: 'OPEN',
         entryPrice: fillPrice,
-        marginUsedUsd: Number(margin.toFixed(2)),
+        marginUsedUsd: Number(adjustedMargin.toFixed(2)),
         feesPaidUsd: Number((next.feesPaidUsd + fee).toFixed(4)),
         realizedPnlUsd: Number((next.realizedPnlUsd - fee).toFixed(4)),
-        liquidationPrice: computeIsolatedLiquidationPrice(fillPrice, next.leverage, next.side),
+        liquidationPrice: computeIsolatedLiquidationPrice(fillPrice, effectiveLev, next.side),
         peakFavorablePrice: isLong
           ? Math.max(fillPrice, livePrice)
           : Math.min(fillPrice, livePrice),
@@ -386,8 +390,8 @@ export function evaluatePaperAccountWithPrices(
       const grossPnl = isLong
         ? (livePrice - next.entryPrice) * next.remainingQuantity
         : (next.entryPrice - livePrice) * next.remainingQuantity;
-      const netPnl = grossPnl - exitFee;
-      balanceUsd = Number((balanceUsd + next.marginUsedUsd + netPnl).toFixed(4));
+      const netPnl = Math.max(-next.marginUsedUsd, grossPnl - exitFee);
+      balanceUsd = Number(Math.max(0, balanceUsd + next.marginUsedUsd + netPnl).toFixed(4));
       changed = true;
 
       next = {
@@ -426,9 +430,9 @@ export function evaluatePaperAccountWithPrices(
         const grossPnl = isLong
           ? (livePrice - next.entryPrice) * closeQty
           : (next.entryPrice - livePrice) * closeQty;
-        const netPnl = grossPnl - exitFee;
         const freedMargin = Number((next.marginUsedUsd * 0.5).toFixed(2));
-        balanceUsd = Number((balanceUsd + freedMargin + netPnl).toFixed(4));
+        const netPnl = Math.max(-freedMargin, grossPnl - exitFee);
+        balanceUsd = Number(Math.max(0, balanceUsd + freedMargin + netPnl).toFixed(4));
 
         const beSl = isLong ? next.entryPrice * 1.0005 : next.entryPrice * 0.9995;
         const movedSl =
@@ -469,8 +473,8 @@ export function evaluatePaperAccountWithPrices(
       const grossPnl = isLong
         ? (livePrice - next.entryPrice) * next.remainingQuantity
         : (next.entryPrice - livePrice) * next.remainingQuantity;
-      const netPnl = grossPnl - exitFee;
-      balanceUsd = Number((balanceUsd + next.marginUsedUsd + netPnl).toFixed(4));
+      const netPnl = Math.max(-next.marginUsedUsd, grossPnl - exitFee);
+      balanceUsd = Number(Math.max(0, balanceUsd + next.marginUsedUsd + netPnl).toFixed(4));
       changed = true;
 
       next = {
@@ -571,8 +575,8 @@ export function closeOrCancelPaperOrderPure(
   const grossPnl = isLong
     ? (execPrice - target.entryPrice) * target.remainingQuantity
     : (target.entryPrice - execPrice) * target.remainingQuantity;
-  const netPnl = grossPnl - exitFee;
-  balanceUsd = Number((balanceUsd + target.marginUsedUsd + netPnl).toFixed(2));
+  const netPnl = Math.max(-target.marginUsedUsd, grossPnl - exitFee);
+  balanceUsd = Number(Math.max(0, balanceUsd + target.marginUsedUsd + netPnl).toFixed(2));
 
   const riskPerUnit = Math.max(1e-9, Math.abs(target.entryPrice - target.originalStopLoss));
   const move = isLong ? execPrice - target.entryPrice : target.entryPrice - execPrice;

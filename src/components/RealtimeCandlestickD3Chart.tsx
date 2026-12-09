@@ -27,6 +27,7 @@ import { useOnlineStatus, usePageVisibility } from '../hooks/usePWAInstall';
 import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe, humanizeApiErrorMessage } from '../utils/api';
 import { formatPct, formatPrice } from '../utils/format';
+import { getSafeSvgPointerPos } from '../utils/svgPointer';
 import { PriceFlashValue } from './PriceFlashValue';
 import { CoinSearchPicker } from './CoinSearchPicker';
 
@@ -107,11 +108,13 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
   const lastRetryAtRef = useRef<number>(0);
 
   const hasCandlesRef = useRef(false);
+  const requestSeqRef = useRef(0);
   useEffect(() => {
     hasCandlesRef.current = rawCandles.length > 0;
   }, [rawCandles.length]);
 
   const loadKlines = useCallback(async (sym: string, tf: Timeframe, silent = false) => {
+    const reqId = ++requestSeqRef.current;
     if (!silent && !hasCandlesRef.current) setLoading(true);
     setError(null);
     try {
@@ -120,15 +123,19 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
         undefined,
         'Không thể tải dữ liệu biểu đồ nến thời gian thực'
       );
+      if (reqId !== requestSeqRef.current) return;
       setRawCandles(res.candles || []);
       setQuality(res.quality || null);
     } catch (err) {
+      if (reqId !== requestSeqRef.current) return;
       if (!hasCandlesRef.current) {
         const msg = err instanceof Error ? err.message : 'Lỗi kết nối dữ liệu nến';
         setError(humanizeApiErrorMessage(msg, 0, 'Không thể tải dữ liệu biểu đồ nến'));
       }
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -159,6 +166,7 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
       setChartWidth(next);
     };
     updateWidth();
+    if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(updateWidth);
     ro.observe(el);
     return () => ro.disconnect();
@@ -789,20 +797,24 @@ export const RealtimeCandlestickD3Chart: React.FC<RealtimeCandlestickD3ChartProp
       });
     };
 
+    const handleSafePointerEvent = function (
+      this: SVGRectElement,
+      event: MouseEvent | TouchEvent | PointerEvent
+    ) {
+      const pos = getSafeSvgPointerPos(event, this, innerW);
+      if (!pos) return;
+      handlePointerMove(pos[0]);
+    };
+
     root
       .append('rect')
       .attr('width', innerW)
       .attr('height', innerH)
       .attr('fill', 'transparent')
       .style('cursor', 'crosshair')
-      .on('mousemove', function (event: MouseEvent) {
-        const [mx] = d3.pointer(event, this);
-        handlePointerMove(mx);
-      })
-      .on('touchmove', function (event: TouchEvent) {
-        const [mx] = d3.pointer(event, this);
-        handlePointerMove(mx);
-      })
+      .on('mousemove', handleSafePointerEvent)
+      .on('touchstart', handleSafePointerEvent, { passive: true })
+      .on('touchmove', handleSafePointerEvent, { passive: true })
       .on('mouseleave', () => {
         crossV.style('opacity', 0);
         crossH.style('opacity', 0);

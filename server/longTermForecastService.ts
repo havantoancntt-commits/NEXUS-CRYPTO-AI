@@ -1,8 +1,10 @@
 import {
+  applyLivePriceToLongTermRegression,
   buildLongTermRegressionForecast,
   LongTermHorizonMode,
   LongTermRegressionForecastResult,
 } from '../src/engine/longTermRegression';
+import { getAllLiveTicks } from './liveStream';
 import { fetchKlines } from './marketService';
 
 interface CachedLongTermForecast {
@@ -22,10 +24,11 @@ export async function generateLongTermRegressionForecast(params: {
   const mode: LongTermHorizonMode = params.mode === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
   const cacheKey = `${symbol}:${mode}`;
   const now = Date.now();
+  const liveTick = getAllLiveTicks().get(symbol);
 
   const cached = longTermCache.get(cacheKey);
   if (!params.forceRefresh && cached && cached.expiresAt > now) {
-    return cached.data;
+    return applyLivePriceToLongTermRegression(cached.data, liveTick?.price);
   }
 
   let intervalUsed: '1d' | '1w' = mode === 'YEARLY' ? '1w' : '1d';
@@ -43,18 +46,25 @@ export async function generateLongTermRegressionForecast(params: {
     }
   }
 
-  const result = buildLongTermRegressionForecast({
+  const baseResult = buildLongTermRegressionForecast({
     symbol,
     mode,
     candles: klinesRes.candles,
     intervalUsed,
     source: klinesRes.quality.source,
   });
+  const result = applyLivePriceToLongTermRegression(baseResult, liveTick?.price);
 
+  const isHealthy = baseResult.historyCandlesCount >= 10 && baseResult.series.length > 0;
   longTermCache.set(cacheKey, {
-    data: result,
-    expiresAt: now + 15 * 60_000,
+    data: baseResult,
+    expiresAt: now + (isHealthy ? 15 * 60_000 : 15_000),
   });
+  if (longTermCache.size > 120) {
+    for (const [k, v] of longTermCache.entries()) {
+      if (v.expiresAt <= now) longTermCache.delete(k);
+    }
+  }
 
   return result;
 }

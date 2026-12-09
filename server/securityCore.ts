@@ -54,13 +54,65 @@ export interface KillSwitchState {
   maxTotalExposureRatio: number;
 }
 
-// Ephemeral fallback key generated per server boot if SESSION_SECRET env var is unset
+// Ephemeral fallback key generated per server boot ONLY for non-production development/tests
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
+export interface SecurityConfigAudit {
+  isProduction: boolean;
+  sessionSecretConfigured: boolean;
+  sessionSecretStrong: boolean;
+  ephemeralFallbackActive: boolean;
+  adminCredentialsConfigured: boolean;
+  warnings: string[];
+  criticalFailure: string | null;
+}
+
+export function validateSecurityConfiguration(env: NodeJS.ProcessEnv = process.env): SecurityConfigAudit {
+  const isProduction = env.NODE_ENV?.trim().toLowerCase() === 'production';
+  const configured = env.SESSION_SECRET?.trim() || '';
+  const sessionSecretConfigured = configured.length > 0;
+  const sessionSecretStrong = configured.length >= 32;
+  const ephemeralFallbackActive = configured.length < 16;
+  const adminCredentialsConfigured = Boolean(env.ADMIN_EMAIL?.trim() && env.ADMIN_PASSWORD?.trim());
+  const warnings: string[] = [];
+  let criticalFailure: string | null = null;
+
+  if (ephemeralFallbackActive) {
+    if (isProduction) {
+      criticalFailure =
+        'SESSION_SECRET must be configured with at least 32 characters in production (NODE_ENV=production). Refusing insecure ephemeral fallback.';
+    } else {
+      warnings.push(
+        'SESSION_SECRET is not set (>=32 chars recommended). Using per-boot ephemeral key for development only.'
+      );
+    }
+  } else if (!sessionSecretStrong) {
+    warnings.push('SESSION_SECRET should be at least 32 characters for institutional HMAC entropy.');
+  }
+
+  return {
+    isProduction,
+    sessionSecretConfigured,
+    sessionSecretStrong,
+    ephemeralFallbackActive,
+    adminCredentialsConfigured,
+    warnings,
+    criticalFailure,
+  };
+}
+
 function getSigningSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : EPHEMERAL_SESSION_SECRET;
+  if (configured && configured.length >= 16) {
+    return configured;
+  }
+  if (process.env.NODE_ENV?.trim().toLowerCase() === 'production') {
+    throw new Error(
+      'CRITICAL SECURITY ERROR: SESSION_SECRET env var (>= 16 chars, recommended >= 32) is required in production.'
+    );
+  }
+  return EPHEMERAL_SESSION_SECRET;
 }
 
 const SCRYPT_N = 16384;

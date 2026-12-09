@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
-import { Activity, RefreshCw, Sparkles, TrendingUp } from 'lucide-react';
+import { Activity, Gauge, RefreshCw, TrendingUp } from 'lucide-react';
 import { formatChartAxisPrice } from '../engine/candlestick';
 import {
   buildSpotOverlaySeries,
@@ -19,6 +19,7 @@ import { AppLocale } from '../i18n/translations';
 import { useLocale } from '../i18n/LocaleContext';
 import { fetchJsonSafe } from '../utils/api';
 import { formatPct, formatPrice } from '../utils/format';
+import { getSafeSvgPointerPos } from '../utils/svgPointer';
 import { PriceFlashValue } from './PriceFlashValue';
 
 interface VolatilityForecastD3ChartProps {
@@ -546,16 +547,16 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
     xAxisG.selectAll('path, line').attr('stroke', '#334155');
     xAxisG
       .selectAll('text')
-      .attr('fill', '#94A3B8')
-      .attr('font-size', '10px')
+      .attr('fill', '#CBD5E1')
+      .attr('font-size', '10.5px')
       .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace');
 
     const yAxisG = root.append('g').call(yAxis);
     yAxisG.selectAll('path, line').attr('stroke', '#334155');
     yAxisG
       .selectAll('text')
-      .attr('fill', '#94A3B8')
-      .attr('font-size', '10px')
+      .attr('fill', '#CBD5E1')
+      .attr('font-size', '10.5px')
       .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace');
 
     // Interactive hover layer (D3 bisector)
@@ -593,7 +594,9 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
       .style('cursor', 'crosshair')
       .on('mousemove', function (event: MouseEvent) {
         if (combinedPoints.length === 0) return;
-        const [mx] = d3.pointer(event, this);
+        const pos = getSafeSvgPointerPos(event, this, innerW);
+        if (!pos) return;
+        const [mx] = pos;
         const hoveredMs = xScale.invert(mx).getTime();
         const idx = bisectTime(combinedPoints, hoveredMs, 1);
         const d0 = combinedPoints[idx - 1];
@@ -943,7 +946,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
           <div className="lg:col-span-7 rounded-lg border border-stone-800/80 bg-[#0A0908] p-3">
             <div className="flex items-center gap-1.5 font-semibold text-amber-300 mb-1">
-              <Sparkles className="w-3.5 h-3.5" />
+              <Gauge className="w-3.5 h-3.5 shrink-0" />
               <span>{t('Nhận định Mô hình Dự báo', 'Forecast Model Assessment')} ({forecast.modelName})</span>
             </div>
             <p className="text-stone-300 leading-relaxed">{td(forecast.aiRationaleVi)}</p>

@@ -410,6 +410,46 @@ export const BacktestView: React.FC = () => {
             </div>
           )}
 
+          {result.assumptions && (
+            <div
+              data-testid="backtest-assumptions"
+              className="rounded-xl border border-stone-800 bg-[#12100E] p-4 text-xs space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-2">
+                <span className="font-semibold text-stone-100">
+                  {t('Minh bạch Giả định Mô phỏng & Chi phí Khớp lệnh', 'Simulation Execution & Cost Assumptions')}
+                </span>
+                <span className="font-mono text-[11px] text-emerald-400">
+                  {result.assumptions.executionFillRule} · {result.assumptions.sameBarCollisionRule}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums text-[11px]">
+                <div>
+                  <span className="text-stone-400 font-sans block">{t('Phí / Trượt giá / Spread', 'Fee / Slippage / Spread')}</span>
+                  <span className="text-stone-200">
+                    {result.assumptions.feePctPerSide}% · {result.assumptions.slippageBps}bps · {result.assumptions.spreadBps}bps
+                  </span>
+                </div>
+                <div>
+                  <span className="text-stone-400 font-sans block">{t('Mô hình Funding 8h UTC', '8h UTC Funding Model')}</span>
+                  <span className="text-amber-300">
+                    {result.assumptions.fundingMode === 'SIMULATED_CONSTANT_8H'
+                      ? `SIMULATED (${result.assumptions.fundingRatePer8hPct}% / 8h)`
+                      : 'DISABLED'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-stone-400 font-sans block">{t('Biên duy trì thanh lý (MMR)', 'Maintenance Margin Rate')}</span>
+                  <span className="text-stone-200">{result.assumptions.maintenanceMarginRatePct}%</span>
+                </div>
+                <div>
+                  <span className="text-stone-400 font-sans block">{t('Chống Look-ahead', 'Look-ahead Protection')}</span>
+                  <span className="text-emerald-400">CAUSAL (bars ≤ i · VERIFIED)</span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {(result.parameterSensitivity?.length || result.strategyComparison?.length) && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
               {result.parameterSensitivity && result.parameterSensitivity.length > 0 && (

@@ -27,6 +27,7 @@ import {
   resolveEffectiveLivePrice,
 } from '../engine/chartLiveOverlay';
 import {
+  applyLivePriceToLongTermRegression,
   ConfidenceIntervalMode,
   evaluatePriceInConfidenceInterval,
   getConfidenceIntervalBandForPoint,
@@ -196,11 +197,6 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
     void loadData(activeSymbol, mode, false);
   }, [activeSymbol, mode, loadData]);
 
-  const activeStats = useMemo(() => {
-    if (!data) return null;
-    return modelType === 'LINEAR_OLS' ? data.linearStats : data.logStats;
-  }, [data, modelType]);
-
   const liveResolution = useMemo(
     () =>
       resolveEffectiveLivePrice({
@@ -216,24 +212,31 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
   );
   const effectiveLivePrice = liveResolution.price;
 
+  const liveData = useMemo(() => {
+    if (!data) return null;
+    return applyLivePriceToLongTermRegression(data, effectiveLivePrice);
+  }, [data, effectiveLivePrice]);
+
+  const activeStats = useMemo(() => {
+    if (!liveData) return null;
+    return modelType === 'LINEAR_OLS' ? liveData.linearStats : liveData.logStats;
+  }, [liveData, modelType]);
+
   const lastHistoricalIndex = useMemo(() => {
-    if (!data) return -1;
+    if (!liveData) return -1;
     let lastIdx = -1;
-    data.series.forEach((pt, idx) => {
+    liveData.series.forEach((pt, idx) => {
       if (pt.kind === 'HISTORICAL') lastIdx = idx;
     });
     return lastIdx;
-  }, [data]);
+  }, [liveData]);
 
   const chartData = useMemo<ChartDatum[]>(() => {
-    if (!data) return [];
-    return data.series.map((pt, idx) => {
+    if (!liveData) return [];
+    return liveData.series.map((pt) => {
       const ci = getConfidenceIntervalBandForPoint(pt, modelType, ciMode);
-      const syncedPrice =
-        idx === lastHistoricalIndex && effectiveLivePrice > 0 ? effectiveLivePrice : pt.actualPrice;
       return {
         ...pt,
-        actualPrice: syncedPrice,
         activeMean: ci.mean,
         activeBand: ci.band,
         activeUpper: ci.band[1],
@@ -243,20 +246,20 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
         ciLabelVi: ci.labelVi,
       };
     });
-  }, [data, modelType, ciMode, lastHistoricalIndex, effectiveLivePrice]);
+  }, [liveData, modelType, ciMode]);
 
   const currentPoint = useMemo(() => {
-    if (!data || lastHistoricalIndex < 0) return undefined;
-    return data.series[lastHistoricalIndex];
-  }, [data, lastHistoricalIndex]);
+    if (!liveData || lastHistoricalIndex < 0) return undefined;
+    return liveData.series[lastHistoricalIndex];
+  }, [liveData, lastHistoricalIndex]);
 
   const boundaryLabel = currentPoint?.dateLabel;
 
   const currentCiStatus = useMemo(() => {
-    if (!data) return null;
-    const refPrice = effectiveLivePrice > 0 ? effectiveLivePrice : data.currentPrice;
+    if (!liveData) return null;
+    const refPrice = effectiveLivePrice > 0 ? effectiveLivePrice : liveData.currentPrice;
     return evaluatePriceInConfidenceInterval(refPrice, currentPoint, modelType, ciMode);
-  }, [data, effectiveLivePrice, currentPoint, modelType, ciMode]);
+  }, [liveData, effectiveLivePrice, currentPoint, modelType, ciMode]);
 
   const liveFairSpread = useMemo(() => {
     const fairNow = activeStats?.fairValueNow ?? 0;
@@ -280,11 +283,11 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
   }, [chartData, effectiveLivePrice]);
 
   const trendTone =
-    data?.trendClass === 'XU HƯỚNG TĂNG BỀN VỮNG'
+    liveData?.trendClass === 'XU HƯỚNG TĂNG BỀN VỮNG'
       ? 'text-emerald-400'
-      : data?.trendClass === 'XU HƯỚNG TĂNG VỪA'
+      : liveData?.trendClass === 'XU HƯỚNG TĂNG VỪA'
       ? 'text-amber-300'
-      : data?.trendClass === 'XU HƯỚNG GIẢM DÀI HẠN'
+      : liveData?.trendClass === 'XU HƯỚNG GIẢM DÀI HẠN'
       ? 'text-rose-400'
       : 'text-amber-300';
 
@@ -311,10 +314,10 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
             </h3>
           </div>
           <p className="mt-1 text-xs text-stone-400">
-            {data
+            {liveData
               ? t(
-                  `${data.source} · ${data.historyCandlesCount} nến ${data.intervalUsed === '1w' ? 'tuần' : 'ngày'} (${data.historySpanDays} ngày lịch sử) · Phóng chiếu ${mode === 'MONTHLY' ? '1 – 6 Tháng' : '1 – 2 Năm'} · HV năm ${data.volatilityStats?.annualizedVolPct ?? 0}%`,
-                  `${data.source} · ${data.historyCandlesCount} ${data.intervalUsed === '1w' ? 'weekly' : 'daily'} candles (${data.historySpanDays}d lookback) · Horizon ${mode === 'MONTHLY' ? '1 – 6 Months' : '1 – 2 Years'} · Annual HV ${data.volatilityStats?.annualizedVolPct ?? 0}%`
+                  `${liveData.source} · ${liveData.historyCandlesCount} nến ${liveData.intervalUsed === '1w' ? 'tuần' : 'ngày'} (${liveData.historySpanDays} ngày lịch sử) · Phóng chiếu ${mode === 'MONTHLY' ? '1 – 6 Tháng' : '1 – 2 Năm'} · HV năm ${liveData.volatilityStats?.annualizedVolPct ?? 0}%`,
+                  `${liveData.source} · ${liveData.historyCandlesCount} ${liveData.intervalUsed === '1w' ? 'weekly' : 'daily'} candles (${liveData.historySpanDays}d lookback) · Horizon ${mode === 'MONTHLY' ? '1 – 6 Months' : '1 – 2 Years'} · Annual HV ${liveData.volatilityStats?.annualizedVolPct ?? 0}%`
                 )
               : t(
                   'Đang nạp chuỗi dữ liệu lịch sử để tính hồi quy OLS đa khung...',
@@ -451,11 +454,11 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
         </div>
       )}
 
-      {loading && !data ? (
+      {loading && !liveData ? (
         <div className="h-[320px] rounded-xl border border-stone-800 bg-[#0A0908] animate-pulse flex items-center justify-center text-xs text-stone-400">
           {t('Đang chạy mô hình hồi quy tuyến tính dài hạn...', 'Running long-term linear regression model...')}
         </div>
-      ) : data && activeStats ? (
+      ) : liveData && activeStats ? (
         <>
           {/* 4 Regression & Confidence Interval Summary KPIs */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -468,7 +471,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                   <TrendingDown className="w-4 h-4 text-rose-400 shrink-0" />
                 )}
                 <span className={`text-xs sm:text-sm font-bold leading-snug ${trendTone}`}>
-                  {td(data.trendClass)}
+                  {td(liveData.trendClass)}
                 </span>
               </div>
               <div className="mt-0.5 text-[11px] font-mono tabular-nums text-stone-400">
@@ -489,7 +492,7 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
               <div className="text-[11px] text-stone-400">{t('Biến động Lịch sử & Dải Tin cậy', 'Historical Vol & Confidence Band')}</div>
               <div className="mt-1 text-sm sm:text-base font-bold font-mono tabular-nums text-stone-100">
-                HV {data.volatilityStats.annualizedVolPct}%/{t('năm', 'yr')} · ±{data.volatilityStats.dailyVolPct}%/{t('ngày', 'd')}
+                HV {liveData.volatilityStats.annualizedVolPct}%/{t('năm', 'yr')} · ±{liveData.volatilityStats.dailyVolPct}%/{t('ngày', 'd')}
               </div>
               <div
                 className={`mt-0.5 text-[11px] font-mono tabular-nums ${
@@ -505,16 +508,13 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
             </div>
 
             {(() => {
-              const lastMilestone = data.milestones[data.milestones.length - 1];
+              const lastMilestone = liveData.milestones[liveData.milestones.length - 1];
               const targetVal =
                 modelType === 'LINEAR_OLS'
-                  ? lastMilestone?.linearTarget ?? data.currentPrice
-                  : lastMilestone?.logTarget ?? data.currentPrice;
-              const baseRef = effectiveLivePrice > 0 ? effectiveLivePrice : data.currentPrice;
+                  ? lastMilestone?.linearTarget ?? liveData.currentPrice
+                  : lastMilestone?.logTarget ?? liveData.currentPrice;
               const deltaPct =
-                baseRef > 0
-                  ? Number((((targetVal - baseRef) / baseRef) * 100).toFixed(1))
-                  : modelType === 'LINEAR_OLS'
+                modelType === 'LINEAR_OLS'
                   ? lastMilestone?.linearChangePct ?? 0
                   : lastMilestone?.logChangePct ?? 0;
               const lastCi = lastMilestone
@@ -846,26 +846,26 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 border-t border-stone-800/80 pt-2.5 text-[11px] font-mono tabular-nums">
                 <div>
                   <span className="text-stone-500">{t('Biến động ngày:', 'Daily HV:')} </span>
-                  <span className="text-stone-200 font-semibold">±{data.volatilityStats.dailyVolPct}%</span>
+                  <span className="text-stone-200 font-semibold">±{liveData.volatilityStats.dailyVolPct}%</span>
                 </div>
                 <div>
                   <span className="text-stone-500">{t('Biến động tháng:', 'Monthly HV:')} </span>
-                  <span className="text-stone-200 font-semibold">±{data.volatilityStats.monthlyVolPct}%</span>
+                  <span className="text-stone-200 font-semibold">±{liveData.volatilityStats.monthlyVolPct}%</span>
                 </div>
                 <div>
                   <span className="text-stone-500">{t('Dải HV chuẩn:', 'Target HV Band:')} </span>
-                  <span className="text-amber-300 font-semibold">±{data.volatilityStats.recommendedCiPct}%</span>
+                  <span className="text-amber-300 font-semibold">±{liveData.volatilityStats.recommendedCiPct}%</span>
                 </div>
                 <div>
                   <span className="text-stone-500">{t('Chế độ HV:', 'HV Regime:')} </span>
-                  <span className="text-amber-300 font-semibold">{td(data.volatilityStats.hvRegimeVi)}</span>
+                  <span className="text-amber-300 font-semibold">{td(liveData.volatilityStats.hvRegimeVi)}</span>
                 </div>
               </div>
 
               <p className="text-[11px] text-stone-400 leading-relaxed">
                 {locale === 'en'
                   ? `${activeSymbol} regression (${modelType === 'LINEAR_OLS' ? 'Linear OLS' : 'Log-OLS'}) shows R² = ${activeStats.rSquared} and annualized drift CAGR of ${formatPct(activeStats.cagrPct)}, placing price ${td(currentCiStatus?.labelVi ?? 'Inside Confidence Band')}.`
-                  : data.summaryVi}
+                  : liveData.summaryVi}
               </p>
             </div>
 
@@ -879,15 +879,9 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
                   <span className="font-mono text-[11px] text-amber-300">{activeCiMeta.shortLabel}</span>
                 </div>
                 <div className="mt-2.5 space-y-2.5">
-                  {data.milestones.map((m) => {
+                  {liveData.milestones.map((m) => {
                     const target = modelType === 'LINEAR_OLS' ? m.linearTarget : m.logTarget;
-                    const basePrice = effectiveLivePrice > 0 ? effectiveLivePrice : data.currentPrice;
-                    const changePct =
-                      basePrice > 0
-                        ? Number((((target - basePrice) / basePrice) * 100).toFixed(1))
-                        : modelType === 'LINEAR_OLS'
-                        ? m.linearChangePct
-                        : m.logChangePct;
+                    const changePct = modelType === 'LINEAR_OLS' ? m.linearChangePct : m.logChangePct;
                     const ciRange = getConfidenceIntervalForMilestone(m, modelType, ciMode);
                     return (
                       <div
@@ -924,8 +918,8 @@ export const LongTermRegressionPanel: React.FC<LongTermRegressionPanelProps> = (
 
               <div className="text-[11px] text-stone-500 leading-relaxed border-t border-stone-800/80 pt-2">
                 {t(
-                  `Dải Tin cậy HV kết hợp biến động lợi suất lịch sử (${data.volatilityStats.annualizedVolPct}%/năm) và sai số hồi quy OLS, hoặc chuyển nhanh sang biên chuẩn ±5% / ±10% quanh quỹ đạo xu hướng.`,
-                  `HV Confidence Bands blend historical return dispersion (${data.volatilityStats.annualizedVolPct}%/yr) with OLS residual error, or toggle fixed ±5% / ±10% corridors around the regression trajectory.`
+                  `Dải Tin cậy HV kết hợp biến động lợi suất lịch sử (${liveData.volatilityStats.annualizedVolPct}%/năm) và sai số hồi quy OLS, hoặc chuyển nhanh sang biên chuẩn ±5% / ±10% quanh quỹ đạo xu hướng.`,
+                  `HV Confidence Bands blend historical return dispersion (${liveData.volatilityStats.annualizedVolPct}%/yr) with OLS residual error, or toggle fixed ±5% / ±10% corridors around the regression trajectory.`
                 )}
               </div>
             </div>

@@ -362,3 +362,20 @@ export function mergeAiVolatilityAdjustments(
     forecastSeries: mergedForecast,
   };
 }
+
+export function applyLivePriceToVolatilityForecast(
+  forecast: VolatilityForecastResult,
+  livePrice: number | null | undefined
+): VolatilityForecastResult {
+  if (typeof livePrice !== 'number' || !Number.isFinite(livePrice) || livePrice <= 0) {
+    return forecast;
+  }
+  const historicalSeries = forecast.historicalSeries.map((pt, idx) =>
+    idx === forecast.historicalSeries.length - 1 ? { ...pt, price: livePrice } : pt
+  );
+  return {
+    ...forecast,
+    currentPrice: livePrice,
+    historicalSeries,
+  };
+}

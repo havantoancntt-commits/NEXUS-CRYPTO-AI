@@ -5463,6 +5463,107 @@ test('Priority 7: Volume Profile refuses synthetic volume on zero-volume candles
   assert.ok(shortTech.notReadyIndicators?.includes('volumeProfile'));
 });
 
+test('PaperTrading keeps isolated margin and free balance non-negative on full-margin limit fill and extreme gap SL', () => {
+  const initialBalance = 1000;
+  const created = createPaperOrder(
+    {
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      orderType: 'LIMIT',
+      leverage: 10,
+      quantity: 0.1,
+      liveMarketPrice: 102000,
+      limitPrice: 100000, // reserves exact 1000 margin -> free balance = 0
+      stopLoss: 95000,
+      takeProfit2: 110000,
+    },
+    initialBalance
+  );
+  assert.ok(created.order);
+  assert.equal(created.order!.status, 'PENDING');
+  assert.equal(created.marginReservedUsd, 1000);
+  assert.equal(created.feePaidUsd, 0);
+
+  const pendingState = {
+    balanceUsd: Number((initialBalance - created.marginReservedUsd).toFixed(2)),
+    initialBalanceUsd: initialBalance,
+    orders: [created.order!],
+  };
+
+  // Trigger limit fill at 100000: maker fee must NOT push free balanceUsd below 0
+  const filledEval = evaluatePaperAccountWithPrices(pendingState, { BTCUSDT: 100000 }, 1_700_000_001_000);
+  assert.equal(filledEval.account.orders[0].status, 'OPEN');
+  assert.ok(filledEval.account.balanceUsd >= 0, `Expected non-negative balance after limit fill, got ${filledEval.account.balanceUsd}`);
+  assert.ok(filledEval.account.orders[0].marginUsedUsd > 0);
+
+  // Trigger extreme gap through stop loss below liquidation edge (1x spot-like or SL exit clamp)
+  const lowLevOrder = {
+    ...filledEval.account.orders[0],
+    leverage: 1,
+    liquidationPrice: 0,
+    stopLoss: 95000,
+    marginUsedUsd: 1000,
+  };
+  const gapSlEval = evaluatePaperAccountWithPrices(
+    { ...filledEval.account, orders: [lowLevOrder] },
+    { BTCUSDT: 10000 }, // catastrophic 90% gap on 1x
+    1_700_000_002_000
+  );
+  assert.equal(gapSlEval.account.orders[0].status, 'CLOSED_SL');
+  assert.ok(gapSlEval.account.balanceUsd >= 0, `Expected balance >= 0 on isolated SL gap, got ${gapSlEval.account.balanceUsd}`);
+  assert.ok(gapSlEval.account.orders[0].realizedPnlUsd >= -1010);
+});
+
+test('Backtest Sortino ratio uses MAR=0 downside semi-deviation across all trades without over-penalizing high win rates', () => {
+  // Construct synthetic trending candles with shallow pullbacks so Sharpe & Sortino remain finite & consistent
+  let price = 30000;
+  const candles: OHLCV[] = Array.from({ length: 240 }, (_, i) => {
+    const wave = Math.sin(i * 0.42) * 380 + 95;
+    const open = price;
+    const close = Math.max(5000, open + wave);
+    const high = Math.max(open, close) + 180;
+    const low = Math.min(open, close) - 160;
+    price = close;
+    return {
+      time: 1_700_000_000_000 + i * 3_600_000,
+      open,
+      high,
+      low,
+      close,
+      volume: 1400 + (i % 7) * 150,
+    };
+  });
+
+  const res = runBacktest(candles, {
+    symbol: 'BTCUSDT',
+    strategy: 'Multi-Timeframe Confluence',
+    timeframe: '1h',
+    initialCapital: 10000,
+    feePct: 0.04,
+    slippageBps: 4,
+    fundingRatePer8hPct: 0,
+    riskPerTradePct: 1.5,
+    stopLossAtrMult: 1.4,
+    takeProfitRR: 2.0,
+    allowShort: false,
+  });
+
+  assert.ok(Number.isFinite(res.sharpeRatio));
+  assert.ok(Number.isFinite(res.sortinoRatio));
+  if (res.totalTrades >= 3 && res.totalReturnPct > 0) {
+    assert.ok(
+      res.sortinoRatio >= res.sharpeRatio,
+      `Expected Sortino (${res.sortinoRatio}) >= Sharpe (${res.sharpeRatio}) on positive-skew trend`
+    );
+  }
+  assert.ok(res.assumptions);
+  assert.equal(res.assumptions.sameBarCollisionRule, 'CONSERVATIVE_SL_FIRST');
+  assert.equal(res.assumptions.executionFillRule, 'NEXT_BAR_OPEN_WITH_COST');
+  assert.equal(res.assumptions.lookAheadProtection, true);
+});
+
+
+
 
 
 

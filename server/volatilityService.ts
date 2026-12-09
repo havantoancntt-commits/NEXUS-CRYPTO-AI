@@ -1,5 +1,7 @@
 import { Type } from '@google/genai';
+import { applyLiveTickToCandles } from '../src/engine/candlestick';
 import {
+  applyLivePriceToVolatilityForecast,
   buildQuantVolatilityForecast,
   mergeAiVolatilityAdjustments,
 } from '../src/engine/volatilityForecast';
@@ -15,6 +17,7 @@ import {
   VolatilityForecastRegime,
   VolatilityForecastResult,
 } from '../src/engine/types';
+import { getAllLiveTicks } from './liveStream';
 import {
   fetchAllTickers,
   fetchKlines,
@@ -40,9 +43,10 @@ export async function generateVolatilityForecast24h(
 ): Promise<VolatilityForecastResult> {
   const symbol = rawSymbol.toUpperCase().trim() || 'BTCUSDT';
   const now = Date.now();
+  const liveTick = getAllLiveTicks().get(symbol);
   const cached = forecastCache.get(symbol);
   if (!forceRefresh && cached && cached.expiresAt > now) {
-    return cached.data;
+    return applyLivePriceToVolatilityForecast(cached.data, liveTick?.price);
   }
 
   let candlesResult: Awaited<ReturnType<typeof fetchKlines>>;
@@ -55,15 +59,22 @@ export async function generateVolatilityForecast24h(
     ]);
   } catch (marketErr) {
     if (cached) {
-      return cached.data;
+      return applyLivePriceToVolatilityForecast(cached.data, liveTick?.price);
     }
     throw marketErr;
   }
 
-  const { candles, quality } = candlesResult;
+  const { quality } = candlesResult;
   const { tickers } = tickersResult;
 
   const ticker = tickers.find((t) => t.symbol === symbol);
+  const liveSpotPrice =
+    liveTick && liveTick.price > 0 ? liveTick.price : ticker?.price && ticker.price > 0 ? ticker.price : undefined;
+  const candles =
+    liveSpotPrice && candlesResult.candles.length > 0
+      ? applyLiveTickToCandles(candlesResult.candles, liveSpotPrice, '1h')
+      : candlesResult.candles;
+
   const baseline = buildQuantVolatilityForecast(
     symbol,
     candles,

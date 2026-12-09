@@ -48,6 +48,7 @@ import {
   safeParseAiJson,
   sanitizeAiString,
   sanitizeAiStringArray,
+  withPromiseTimeout,
 } from './geminiHelper';
 
 function buildDeterministicAgentReports(params: {
@@ -666,7 +667,14 @@ export async function runMultiAgentAnalysis(params: {
 
   let macroGroundingSummary: string | null = null;
   if (ai && dataQuality.status !== 'ERROR') {
-    const macroCtx = await fetchGroundedMacroContext(ai, ticker.baseAsset);
+    const macroCtx = await withPromiseTimeout(
+      fetchGroundedMacroContext(ai, ticker.baseAsset),
+      12_500,
+      'MacroGrounding'
+    ).catch((err) => {
+      console.warn('[AgentsOrchestrator] Isolated macro grounding fallback:', formatGeminiErrorVi(err));
+      return { summary: null, sources: [] as GroundingCitation[] };
+    });
     macroGroundingSummary = macroCtx.summary;
     groundingSources = macroCtx.sources;
     if (macroGroundingSummary) {
@@ -699,6 +707,14 @@ export async function runMultiAgentAnalysis(params: {
   const contextPayload = {
     symbol: ticker.symbol,
     timeframe: params.timeframe,
+    dataProvenance: {
+      source: dataQuality.source,
+      marketType: ticker.marketType ?? 'SPOT',
+      sourceTimestamp: ticker.sourceTimestamp ?? dataQuality.fetchedAt,
+      receivedAt: ticker.receiveTimestamp ?? Date.now(),
+      isStale: dataQuality.isStale,
+      qualityStatus: dataQuality.status,
+    },
     price: ticker.price,
     change24hPct: ticker.priceChange24hPct,
     volume24hUsd: Math.round(ticker.volume24hQuote),
@@ -843,9 +859,16 @@ export async function runMultiAgentAnalysis(params: {
     });
 
     try {
-      // Run zero-token calibrated decision classification in parallel with context preparation
-      decisionGate = await evaluateCalibratedDecisionGate(contextPayload);
-      if (decisionGate.available) {
+      // Run zero-token calibrated decision classification with bounded timeout & isolated failure handling
+      decisionGate = await withPromiseTimeout(
+        evaluateCalibratedDecisionGate(contextPayload),
+        10_000,
+        'CalibratedDecisionGate'
+      ).catch((err) => {
+        console.warn('[AgentsOrchestrator] Isolated decision gate fallback:', formatGeminiErrorVi(err));
+        return undefined;
+      });
+      if (decisionGate?.available) {
         params.onProgress?.({
           phase: 'decision_gate',
           stepNumber: 3,
@@ -1100,20 +1123,21 @@ QUY TẮC BẮT BUỘC:
     aiStatusMessage = 'Dữ liệu thị trường đang lỗi — tạm dừng tổng hợp AI.';
   }
 
-  // Synchronize all supervisory/synthesis agent stances with the final post-AI/RiskGate signal
+  // Synchronize all supervisory/synthesis agent stances and final consensus vote counts
+  // with the final post-AI/RiskGate signal regardless of whether Gemini or Local Quant ran.
   const reconciledReports = reconcileAgentReportsWithSignal(baseReports, finalSignal);
-  if (aiEngine === 'LOCAL_QUANT_FALLBACK') {
-    const syncedVotes = normalizeAgentVoteCounts({
-      finalDirection: finalSignal.direction,
-      riskGateVerdict: finalSignal.riskGateVerdict,
-      reports: reconciledReports,
-    });
-    finalSignal = {
-      ...finalSignal,
-      agreeingAgents: syncedVotes.agreeingAgents,
-      opposingAgents: syncedVotes.opposingAgents,
-    };
-  }
+  const syncedVotes = normalizeAgentVoteCounts({
+    finalDirection: finalSignal.direction,
+    riskGateVerdict: finalSignal.riskGateVerdict,
+    aiAgreeingAgents: aiEngine === 'GEMINI_MULTI_AGENT' ? finalSignal.agreeingAgents : undefined,
+    aiOpposingAgents: aiEngine === 'GEMINI_MULTI_AGENT' ? finalSignal.opposingAgents : undefined,
+    reports: reconciledReports,
+  });
+  finalSignal = {
+    ...finalSignal,
+    agreeingAgents: syncedVotes.agreeingAgents,
+    opposingAgents: syncedVotes.opposingAgents,
+  };
 
   // Ensure full 7-round debate structure is populated from reconciled deterministic agent outputs if fallback or abbreviated
   if (rounds.length === 0) {

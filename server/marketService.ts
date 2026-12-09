@@ -145,29 +145,210 @@ async function fetchWithSWR<T>(
   return { entry: fresh, fromCache: false, staleHit: false };
 }
 
+export interface VenueCircuitState {
+  venueHost: string;
+  consecutiveFailures: number;
+  circuitOpen: boolean;
+  openUntil: number;
+  rateLimitedUntil: number;
+  lastError: string | null;
+  totalRequests: number;
+  totalRetries: number;
+  totalTrips: number;
+}
+
+export function parseRetryAfterMs(headerVal: string | null, now = Date.now()): number | null {
+  if (!headerVal) return null;
+  const trimmed = headerVal.trim();
+  if (!trimmed) return null;
+  const numericSec = Number(trimmed);
+  if (Number.isFinite(numericSec) && numericSec >= 0) {
+    return Math.min(120_000, Math.round(numericSec * 1000));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(120_000, Math.max(0, dateMs - now));
+  }
+  return null;
+}
+
+export class ExchangeRestResilienceManager {
+  private readonly states = new Map<string, VenueCircuitState>();
+  private readonly failureThreshold: number;
+  private readonly openDurationMs: number;
+  private readonly halfOpenProbing = new Set<string>();
+
+  constructor(failureThreshold = 4, openDurationMs = 25_000) {
+    this.failureThreshold = Math.max(2, failureThreshold);
+    this.openDurationMs = Math.max(1000, openDurationMs);
+  }
+
+  private getOrCreate(host: string): VenueCircuitState {
+    const existing = this.states.get(host);
+    if (existing) return existing;
+    const created: VenueCircuitState = {
+      venueHost: host,
+      consecutiveFailures: 0,
+      circuitOpen: false,
+      openUntil: 0,
+      rateLimitedUntil: 0,
+      lastError: null,
+      totalRequests: 0,
+      totalRetries: 0,
+      totalTrips: 0,
+    };
+    this.states.set(host, created);
+    return created;
+  }
+
+  public canAttempt(host: string, now = Date.now()): { allowed: boolean; reason?: string; halfOpenProbe?: boolean } {
+    const st = this.getOrCreate(host);
+    if (st.rateLimitedUntil > now) {
+      const waitSec = Math.ceil((st.rateLimitedUntil - now) / 1000);
+      return { allowed: false, reason: `${host} rate-limit cooldown (${waitSec}s remaining)` };
+    }
+    if (st.circuitOpen) {
+      if (now < st.openUntil) {
+        const waitSec = Math.ceil((st.openUntil - now) / 1000);
+        return { allowed: false, reason: `${host} circuit breaker open (${waitSec}s remaining)` };
+      }
+      // Cooldown elapsed: allow a single HALF-OPEN probe
+      if (this.halfOpenProbing.has(host)) {
+        return { allowed: false, reason: `${host} half-open probe already in progress` };
+      }
+      this.halfOpenProbing.add(host);
+      return { allowed: true, halfOpenProbe: true };
+    }
+    return { allowed: true };
+  }
+
+  public recordSuccess(host: string): void {
+    const st = this.getOrCreate(host);
+    this.halfOpenProbing.delete(host);
+    st.consecutiveFailures = 0;
+    st.circuitOpen = false;
+    st.openUntil = 0;
+    st.lastError = null;
+  }
+
+  public recordFailure(
+    host: string,
+    errorMessage: string,
+    opts?: { status?: number; retryAfterHeader?: string | null; now?: number }
+  ): void {
+    const now = opts?.now ?? Date.now();
+    const st = this.getOrCreate(host);
+    this.halfOpenProbing.delete(host);
+    st.lastError = errorMessage;
+
+    if (opts?.status === 429 || opts?.status === 418) {
+      const retryMs = parseRetryAfterMs(opts.retryAfterHeader ?? null, now) ?? 12_000;
+      st.rateLimitedUntil = Math.max(st.rateLimitedUntil, now + Math.max(2000, retryMs));
+      st.consecutiveFailures += 1;
+      return;
+    }
+
+    st.consecutiveFailures += 1;
+    if (st.consecutiveFailures >= this.failureThreshold) {
+      st.circuitOpen = true;
+      st.openUntil = now + this.openDurationMs;
+      st.totalTrips += 1;
+    }
+  }
+
+  public markRequestAttempt(host: string, isRetry = false): void {
+    const st = this.getOrCreate(host);
+    st.totalRequests += 1;
+    if (isRetry) st.totalRetries += 1;
+  }
+
+  public getSnapshot(): VenueCircuitState[] {
+    return Array.from(this.states.values()).map((s) => ({ ...s }));
+  }
+
+  public reset(): void {
+    this.states.clear();
+    this.halfOpenProbing.clear();
+  }
+}
+
+export const exchangeRestResilience = new ExchangeRestResilienceManager(4, 25_000);
+
+export function getExchangeRestResilienceSnapshot(): VenueCircuitState[] {
+  return exchangeRestResilience.getSnapshot();
+}
+
+async function sleepBackoffMs(attempt: number): Promise<void> {
+  const base = 110 * Math.pow(2, attempt);
+  const jitter = Math.floor(Math.random() * 65);
+  await new Promise((resolve) => setTimeout(resolve, base + jitter));
+}
+
 async function fetchJsonWithTimeout<T>(
   url: string,
-  timeoutMs = 4500
+  timeoutMs = 4500,
+  maxRetries = 1
 ): Promise<{ data: T; latencyMs: number }> {
-  const start = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'NexusCryptoIntel/2.0',
-        Accept: 'application/json',
-      },
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} từ ${new URL(url).hostname}`);
-    }
-    const data = (await res.json()) as T;
-    return { data, latencyMs: Date.now() - start };
-  } finally {
-    clearTimeout(timer);
+  const host = new URL(url).hostname;
+  const gate = exchangeRestResilience.canAttempt(host);
+  if (!gate.allowed) {
+    throw new Error(gate.reason || `Circuit open for ${host}`);
   }
+
+  const start = Date.now();
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    exchangeRestResilience.markRequestAttempt(host, attempt > 0);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'NexusCryptoIntel/2.0',
+          Accept: 'application/json',
+        },
+      });
+      if (!res.ok) {
+        const retryAfter = res.headers.get('retry-after');
+        const msg = `HTTP ${res.status} từ ${host}`;
+        if (res.status === 429 || res.status === 418) {
+          exchangeRestResilience.recordFailure(host, msg, {
+            status: res.status,
+            retryAfterHeader: retryAfter,
+          });
+          throw new Error(msg);
+        }
+        const retryable = res.status >= 500 || res.status === 408;
+        if (retryable && attempt < maxRetries) {
+          lastError = new Error(msg);
+          await sleepBackoffMs(attempt);
+          continue;
+        }
+        throw new Error(msg);
+      }
+      const data = (await res.json()) as T;
+      exchangeRestResilience.recordSuccess(host);
+      return { data, latencyMs: Date.now() - start };
+    } catch (err) {
+      lastError = err;
+      const errMsg = err instanceof Error ? err.message : `Request error (${host})`;
+      const isHttpRateLimit = errMsg.startsWith('HTTP 429') || errMsg.startsWith('HTTP 418');
+      if (isHttpRateLimit) {
+        throw err;
+      }
+      const isClientHttp = /^HTTP 4\d\d\s/.test(errMsg);
+      if (!isClientHttp && attempt < maxRetries) {
+        await sleepBackoffMs(attempt);
+        continue;
+      }
+      exchangeRestResilience.recordFailure(host, errMsg);
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(`Upstream ${host} unavailable`);
 }
 
 const BINANCE_SPOT_HOSTS = [
@@ -258,6 +439,16 @@ export function buildDataQuality(
     isIntegrityVerified: classified.isIntegrityVerified && (meta?.isIntegrityVerified ?? true),
     candleConfirmationStatus: meta?.candleConfirmationStatus,
     warnings,
+    provenance: meta?.provenance ?? {
+      source,
+      marketType: source.toLowerCase().includes('perp') || source.toLowerCase().includes('futures')
+        ? 'FUTURES_PERP'
+        : 'SPOT',
+      timestamp: fetchedAt,
+      receivedAt: Date.now(),
+      isStale: classified.isStale,
+      qualityStatus: classified.legacyStatus,
+    },
     consensusExchanges: meta?.consensusExchanges,
     crossExchangeSpreadBps: meta?.crossExchangeSpreadBps,
     outlierSymbols: meta?.outlierSymbols,
@@ -1499,9 +1690,12 @@ export async function buildScannerAndOverview() {
       if (idx < klineTop.length && klineResults[idx].status === 'fulfilled') {
         const candles = klineResults[idx].value.candles;
         rowCandles = candles;
-        if (candles.length >= 25) {
-          const tech = analyzeTechnicals(candles, '1h');
-          const rowQuant = analyzeQuantMetrics(candles, '1h', btcKlinesRes.candles);
+        const rowSplit = splitClosedAndLiveCandle(candles, '1h');
+        const analysisCandles =
+          rowSplit.analysisCandles.length >= 25 ? rowSplit.analysisCandles : candles;
+        if (analysisCandles.length >= 25) {
+          const tech = analyzeTechnicals(analysisCandles, '1h');
+          const rowQuant = analyzeQuantMetrics(analysisCandles, '1h', btcAnalysisCandles);
           const volStat = computeCoinPriceStdDev24h(candles, t);
           atr1hPct = Number(tech.atrPct.toFixed(2));
           priceStdDev24hPct = volStat.priceStdDevPct;

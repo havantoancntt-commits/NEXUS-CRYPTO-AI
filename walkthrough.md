@@ -1,19 +1,111 @@
 # Security Summary
 
-All verified security, data integrity, quantitative accuracy, and reliability controls implemented for **NEXUS CRYPTO AI 2.0**:
+**Reviewed Files**: 26
+**Issues Resolved**: 11
 
-- **Authentication, Password Integrity & Memory-Only Sessions**: Server-side registration (`/api/auth/register`), login (`/api/auth/login`), and first-run admin bootstrap (`/api/auth/claim-admin`) hash passwords with per-user random salts via Node `crypto.scrypt` (`server/securityCore.ts`). Bearer session tokens carry an HMAC-SHA256 signature with timing-safe verification and server-side revocation (`/api/auth/logout`), while the React client (`src/App.tsx`, `src/utils/api.ts`) retains access tokens strictly in memory with zero token or secret storage in browser persistence.
-- **Role-Based Access Control (RBAC), Immutability & Validation**: Private routes enforce `requireAuth`, per-user scoped collections in `server/storage.ts`, and `requireRole('ADMIN')` on governance controls including Emergency Kill Switch toggles and full audit logs. `cancelSignalById` enforces terminal status immutability (`SL đạt`, `TP1–TP3 đạt`, `Hết hiệu lực`, `Hủy`, `Không đủ dữ liệu`) returning `409 Conflict` when cancellation is attempted on finalized records. `/api/backtest` enforces `Number.isFinite` and bounded parameter checks (`initialCapital >= 100`, `riskPerTradePct` 0.1–25, `spreadBps` 0–200, `leverage` 1–25) returning HTTP `400` on invalid input.
-- **CSP & Transport Hardening**: `securityHeadersMiddleware` emits `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, explicit CORS allowlists, and `Content-Security-Policy` with `'unsafe-eval'` removed from `script-src` and `frame-ancestors` compatibility preserved.
-- **Data Integrity & Quantitative Safeguards**: `src/engine/dataIntegrity.ts` validates OHLCV bars (rejecting `NaN`, non-positive prices, inverted wicks, negative volume, duplicate timestamps, and future timestamps without synthesizing gap bars), separates confirmed closed candles from intrabar live ticks (`CLOSED_CANDLE` vs `PREVIEW_ONLY`), enforces timeframe-aware freshness thresholds (`1m` 45s to `1d` 600s), and asserts Spot vs Futures separation.
-- **Deterministic Risk Gate Supremacy & Fail-Closed Execution**: Live exchange capital execution remains locked by default (`LIVE_EXECUTION_LOCKED`). Deterministic Risk Gate rules retain supremacy over AI agent overrides (opposite AI directions cannot force an unconfirmed trade; `calibratedWinProbabilityPct` remains `null` below 30 verified samples), Net vs Gross Risk/Reward explicitly deducts round-trip fees, spread, slippage, and funding drag, and Backtest models signed funding, spread/leverage liquidation, same-bar collisions, and 2000-run Monte Carlo convergence.
+### Issues Resolved
+| Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
+|---|---|---|---|---|---|---|
+| Session Revocation Persistence | `server/postgresAdapter.ts` | 249 | PostgreSQL snapshots deleted expired or `revoked = TRUE` rows, while logout and password rotation deleted sessions from memory—allowing revoked tokens to remain in PostgreSQL across restarts. | Medium | Fixed | Pruned any PostgreSQL session row not present in active `sessionsById` during snapshot saves and persisted session activity/metadata columns (`last_active_at`, `ip_prefix`, `user_agent_summary`). |
+| Multi-Tenant Alert Isolation | `server/storage.ts` | 1135 | Acknowledging, deleting, or clearing read alerts mutated shared `globalAlerts`, erasing system/market notices for other signed-in users. | Medium | Fixed | Stored acknowledged and dismissed global alert IDs inside each user's isolated `UserWorkspace`, keeping `globalAlerts` read-only across accounts. |
+| Scoped Realtime Notifications | `server.ts` | 958 | Market tick handlers ran once per connected SSE client and broadcast `privateStateDirty` to every subscriber, leaking update hints across users and multiplying tick evaluations. | Medium | Fixed | Consolidated tick evaluation into a single server-level dispatcher and computed `privateStateDirty` strictly per authenticated user's `userId`. |
+| Corrupted Workspace Balance Guard | `server/storage.ts` | 145 | Workspace normalization checked only numeric type for `paperAccount.balanceUsd` without guarding `NaN`, `Infinity`, or negative balances. | Low | Fixed | Added finite, non-negative bounds validation for `balanceUsd` and `initialBalanceUsd` in `normalizeWorkspace`. |
+| Production Session Secret Fail-Closed | `server/securityCore.ts` | 71 | Ephemeral fallback secret remained possible in production if `SESSION_SECRET` was omitted. | High | Fixed | `validateSecurityConfiguration()` refuses ephemeral fallback when `NODE_ENV=production` and throws on server boot unless `SESSION_SECRET` is configured. |
+| Concurrent Risk/Order Serialization & UTC Daily Loss | `server/storage.ts`, `server/exchangeExecutionService.ts` | 1161 | Rapid parallel order requests for the same user could race exposure checks, and daily loss used naive assumptions rather than UTC day PnL + user caps. | High | Fixed | Added `withUserExecutionLock(userId, fn)`, `computeUserDailyRiskSnapshot` strict UTC calendar-day accounting, and custom per-user limits in `evaluateExecutionPreview`. |
+| Monotonic Storage Flush Integrity | `server/storage.ts` | 364 | A single boolean flush flag could lose intermediate mutations when writes occurred during an active PostgreSQL snapshot flush. | Medium | Fixed | Replaced boolean flag with monotonic `storeRevision` / `flushedRevision` loop, deep snapshot cloning, and exponential retry + health reconnect resync. |
+| PostgreSQL TLS Certificate Validation | `server/postgresAdapter.ts`, `.env.example` | 11 | PostgreSQL connections defaulted SSL options to `rejectUnauthorized: false` without CA pinning, weakening transport authentication against active interception. | High | Fixed | Added `buildPgSslConfigFromEnv` defaulting remote TLS to `rejectUnauthorized: true` with `DATABASE_SSL_CA` / `DATABASE_SSL_CA_FILE` support; disabling verification requires explicit opt-in. |
+| Production Ephemeral Durability Guard | `server/storage.ts`, `server.ts` | 290 | Running in `NODE_ENV=production` without verified PostgreSQL connectivity silently allowed mutations to commit only to ephemeral disk JSON. | High | Fixed | Added `evaluatePersistenceWriteGuard` and HTTP `503 PERSISTENCE_UNAVAILABLE` middleware across auth, risk, execution, signal, portfolio, alert, and paper-trading mutation routes unless explicitly overridden. |
+| Full Workspace Mutation Serialization | `server.ts` | 1120 | Remaining workspace mutation routes (`portfolio`, `price-alerts`, `risk/settings`, `paper-trading/reset`, `close`, `PATCH`, and `execution/submit`) bypassed `withUserExecutionLock`. | Medium | Fixed | Wrapped every authenticated user workspace mutation in `withUserExecutionLock(userId, ...)` alongside malformed-JSON `400` handling and `X-Request-Id` tracing. |
+| Execution Lifecycle & Stale Data Gate | `server/exchangeExecutionService.ts`, `server.ts` | 48 | Execution preview tolerated `STALE` market data and lacked a strict order-state transition guard requiring exchange polling before `FILLED`. | High | Fixed | Blocked `STALE`, `ERROR`, and unverified feeds in both execution preview and `POST /api/paper-trading/order` (`HTTP 422`), and added `LiveExecutionStateMachine` enforcing `CREATED -> VALIDATED -> AUTHORIZED -> SUBMITTED -> ACKNOWLEDGED -> PARTIALLY_FILLED -> FILLED | CANCELED | REJECTED | FAILED` with idempotency and fail-closed live routing. |
+
+### Safeguards Verified
+| Area | File | How It's Protected |
+|---|---|---|
+| Credentials & Password Hashing | `server/securityCore.ts` | User passwords are salted and hashed per record with Node `crypto.scrypt` and compared using timing-safe equality checks; environment-configured admin secrets remain strictly server-side. |
+| Session Tokens & Transport | `server/securityCore.ts`, `src/utils/api.ts` | Bearer tokens use HMAC-SHA256 signatures checked against server-tracked active sessions (`sessionsById`), fail closed in production without `SESSION_SECRET`, and remain strictly in JS memory. |
+| Parameterized Database Queries | `server/postgresAdapter.ts`, `db/migrations/*.sql` | All PostgreSQL reads, upserts, risk settings, and session cleanups execute inside transactional blocks using `$1..$N` bound parameters and bounded query timeouts. |
+| Access Control & Validation | `server.ts`, `server/exchangeExecutionService.ts` | Private workspace, trading, risk settings, alert, and governance routes enforce `requireAuth`, `withUserExecutionLock`, `requireRole('ADMIN')`, sliding-window rate limiters, and strict parameter bounds. |
+| Security Headers & CSP | `server/securityCore.ts` | Emits `Content-Security-Policy` without `'unsafe-eval'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and explicit CORS allowlist handling. |
+| PostgreSQL TLS & Error Sanitization | `server/postgresAdapter.ts`, `server.ts` | Defaults SSL validation to `rejectUnauthorized: true` with optional custom CA pinning, correlates requests with `X-Request-Id`, returns `400 INVALID_JSON` on malformed payloads, and suppresses stack traces in production error responses. |
+| Safe DOM Clearing & Edge Proxy | `src/components/Workspace3D.tsx`, `cloud/workers/apiGateway.ts` | Uses `container.replaceChildren()` instead of `innerHTML` clearing in the 3D viewport and strips hop-by-hop headers with a bounded 15s upstream timeout on edge proxy routes. |
+| Offline Guardrails | `src/utils/offlineQueue.ts`, `vite.config.ts` | `vite.config.ts` enforces `NetworkOnly` on `/api/auth`, `/api/execution`, `/api/paper-trading`, `/api/risk`, and `/api/signals`; `offlineQueue` explicitly refuses `LIVE_EXECUTION`, `PAPER_ORDER`, `SIGNAL_LOCK`, and `SIGNAL_SCAN`. |
 
 ## PoC Verification
 
-- **Automated Unit & Security Test Suite (`npm test`)**: Executed `tsx --test src/engine/engine.test.ts server/security.test.ts` — **83 / 83 tests passed, 0 failed** (covering Data Integrity validation/candle splitting, genuine 200-bar `EMA200` readiness, UTC session VWAP, shifted Ichimoku, Wilson 95% CI continuation, Uncertain Regime sizing throttle, Risk Gate supremacy over opposite AI direction, Net vs Gross R:R, signed funding/liquidation/2000-run Monte Carlo backtests, Brier/LogLoss/ECE calibration metrics, `realizedNetR` lifecycle accounting, CSP omission of `'unsafe-eval'`, and terminal signal cancellation immutability).
-- **Typecheck & Production Build (`tsc --noEmit`, `compile_applet`, `npm run build`)**: Passed with `0` TypeScript errors and generated clean Vite + PWA production bundles (`dist/sw.js`, `dist/manifest.webmanifest`).
-- **Live Browser & Visual Verification (Headless Chromium via `playwright-cli`, `1440×900`)**:
-  - Verified landing Overview dashboard with live multi-exchange feeds (`WS: ONLINE`, `SSE: LIVE`, `Sources: 10/10`) and **0 browser console errors**.
-  - Verified `Signals` → `AI Performance` (`empirical-calibration-card` rendering Brier Score, Log Loss, ECE %, Profit Factor, Expectancy R, Recovery Factor, and 5-bin reliability table alongside settled MFE/MAE & Confidence Recharts graphs).
-  - Verified `Signals` → `Backtest Engine` parameter form (`Spread (bps)` and `Leverage (x)` fields rendered without overflow, RBAC modal enforced on unauthenticated execution).
-  - Verified English bilingual `Coin Deep Analysis` (`CLOSED CANDLE`, `Net R:R (post-cost)` vs `Gross` + `Cost %`, `EMA (200)`, `Stoch %K/%D · MFI(14)`, `Volume Profile POC`, and `Wilson 95% CI`).
+### PostgreSQL Session Pruning Across Logout & Password Rotation
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Stale Session Persistence Across Snapshot Sync |
+| Impact | Medium |
+| Affected File | `server/postgresAdapter.ts:249` |
+| Test Scenario | User logs out or rotates password (`revokeSession` removes `ses-revoke` from `sessionsById`), triggering `saveFullSnapshot` followed by `loadFullSnapshot`. |
+
+#### How It Was Fixed
+`saveFullSnapshot` computes active non-revoked session IDs and removes any PostgreSQL row absent from that active set (`NOT (session_id = ANY($2::text[]))`, or `DELETE FROM nexus_sessions` when empty).
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Session `ses-revoke` is removed from `sessionsById` upon logout or password change | Active map contains only `ses-keep` |
+| 2 | `saveFullSnapshot` executes parameterized `DELETE FROM nexus_sessions ... NOT (session_id = ANY($2::text[]))` | `ses-revoke` deleted from PostgreSQL |
+| 3 | Subsequent `loadFullSnapshot` restores sessions | Only `ses-keep` remains; **Fixed** |
+
+#### Conclusion
+**Fix Verified** - Revoked and logged-out sessions are deleted atomically from PostgreSQL and cannot resurrect after server restarts.
+
+### Per-User Alert Scoping & SSE Notification Isolation
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Cross-User State Mutation & Private Dirty Flag Leakage |
+| Impact | Medium |
+| Affected File | `server/storage.ts:1543`, `server.ts` |
+| Test Scenario | User A acknowledges/deletes global alert `ALT-GLOBAL-ISO-1` and triggers a paper-order fill while User B and an unauthenticated client listen on `/api/stream/market`. |
+
+#### How It Was Fixed
+Global alert acknowledgements and dismissals are tracked inside each user's private `UserWorkspace`, and SSE `privateStateDirty` flags are computed per client using `Boolean(client.userId && dirtyUserIds.has(client.userId))`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | `acknowledgeAlerts` / `deleteAlertById` updates `ws.acknowledgedGlobalAlertIds` and `ws.dismissedGlobalAlertIds` | `store.globalAlerts` stays unchanged for User B |
+| 2 | Centralized `subscribeMarketTicks` evaluator emits `changedByUserId` scoped strictly to affected user IDs | Unauthenticated and unaffected SSE clients receive `privateStateDirty: false` |
+
+#### Conclusion
+**Fix Verified** - Alert dismissal state and real-time account refresh signals remain strictly isolated to each user's workspace.
+
+### UTC Daily Loss Isolation, Production Secret Gate & Monotonic Storage Convergence
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Concurrent Order/Storage Races & Production Secret Fallback |
+| Impact | High |
+| Affected Files | `server/storage.ts`, `server/securityCore.ts`, `server/exchangeExecutionService.ts` |
+| Test Scenario | Verified via automated suites `server/storageIntegrity.test.ts`, `server/riskAndDailyLoss.test.ts`, `server/security.test.ts`, and `src/utils/offlineQueue.test.ts` (all passing under `npm test`). |
+
+#### Conclusion
+**Fix Verified** - Production boot fails closed without strong `SESSION_SECRET`, concurrent same-user trades serialize strictly, UTC daily losses isolate previous UTC days, and concurrent Postgres flushes converge without dropping intermediate mutations.
+
+### Production Hardening: PostgreSQL TLS, Fail-Closed Durability & Execution State Machine
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Permissive DB TLS, Unprotected Ephemeral Production Writes & Unverified Fill Transitions |
+| Impact | High |
+| Affected Files | `server/postgresAdapter.ts`, `server/storage.ts`, `server/exchangeExecutionService.ts`, `server.ts`, `src/engine/paperTrading.ts` |
+| Test Scenario | Executed `npm test` (162 passing tests including `server/productionHardening.test.ts`), `compile_applet`, `lint_applet`, HTTP endpoint verification, and Chromium inspection (`1440x900` & `390x844`). |
+
+#### How It Was Fixed
+- `buildPgSslConfigFromEnv` enforces `rejectUnauthorized: true` by default for non-local TLS PostgreSQL URLs and supports custom CA bundles via `DATABASE_SSL_CA` / `DATABASE_SSL_CA_FILE`.
+- `evaluatePersistenceWriteGuard` and `requireDurablePersistenceForMutation` reject durable-state mutations with HTTP `503` in `NODE_ENV=production` when PostgreSQL connectivity is unverified (unless `ALLOW_EPHEMERAL_PRODUCTION_STORAGE=true`).
+- `LiveExecutionStateMachine` enforces valid state transitions, per-user idempotency keys, `verifiedByExchangePoll` fill confirmation, and `STALE`/`ERROR` data rejection; `paperTrading.ts` recalculates effective post-fee isolated liquidation prices when maker fees reduce margin.
+
+#### Conclusion
+**Fix Verified** - Verified via 162/162 automated unit tests, clean TypeScript/Vite builds, malformed-JSON `400` and auth-gated `401` endpoint responses, and error-free desktop/mobile Chromium verification. Live remote PostgreSQL TLS and live exchange order placement remain blocked in this sandbox until `DATABASE_URL` and exchange credentials are provisioned.
+
+

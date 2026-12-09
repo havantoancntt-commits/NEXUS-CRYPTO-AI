@@ -32,8 +32,21 @@ const WorkspaceHubView = lazy(() =>
   import('./components/WorkspaceHubView').then((m) => ({ default: m.WorkspaceHubView }))
 );
 import { useLocale } from './i18n/LocaleContext';
-import { computePaperAccountSummary, PaperAccountSummary } from './engine/paperTrading';
-import { PortfolioRiskSummary } from './engine/portfolio';
+import {
+  computePaperAccountSummary,
+  evaluatePaperAccountWithPrices,
+  PaperAccountSummary,
+} from './engine/paperTrading';
+import { analyzePortfolioRisk, PortfolioRiskSummary } from './engine/portfolio';
+import { evaluateSignalsWithPrices } from './engine/signalLifecycle';
+import {
+  computeScannerAdvancingPct,
+  computeSignalPerformanceStats,
+  reconcileMonotonicPriceMap,
+  reconcileScannerRowsWithLiveState,
+  reconcileTickerWithLiveStream,
+  TickSyncMeta,
+} from './engine/liveStateSync';
 import { EarlyAlphaLiveTickOverlay } from './engine/earlyAlpha';
 import {
   AlertEvent,
@@ -88,6 +101,11 @@ import {
   subscribeCrossTabSync,
 } from './utils/syncStore';
 import { subscribeStreamLeadership } from './utils/tabLeaderSync';
+import {
+  enqueueOfflineMutation,
+  readOfflineQueue,
+  replayOfflineQueue,
+} from './utils/offlineQueue';
 import {
   useNetworkHint,
   useOnlineStatus,
@@ -184,11 +202,14 @@ export default function App() {
   const [authInfo, setAuthInfo] = useState<AuthBootstrapInfo | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const hasLoadedOnceRef = useRef(false);
+  const priceSyncMetaRef = useRef<Record<string, TickSyncMeta>>({});
+  const liveTicksMapRef = useRef<Record<string, EarlyAlphaLiveTickOverlay>>({});
 
   const isOnline = useOnlineStatus();
   const isVisible = usePageVisibility();
   const networkHint = useNetworkHint();
   const syncTelemetry = useSyncTelemetry();
+  const [offlineQueueCount, setOfflineQueueCount] = useState<number>(() => readOfflineQueue().length);
 
   useEffect(() => {
     accessTokenRef.current = accessToken;
@@ -275,15 +296,56 @@ export default function App() {
   const applyBootstrapPayload = useCallback((data: any, isCachedHydration = false) => {
     if (!data || !data.overview) return;
     const ov = data.overview;
-    setBtcTicker(ov.btcTicker || null);
-    setEthTicker(ov.ethTicker || null);
+    const now = Date.now();
+    const snapshotFetchedAtMs =
+      typeof ov.dataQuality?.fetchedAt === 'number' && Number.isFinite(ov.dataQuality.fetchedAt)
+        ? ov.dataQuality.fetchedAt
+        : isCachedHydration
+        ? 0
+        : now;
+
+    setBtcTicker((prev) =>
+      reconcileTickerWithLiveStream({
+        incomingTicker: ov.btcTicker,
+        currentTicker: prev,
+        liveTick: liveTicksMapRef.current.BTCUSDT,
+        meta: priceSyncMetaRef.current.BTCUSDT,
+        snapshotFetchedAtMs,
+        isCachedHydration,
+        nowMs: now,
+      })
+    );
+    setEthTicker((prev) =>
+      reconcileTickerWithLiveStream({
+        incomingTicker: ov.ethTicker,
+        currentTicker: prev,
+        liveTick: liveTicksMapRef.current.ETHUSDT,
+        meta: priceSyncMetaRef.current.ETHUSDT,
+        snapshotFetchedAtMs,
+        isCachedHydration,
+        nowMs: now,
+      })
+    );
     setGlobal(ov.global || null);
     setRegime(ov.regime || null);
     setDataQuality(ov.dataQuality || null);
     if (ov.earlyAlpha) setEarlyAlpha(ov.earlyAlpha);
-    setAdvancingPct(ov.advancingPct ?? 50);
     setTickersCount(ov.tickersCount ?? 0);
-    setScannerRows(ov.scannerRows || []);
+
+    const incomingRows: ScannerRow[] = Array.isArray(ov.scannerRows) ? ov.scannerRows : [];
+    setScannerRows((prevRows) => {
+      const reconciledRows = reconcileScannerRowsWithLiveState({
+        incomingRows,
+        currentRows: prevRows,
+        liveTicksMap: liveTicksMapRef.current,
+        metaMap: priceSyncMetaRef.current,
+        snapshotFetchedAtMs,
+        isCachedHydration,
+        nowMs: now,
+      });
+      setAdvancingPct(computeScannerAdvancingPct(reconciledRows, ov.advancingPct ?? 50));
+      return reconciledRows;
+    });
 
     if (Array.isArray(data.signals)) setSignals(data.signals);
     if (data.stats !== undefined) setSignalStats(data.stats || null);
@@ -292,12 +354,38 @@ export default function App() {
     if (data.macro !== undefined) {
       setMacro(data.macro || null);
     }
+
+    const rawPriceMap: Record<string, number> = {
+      ...(data.portfolio?.priceMap || {}),
+    };
+    if (ov.btcTicker?.symbol && ov.btcTicker.price > 0) {
+      rawPriceMap[ov.btcTicker.symbol] = rawPriceMap[ov.btcTicker.symbol] ?? ov.btcTicker.price;
+    }
+    if (ov.ethTicker?.symbol && ov.ethTicker.price > 0) {
+      rawPriceMap[ov.ethTicker.symbol] = rawPriceMap[ov.ethTicker.symbol] ?? ov.ethTicker.price;
+    }
+    for (const row of incomingRows) {
+      if (row?.ticker?.symbol && row.ticker.price > 0 && rawPriceMap[row.ticker.symbol] === undefined) {
+        rawPriceMap[row.ticker.symbol] = row.ticker.price;
+      }
+    }
+
     if (data.portfolio) {
       setPositions(data.portfolio.positions || []);
       setAccountEquityUsd(data.portfolio.accountEquityUsd || 10000);
-      setPriceMap(data.portfolio.priceMap || {});
       setRiskSummary(data.portfolio.riskSummary || null);
     }
+    setPriceMap((prevMap) =>
+      reconcileMonotonicPriceMap({
+        incomingPriceMap: rawPriceMap,
+        currentPriceMap: prevMap,
+        metaMap: priceSyncMetaRef.current,
+        snapshotFetchedAtMs,
+        isCachedHydration,
+        nowMs: now,
+      })
+    );
+
     if (data.paperTrading) {
       setPaperAccount(data.paperTrading.account);
       setPaperSummary(data.paperTrading.summary);
@@ -314,7 +402,7 @@ export default function App() {
       isAuthenticatedRef.current = Boolean(data.authStatus.authenticated);
       setAuthInfo(data.authStatus);
     }
-    if ((ov.tickersCount ?? 0) > 0 || (ov.scannerRows?.length ?? 0) > 0) {
+    if ((ov.tickersCount ?? 0) > 0 || incomingRows.length > 0) {
       hasLoadedOnceRef.current = true;
     }
     setBannerError(null);
@@ -339,6 +427,15 @@ export default function App() {
     ) => {
       if (ticks) {
         const now = Date.now();
+        for (const [sym, tk] of Object.entries(ticks)) {
+          if (!tk || !Number.isFinite(tk.price) || tk.price <= 0) continue;
+          priceSyncMetaRef.current[sym] = {
+            price: tk.price,
+            updatedAt: now,
+            source: 'STREAM',
+          };
+        }
+
         setLiveTicksMap((prev) => {
           const next = { ...prev };
           for (const [sym, tk] of Object.entries(ticks)) {
@@ -354,6 +451,7 @@ export default function App() {
               updatedAt: now,
             };
           }
+          liveTicksMapRef.current = next;
           return next;
         });
 
@@ -428,10 +526,10 @@ export default function App() {
                 }
           );
         }
-        setScannerRows((prev) =>
-          prev.map((row) => {
+        setScannerRows((prev) => {
+          const nextRows = prev.map((row) => {
             const tk = ticks[row.ticker.symbol];
-            if (!tk) return row;
+            if (!tk || !Number.isFinite(tk.price) || tk.price <= 0) return row;
             return {
               ...row,
               ticker: {
@@ -447,12 +545,16 @@ export default function App() {
                 venuePrices: tk.venuePrices ?? row.ticker.venuePrices,
               },
             };
-          })
-        );
+          });
+          setAdvancingPct((curr) => computeScannerAdvancingPct(nextRows, curr));
+          return nextRows;
+        });
         setPriceMap((prev) => {
           const next = { ...prev };
           for (const [sym, tk] of Object.entries(ticks)) {
-            next[sym] = tk.price;
+            if (tk && Number.isFinite(tk.price) && tk.price > 0) {
+              next[sym] = tk.price;
+            }
           }
           return next;
         });
@@ -624,15 +726,41 @@ export default function App() {
 
   // 2. Visibility + Network-Adaptive Bootstrap, Health Sync & PWA Wake-Up Scheduler
   useEffect(() => {
+    const flushSafeOfflineQueue = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const pending = readOfflineQueue();
+      if (pending.length === 0) {
+        setOfflineQueueCount(0);
+        return;
+      }
+      await replayOfflineQueue(async (item) => {
+        await fetchJsonSafe(
+          item.endpoint,
+          {
+            method: item.method,
+            headers: item.body ? { 'Content-Type': 'application/json' } : undefined,
+            body: item.body ? JSON.stringify(item.body) : undefined,
+          },
+          `Offline replay failed for ${item.kind}`
+        );
+      });
+      setOfflineQueueCount(readOfflineQueue().length);
+    };
+
     const onWakeOrOnline = () => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       resetBackendCircuitBreaker();
-      void loadAll(false);
-      void checkHealthStatus();
+      void flushSafeOfflineQueue().then(() => {
+        void loadAll(false);
+        void checkHealthStatus();
+      });
     };
     window.addEventListener('online', onWakeOrOnline);
     window.addEventListener('pageshow', onWakeOrOnline);
 
+    if (isOnline) {
+      void flushSafeOfflineQueue();
+    }
     void loadAll(false);
     const streamActive = syncTelemetry.sseConnected || syncTelemetry.directWsConnected;
     const bootstrapDelay = computeAdaptivePollMs({
@@ -937,6 +1065,15 @@ export default function App() {
     timeframe: Timeframe,
     mode: AnalysisMode
   ): Promise<DebateSession | null> => {
+    if (!isOnline) {
+      setBannerError(
+        t(
+          'Đang ngoại tuyến / dữ liệu STALE — Không thể chạy phân tích 15 AI Agents trực tiếp.',
+          'Offline / STALE mode — Live 15 AI Agents analysis requires active network connectivity.'
+        )
+      );
+      return null;
+    }
     setIsAnalyzing(true);
     setBannerError(null);
     setDebateStreamProgress({
@@ -1012,6 +1149,18 @@ export default function App() {
     if (!id || id.startsWith('ALT-EW-')) {
       ackEarlyAlert(id);
       if (id?.startsWith('ALT-EW-')) return;
+    }
+    if (!isOnline) {
+      setAlerts((prev) => prev.map((a) => (!id || a.id === id ? { ...a, acknowledged: true } : a)));
+      const queued = enqueueOfflineMutation({
+        kind: 'ALERT_ACK',
+        endpoint: '/api/alerts/ack',
+        method: 'POST',
+        body: { id },
+        dedupeKey: `ALERT_ACK:${id || 'ALL'}`,
+      });
+      setOfflineQueueCount(queued.queueLength);
+      return;
     }
     try {
       const json = await fetchJsonSafe<{ alerts?: AlertEvent[] }>(
@@ -1197,6 +1346,18 @@ export default function App() {
     id: string,
     patch: { status?: 'ACTIVE' | 'PAUSED'; pushEnabled?: boolean; repeatMode?: 'ONCE' | 'RECURRING' }
   ) => {
+    if (!isOnline) {
+      setPriceAlertRules((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+      const queued = enqueueOfflineMutation({
+        kind: 'PRICE_ALERT_TOGGLE',
+        endpoint: `/api/price-alerts/${id}`,
+        method: 'PATCH',
+        body: patch,
+        dedupeKey: `PRICE_ALERT_TOGGLE:${id}`,
+      });
+      setOfflineQueueCount(queued.queueLength);
+      return;
+    }
     try {
       const json = await fetchJsonSafe<{ rules?: PriceAlertRule[] }>(
         `/api/price-alerts/${id}`,
@@ -1287,6 +1448,37 @@ export default function App() {
   ];
 
   const latestDebate = debates[0] ?? null;
+
+  // Real-time synchronized derived views so Paper Trading, Portfolio Risk, and Signal Ledger stay live between REST polls
+  const livePaperEvaluation = useMemo(
+    () => evaluatePaperAccountWithPrices(paperAccount, priceMap),
+    [paperAccount, priceMap]
+  );
+  const livePaperSummary = useMemo(
+    () => computePaperAccountSummary(livePaperEvaluation.account),
+    [livePaperEvaluation.account]
+  );
+  const liveRiskSummary = useMemo(
+    () =>
+      positions.length > 0
+        ? analyzePortfolioRisk(positions, priceMap, accountEquityUsd)
+        : riskSummary,
+    [positions, priceMap, accountEquityUsd, riskSummary]
+  );
+  const liveSignalsEvaluation = useMemo(
+    () =>
+      signals.length > 0
+        ? evaluateSignalsWithPrices(signals, priceMap, new Set())
+        : { signals, changed: false },
+    [signals, priceMap]
+  );
+  const liveSignalStats = useMemo(
+    () =>
+      liveSignalsEvaluation.signals.length > 0
+        ? computeSignalPerformanceStats(liveSignalsEvaluation.signals)
+        : signalStats,
+    [liveSignalsEvaluation.signals, signalStats]
+  );
 
   const handleCommandAction = (action: CommandAction) => {
     if (action.type === 'coin') {
@@ -1473,6 +1665,8 @@ export default function App() {
         sseConnected={sseConnected}
         syncMode={syncTelemetry.mode}
         lastSyncedAt={syncTelemetry.lastSyncedAt}
+        offlineQueueCount={offlineQueueCount}
+        isStaleData={!isOnline || syncTelemetry.mode === 'OFFLINE' || syncTelemetry.mode === 'CACHE_HYDRATED' || Boolean(dataQuality?.isStale)}
         isChecking={checkingHealth}
         onCheckHealth={checkHealthStatus}
         onOpenDataWorkspace={() => {
@@ -1484,6 +1678,31 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="mx-auto max-w-7xl px-4 pt-5 pb-20 space-y-4">
+        {(!isOnline || syncTelemetry.mode === 'OFFLINE' || (syncTelemetry.mode === 'CACHE_HYDRATED' && Boolean(dataQuality?.isStale))) && (
+          <div
+            role="status"
+            data-testid="stale-data-banner"
+            className="rounded-xl border border-amber-500/45 bg-amber-950/35 px-4 py-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2"
+          >
+            <span>
+              {t(
+                'STALE / NGOẠI TUYẾN: Đang hiển thị ảnh chụp bộ nhớ đệm gần nhất. Khóa tín hiệu và đặt lệnh trực tiếp tạm khóa để bảo vệ an toàn.',
+                'STALE / OFFLINE CACHE: Displaying cached snapshot. Live signal locking and trade execution are paused for safety.'
+              )}
+              {offlineQueueCount > 0
+                ? t(` (${offlineQueueCount} thao tác an toàn đang chờ đồng bộ)`, ` (${offlineQueueCount} safe updates queued for sync)`)
+                : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadAll(true)}
+              className="rounded-md border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30"
+            >
+              {t('Thử đồng bộ lại', 'Retry Sync')}
+            </button>
+          </div>
+        )}
+
         {bannerError && (
           <div
             role="alert"
@@ -1547,10 +1766,12 @@ export default function App() {
                   symbol={selectedCoin}
                   livePrice={priceMap[selectedCoin]}
                   priceMap={priceMap}
+                  scannerRows={scannerRows}
                   onBack={() => setSelectedCoin(null)}
                   onRunAgentAnalysis={handleRunAgentAnalysis}
                   isAnalyzing={isAnalyzing}
                   latestDebate={latestDebate}
+                  debates={debates}
                   onOpenDebateTab={() => {
                     setSelectedCoin(null);
                     setActiveTab('agents');
@@ -1579,7 +1800,7 @@ export default function App() {
                   advancingPct={advancingPct}
                   tickersCount={tickersCount}
                   scannerRows={scannerRows}
-                  signals={signals}
+                  signals={liveSignalsEvaluation.signals}
                   debates={debates}
                   news={news}
                   macro={macro}
@@ -1613,8 +1834,8 @@ export default function App() {
                 />
               ) : activeTab === 'signals' ? (
                 <SignalsPerformanceView
-                  signals={signals}
-                  stats={signalStats}
+                  signals={liveSignalsEvaluation.signals}
+                  stats={liveSignalStats}
                   priceMap={priceMap}
                   onCancelSignal={handleCancelSignal}
                   onOpenCoin={handleOpenCoin}
@@ -1629,6 +1850,15 @@ export default function App() {
                     }
                   }}
                   onLockSignal={async (symbol, timeframe) => {
+                    if (!isOnline) {
+                      return {
+                        ok: false,
+                        message: t(
+                          'Đang ngoại tuyến / dữ liệu STALE — Khóa tín hiệu bị vô hiệu hóa để tránh sai lệch giá.',
+                          'Offline / STALE market data — Signal locking disabled for safety.'
+                        ),
+                      };
+                    }
                     try {
                       const json = await fetchJsonSafe<{
                         signal: TradingSignal;
@@ -1660,6 +1890,15 @@ export default function App() {
                     }
                   }}
                   onScanAndPublish={async (timeframe) => {
+                    if (!isOnline) {
+                      return {
+                        ok: false,
+                        message: t(
+                          'Đang ngoại tuyến / dữ liệu STALE — Không thể quét và phát hành tín hiệu mới.',
+                          'Offline / STALE market data — Live signal scan disabled.'
+                        ),
+                      };
+                    }
                     try {
                       const json = await fetchJsonSafe<{
                         added: TradingSignal[];
@@ -1715,9 +1954,9 @@ export default function App() {
                     positions={positions}
                     accountEquityUsd={accountEquityUsd}
                     priceMap={priceMap}
-                    riskSummary={riskSummary}
-                    paperAccount={paperAccount}
-                    paperSummary={paperSummary}
+                    riskSummary={liveRiskSummary}
+                    paperAccount={livePaperEvaluation.account}
+                    paperSummary={livePaperSummary}
                     scannerRows={scannerRows}
                     macro={macro}
                     paperDraft={paperDraft}

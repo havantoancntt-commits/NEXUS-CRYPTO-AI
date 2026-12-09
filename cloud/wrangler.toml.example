@@ -1,0 +1,45 @@
+# NEXUS-CRYPTO-AI — Cloudflare Workers & Pages Serverless Configuration Example
+# Copy to wrangler.toml (never commit secrets in plain text; use `wrangler secret put <NAME>`)
+
+name = "nexus-crypto-ai-edge"
+main = "cloud/workers/apiGateway.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Static Frontend Hosting (Vite + PWA dist/ assets served directly from Cloudflare Edge CDN)
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# Scheduled Cron Trigger replacing VPS background polling processes (runs every 5 minutes)
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Cloudflare KV for low-latency market overview & health caching
+# [[kv_namespaces]]
+# binding = "NEXUS_CACHE_KV"
+# id = "YOUR_KV_NAMESPACE_ID"
+
+# Cloudflare Queue for asynchronous signal/alert/audit persistence
+# [[queues.producers]]
+# queue = "nexus-events-queue"
+# binding = "NEXUS_EVENTS_QUEUE"
+# [[queues.consumers]]
+# queue = "nexus-events-queue"
+# max_batch_size = 20
+# max_batch_timeout = 5
+
+[vars]
+APP_URL = "https://nexus-crypto-ai.pages.dev"
+NEXUS_MAINTENANCE_MODE = "false"
+ENABLE_LIVE_EXCHANGE_EXECUTION = "false"
+
+# Secrets to provision via `npx wrangler secret put <NAME>`:
+# - SESSION_SECRET          (>= 32 random chars; mandatory in production)
+# - GEMINI_API_KEY          (server-side only; never exposed to browser)
+# - DATABASE_URL            (Neon / Supabase pooled PostgreSQL connection string)
+# - NEON_HTTP_SQL_ENDPOINT  (Neon Serverless HTTP SQL endpoint for zero-socket edge queries)
+# - SUPABASE_URL            (Optional if using Supabase REST instead of Neon HTTP)
+# - SUPABASE_SERVICE_ROLE_KEY
+# - ADMIN_EMAIL / ADMIN_PASSWORD / ADMIN_PASSCODE

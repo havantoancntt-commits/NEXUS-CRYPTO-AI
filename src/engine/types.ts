@@ -20,6 +20,16 @@ export interface DataSourceHealth {
   detail?: string;
 }
 
+export interface MarketDataProvenance {
+  source: string;
+  symbol?: string;
+  marketType: 'SPOT' | 'FUTURES_PERP' | 'INDEX' | 'HYBRID';
+  timestamp: number;
+  receivedAt: number;
+  isStale: boolean;
+  qualityStatus: 'LIVE' | 'STALE' | 'ERROR';
+}
+
 export interface DataQualityReport {
   source: string;
   fetchedAt: number;
@@ -52,6 +62,7 @@ export interface DataQualityReport {
   outlierSymbols?: string[];
   sourcesHealth?: DataSourceHealth[];
   streamMode?: 'WEBSOCKET_SSE' | 'REST_SWR';
+  provenance?: MarketDataProvenance;
 }
 
 export interface MarketTicker {
@@ -607,6 +618,20 @@ export interface MonteCarloRiskSummary {
   convergenceDeltaPct?: number;
 }
 
+export interface BacktestAssumptions {
+  feeModel: string;
+  feePctPerSide: number;
+  slippageBps: number;
+  spreadBps: number;
+  fundingMode: 'SIMULATED_CONSTANT_8H' | 'DISABLED';
+  fundingRatePer8hPct: number;
+  maintenanceMarginRatePct: number;
+  liquidationRule: string;
+  sameBarCollisionRule: 'CONSERVATIVE_SL_FIRST';
+  executionFillRule: 'NEXT_BAR_OPEN_WITH_COST';
+  lookAheadProtection: true;
+}
+
 export interface BacktestResult {
   config: BacktestConfig;
   candleCount: number;
@@ -639,6 +664,7 @@ export interface BacktestResult {
   equityCurve: Array<{ time: number; equity: number; drawdownPct: number }>;
   trades: BacktestTrade[];
   auditWarnings: string[];
+  assumptions?: BacktestAssumptions;
   walkForward?: WalkForwardValidation;
   monteCarlo?: MonteCarloRiskSummary;
   riskOfRuinPct?: number;
@@ -1477,3 +1503,114 @@ export interface EarlyAlphaSnapshot {
   telemetryNoteVi: string;
   telemetryNoteEn: string;
 }
+
+export type MarketTrendHorizon = '4H' | '24H' | '72H' | '7D';
+
+export type MarketTrendBias = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+
+export type MarketTrendRegimePhase =
+  | 'TREND_CONTINUATION'
+  | 'BREAKOUT_EXPANSION'
+  | 'MEAN_REVERSION'
+  | 'LIQUIDATION_SQUEEZE'
+  | 'CONSOLIDATION_RANGE';
+
+export interface TrendFactorAttribution {
+  id: string;
+  labelVi: string;
+  labelEn: string;
+  score: number; // -100 .. +100
+  weightPct: number;
+  contribution: number;
+  readingText: string;
+  status: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+}
+
+export interface TrendHorizonPoint {
+  stepIndex: number; // <= 0 for historical, >= 0 for forecast (0 = live anchor)
+  timestamp: number;
+  kind: 'HISTORICAL' | 'FORECAST';
+  price: number; // historical actual or forecast base scenario
+  emaBaseline?: number;
+  bullPrice?: number;
+  bearPrice?: number;
+  upperSigma1?: number;
+  lowerSigma1?: number;
+  upperSigma2?: number;
+  lowerSigma2?: number;
+}
+
+export interface TrendWalkForwardValidation {
+  status: 'CALIBRATED' | 'INSUFFICIENT_SAMPLE';
+  sampleCount: number;
+  hitRatePct: number | null;
+  brierScore: number | null;
+  mapePct: number | null;
+  evaluatedTimeframe: Timeframe;
+  lookaheadBars: number;
+  noteVi: string;
+  noteEn: string;
+}
+
+export interface TrendTimeframeAlignment {
+  timeframe: Timeframe;
+  trendScore: number;
+  rsi14: number;
+  adx14: number;
+  bias: MarketTrendBias;
+  candlesCount: number;
+}
+
+export interface MarketTrendPredictionResult {
+  symbol: string;
+  baseAsset: string;
+  horizon: MarketTrendHorizon;
+  anchorTimeframe: Timeframe;
+  currentPrice: number;
+  generatedAt: number;
+  liveUpdatedAt: number;
+  predictedBias: MarketTrendBias;
+  regimePhase: MarketTrendRegimePhase;
+  compositeScore: number; // -100 .. +100
+  confidenceScore: number; // 0 .. 100
+  bullProbPct: number;
+  bearProbPct: number;
+  rangeProbPct: number;
+  targetBasePrice: number;
+  targetBullPrice: number;
+  targetBearPrice: number;
+  expectedDeltaPct: number;
+  bullDeltaPct: number;
+  bearDeltaPct: number;
+  keySupport: number;
+  keyResistance: number;
+  invalidationPrice: number;
+  invalidationDistancePct: number;
+  hurstExponent: number;
+  hurstRegime: AdvancedQuantMetrics['hurstRegime'];
+  kalmanFairValue: number;
+  kalmanZScore: number;
+  signalClarityScore: number;
+  annualizedVolPct: number;
+  timeframeAlignment: TrendTimeframeAlignment[];
+  factors: TrendFactorAttribution[];
+  walkForward: TrendWalkForwardValidation;
+  catalystsVi: string[];
+  catalystsEn: string[];
+  risksVi: string[];
+  risksEn: string[];
+  summaryVi: string;
+  summaryEn: string;
+  sourceMode: 'QUANT_ENSEMBLE_LIVE' | 'AI_HYBRID_QUANT';
+  modelName: string;
+  historicalSeries: TrendHorizonPoint[];
+  forecastSeries: TrendHorizonPoint[];
+  dataQuality: {
+    source: string;
+    candlesUsed: number;
+    consensusSources: number;
+    spreadBps: number;
+    isStale: boolean;
+  };
+}
+

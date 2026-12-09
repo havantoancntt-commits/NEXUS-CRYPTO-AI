@@ -749,3 +749,91 @@ export function evaluatePriceInConfidenceInterval(
   };
 }
 
+/**
+ * Pure live-price overlay for LongTermRegressionForecastResult so cached server responses
+ * and client live WS/SSE ticks stay completely synchronized across KPI cards, chart dots,
+ * milestone % deltas, Z-scores, valuationZone, and summary text.
+ */
+export function applyLivePriceToLongTermRegression(
+  result: LongTermRegressionForecastResult,
+  livePrice: number | null | undefined
+): LongTermRegressionForecastResult {
+  if (typeof livePrice !== 'number' || !Number.isFinite(livePrice) || livePrice <= 0) {
+    return result;
+  }
+  if (!result.series || result.series.length === 0) {
+    return result;
+  }
+
+  const syncedPrice = roundPrice(livePrice);
+  let lastHistIdx = -1;
+  result.series.forEach((pt, idx) => {
+    if (pt.kind === 'HISTORICAL') lastHistIdx = idx;
+  });
+
+  const series = result.series.map((pt, idx) =>
+    idx === lastHistIdx ? { ...pt, actualPrice: syncedPrice } : pt
+  );
+
+  const linFair = result.linearStats.fairValueNow;
+  const linStd = result.linearStats.residualStdDev;
+  const linZ =
+    linStd > 0 && linFair > 0 ? Number(((syncedPrice - linFair) / linStd).toFixed(2)) : result.linearStats.residualZScore;
+
+  const logFair = result.logStats.fairValueNow;
+  const logStd = result.logStats.residualStdDev;
+  const logZ =
+    logStd > 0 && logFair > 0
+      ? Number(((Math.log(syncedPrice) - Math.log(logFair)) / logStd).toFixed(2))
+      : result.logStats.residualZScore;
+
+  const linearStats: RegressionStats = {
+    ...result.linearStats,
+    residualZScore: linZ,
+  };
+  const logStats: RegressionStats = {
+    ...result.logStats,
+    residualZScore: logZ,
+  };
+
+  const primaryZ = logStats.rSquared >= linearStats.rSquared ? logStats.residualZScore : linearStats.residualZScore;
+  const valuationZone: LongTermRegressionForecastResult['valuationZone'] =
+    primaryZ <= -1.5
+      ? 'CHIẾT KHẤU SÂU (-1.5σ)'
+      : primaryZ <= -0.45
+      ? 'DƯỚI GIÁ TRỊ HỒI QUY'
+      : primaryZ >= 1.5
+      ? 'QUÁ NÓNG (+1.5σ)'
+      : primaryZ >= 0.45
+      ? 'TRÊN GIÁ TRỊ HỒI QUY'
+      : 'CÂN BẰNG KÊNH XU HƯỚNG';
+
+  const milestones = result.milestones.map((m) => ({
+    ...m,
+    linearChangePct: syncedPrice > 0 ? Number((((m.linearTarget - syncedPrice) / syncedPrice) * 100).toFixed(1)) : m.linearChangePct,
+    logChangePct: syncedPrice > 0 ? Number((((m.logTarget - syncedPrice) / syncedPrice) * 100).toFixed(1)) : m.logChangePct,
+  }));
+
+  const fmtUsd = (v: number) =>
+    v >= 1000
+      ? `$${Math.round(v).toLocaleString('en-US')}`
+      : v >= 1
+      ? `$${v.toFixed(2)}`
+      : `$${v.toPrecision(4)}`;
+  const targetLast = milestones[milestones.length - 1];
+  const summaryVi = targetLast
+    ? `Hồi quy trên ${result.historyCandlesCount} nến ${result.intervalUsed === '1w' ? 'tuần' : 'ngày'} (${result.historySpanDays} ngày lịch sử) cho thấy ${result.symbol.replace('USDT', '')} đang ở trạng thái ${result.trendClass.toLowerCase()} (R² tuyến tính ${linearStats.rSquared}, R² Log ${logStats.rSquared}, CAGR ${logStats.cagrPct >= 0 ? '+' : ''}${logStats.cagrPct}%/năm, HV năm ${result.volatilityStats.annualizedVolPct}%). Giá hiện tại lệch ${primaryZ >= 0 ? '+' : ''}${primaryZ}σ so với đường giá trị hợp lý dài hạn (${valuationZone.toLowerCase()}); mục tiêu ${targetLast.labelVi} theo hồi quy tuyến tính đạt ${fmtUsd(targetLast.linearTarget)} (CI 68%: ${fmtUsd(targetLast.linearVolLow68)} – ${fmtUsd(targetLast.linearVolHigh68)}) và theo Log-OLS đạt ${fmtUsd(targetLast.logTarget)}.`
+    : result.summaryVi;
+
+  return {
+    ...result,
+    currentPrice: syncedPrice,
+    linearStats,
+    logStats,
+    valuationZone,
+    series,
+    milestones,
+    summaryVi,
+  };
+}
+

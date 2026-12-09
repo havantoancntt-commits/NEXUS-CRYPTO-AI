@@ -1,5 +1,7 @@
 import { Type } from '@google/genai';
+import { applyLiveTickToCandles } from '../src/engine/candlestick';
 import {
+  applyLivePriceToPriceForecast,
   buildQuantPriceForecastBaseline,
   mergeAiAgentPriceForecast,
 } from '../src/engine/priceForecast';
@@ -14,6 +16,7 @@ import {
   generateContentWithRetryFallback,
   getGeminiClient,
 } from './geminiHelper';
+import { getAllLiveTicks } from './liveStream';
 import { fetchAllTickers, fetchKlines } from './marketService';
 
 interface CachedPriceForecast {
@@ -35,10 +38,11 @@ export async function generateShortTermPriceForecast(params: {
   const horizonSteps = params.horizonSteps === 24 ? 24 : 12;
   const cacheKey = `${symbol}:${timeframe}:${horizonSteps}`;
   const now = Date.now();
+  const liveTick = getAllLiveTicks().get(symbol);
 
   const cached = priceForecastCache.get(cacheKey);
   if (!params.forceRefresh && cached && cached.expiresAt > now) {
-    return cached.data;
+    return applyLivePriceToPriceForecast(cached.data, liveTick?.price);
   }
 
   let candlesRes: Awaited<ReturnType<typeof fetchKlines>>;
@@ -61,16 +65,27 @@ export async function generateShortTermPriceForecast(params: {
       promises[2] ?? Promise.resolve(null),
     ]);
   } catch (err) {
-    if (cached) return cached.data;
+    if (cached) return applyLivePriceToPriceForecast(cached.data, liveTick?.price);
     throw err;
   }
 
-  const { candles, quality } = candlesRes;
+  const { quality } = candlesRes;
   const { tickers } = tickersRes;
   const ticker = tickers.find((t) => t.symbol === symbol);
+  const liveSpotPrice =
+    liveTick && liveTick.price > 0 ? liveTick.price : ticker?.price && ticker.price > 0 ? ticker.price : undefined;
+  const candles =
+    liveSpotPrice && candlesRes.candles.length > 0
+      ? applyLiveTickToCandles(candlesRes.candles, liveSpotPrice, timeframe)
+      : candlesRes.candles;
+  const btcLivePrice = getAllLiveTicks().get('BTCUSDT')?.price;
+  const btcCandles =
+    btcCandlesRes?.candles && btcLivePrice && btcLivePrice > 0
+      ? applyLiveTickToCandles(btcCandlesRes.candles, btcLivePrice, timeframe)
+      : btcCandlesRes?.candles;
 
   const tech = analyzeTechnicals(candles, timeframe);
-  const quant = analyzeQuantMetrics(candles, timeframe, btcCandlesRes?.candles);
+  const quant = analyzeQuantMetrics(candles, timeframe, btcCandles);
   const liquidity = analyzeLiquidityAndSMC(candles);
 
   const baseline = buildQuantPriceForecastBaseline({

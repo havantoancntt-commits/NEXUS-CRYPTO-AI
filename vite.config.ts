@@ -97,6 +97,36 @@ export default defineConfig(() => {
           ],
           runtimeCaching: [
             {
+              urlPattern: ({ url }) =>
+                url.pathname.startsWith('/api/auth') ||
+                url.pathname.startsWith('/api/portfolio') ||
+                url.pathname.startsWith('/api/paper-trading') ||
+                url.pathname.startsWith('/api/risk') ||
+                url.pathname.startsWith('/api/security') ||
+                url.pathname.startsWith('/api/execution') ||
+                url.pathname.startsWith('/api/signals') ||
+                url.pathname.startsWith('/api/price-alerts') ||
+                url.pathname.startsWith('/api/alerts') ||
+                url.pathname.startsWith('/api/stream'),
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ url, request }) =>
+                request.method === 'GET' &&
+                (url.pathname === '/api/market/overview' ||
+                  url.pathname === '/api/market/coins' ||
+                  url.pathname === '/api/market/heatmap' ||
+                  url.pathname === '/api/news' ||
+                  url.pathname === '/api/health'),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'nexus-public-market-api-v1',
+                networkTimeoutSeconds: 4,
+                expiration: { maxEntries: 32, maxAgeSeconds: 60 * 60 * 24 },
+                cacheableResponse: { statuses: [200] },
+              },
+            },
+            {
               urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
               handler: 'NetworkOnly',
             },

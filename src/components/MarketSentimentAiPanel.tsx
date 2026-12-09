@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
-import { Bot, Gauge, Newspaper, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Compass, Gauge, Newspaper, RefreshCw, ShieldAlert } from 'lucide-react';
 import { buildQuantMarketSentimentBaseline } from '../engine/marketSentiment';
 import {
   GlobalMarketOverview,
@@ -326,7 +326,7 @@ export const MarketSentimentAiPanel: React.FC<MarketSentimentAiPanelProps> = ({
           <div className="space-y-3">
             <div>
               <div className="flex items-center gap-1.5 font-semibold text-amber-300 mb-1">
-                <Bot className="w-4 h-4 shrink-0" />
+                <Compass className="w-4 h-4 shrink-0" />
                 <span>{t('Tổng hợp Tâm lý AI & Vĩ mô', 'AI Sentiment & Macro Synthesis')}</span>
               </div>
               <p className="text-stone-300 leading-relaxed">{active.aiSummaryVi}</p>

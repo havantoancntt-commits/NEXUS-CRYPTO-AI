@@ -13,7 +13,6 @@ import {
   PenLine,
   Plus,
   Ruler,
-  Sparkles,
   Trash2,
   TrendingUp,
 } from 'lucide-react';
@@ -173,6 +172,11 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   const didDragRef = useRef<boolean>(false);
   const dragStartYRef = useRef<number | null>(null);
 
+  const isMobile = containerWidth < 560;
+  const visibleCount = resolveChartVisibleCount(containerWidth, densityPreset);
+  const displayCandles = useMemo(() => candles.slice(-visibleCount), [candles, visibleCount]);
+  const hasDisplayCandles = displayCandles.length > 0;
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -185,7 +189,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [isFullscreen]);
+  }, [isFullscreen, hasDisplayCandles]);
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -210,10 +214,6 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     setTargets(sorted);
     saveStoredPriceTargets(symbol, sorted);
   };
-
-  const isMobile = containerWidth < 560;
-  const visibleCount = resolveChartVisibleCount(containerWidth, densityPreset);
-  const displayCandles = useMemo(() => candles.slice(-visibleCount), [candles, visibleCount]);
 
   const currentPrice = useMemo(() => {
     if (typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0) {
@@ -810,7 +810,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
                 className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-medium text-amber-300 hover:bg-amber-500/20 whitespace-nowrap shrink-0 min-h-[34px]"
                 title={t('Tự động gắn các vùng Hỗ trợ & Kháng cự từ chỉ báo kỹ thuật', 'Auto-plot Technical Support & Resistance levels')}
               >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <Crosshair className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('Gợi ý S/R', 'Auto S/R')}</span>
               </button>
             )}

@@ -8,6 +8,7 @@ import { normalizeTop50HeatmapCoins, RawMarketCapCoin } from '../engine/heatmap'
 import { evaluateCoinQuality } from '../engine/junkFilter';
 import { buildLongTermRegressionForecast, LongTermHorizonMode } from '../engine/longTermRegression';
 import { buildQuantMarketSentimentBaseline } from '../engine/marketSentiment';
+import { buildMarketTrendPrediction, HORIZON_SPEC } from '../engine/marketTrendPrediction';
 import { buildDeterministicNewsDigest } from '../engine/newsDigest';
 import { buildFallbackOnChainSummary } from '../engine/onChainFlow';
 import { computePaperAccountSummary } from '../engine/paperTrading';
@@ -1097,10 +1098,14 @@ export async function tryDirectMarketFallback<T>(url: string): Promise<T | null>
 
     const primaryTech = analyzeTechnicals(analysisCandles, tf);
     const higherTech = higherSplit ? analyzeTechnicals(higherSplit.analysisCandles, higherTf) : undefined;
+    const btcAnalysisCandles =
+      btcRes && btcRes.candles.length >= 25
+        ? splitClosedAndLiveCandle(btcRes.candles, tf).analysisCandles
+        : btcRes?.candles;
     const quant = analyzeQuantMetrics(
       analysisCandles,
       tf,
-      symbol === 'BTCUSDT' ? analysisCandles : btcRes?.candles
+      symbol === 'BTCUSDT' ? analysisCandles : btcAnalysisCandles
     );
     const liquidity = analyzeLiquidityAndSMC(analysisCandles);
     const cvdLiquidation = computeCvdAndLiquidationMap({
@@ -1388,6 +1393,45 @@ export async function tryDirectMarketFallback<T>(url: string): Promise<T | null>
       horizonSteps: Number.isFinite(horizonSteps) ? horizonSteps : 12,
       source: kRes.quality.source,
       isStale: kRes.quality.isStale,
+    }) as unknown as T;
+  }
+
+  if (pathname === '/api/market/trend-prediction') {
+    const rawSym = String(params.get('symbol') || 'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const symbol = rawSym.endsWith('USDT') ? rawSym : `${rawSym}USDT`;
+    const rawHor = String(params.get('horizon') || '24H').toUpperCase();
+    const horizon = (rawHor in HORIZON_SPEC ? rawHor : '24H') as keyof typeof HORIZON_SPEC;
+    const spec = HORIZON_SPEC[horizon];
+    const [{ tickers, quality }, global, kPrimary, k1h, k4h] = await Promise.all([
+      fetchDirectMultiExchangeTickers(),
+      fetchDirectGlobalOverview(),
+      fetchDirectKlines(symbol, spec.anchorTimeframe, 120),
+      spec.anchorTimeframe !== '1h' ? fetchDirectKlines(symbol, '1h', 90).catch(() => null) : Promise.resolve(null),
+      spec.anchorTimeframe !== '4h' ? fetchDirectKlines(symbol, '4h', 80).catch(() => null) : Promise.resolve(null),
+    ]);
+    const candlesByTf: Partial<Record<Timeframe, OHLCV[]>> = {
+      [spec.anchorTimeframe]: kPrimary.candles,
+    };
+    if (k1h?.candles?.length) candlesByTf['1h'] = k1h.candles;
+    if (k4h?.candles?.length) candlesByTf['4h'] = k4h.candles;
+    const ticker = tickers.find((tk) => tk.symbol === symbol) || null;
+    const btcTicker = tickers.find((tk) => tk.symbol === 'BTCUSDT') || tickers[0] || null;
+    const advancingPct =
+      tickers.length > 0
+        ? (tickers.filter((tk) => tk.priceChange24hPct > 0).length / tickers.length) * 100
+        : 50;
+
+    return buildMarketTrendPrediction({
+      symbol,
+      horizon,
+      candlesByTf,
+      livePrice: ticker?.price,
+      ticker,
+      btcTicker,
+      advancingPct,
+      global,
+      source: `${kPrimary.quality.source} · Edge Sync`,
+      isStale: kPrimary.quality.isStale || quality.isStale,
     }) as unknown as T;
   }
 
