@@ -668,6 +668,7 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
     '001_nexus_runtime_core',
     '002_session_metadata',
     '003_risk_settings_and_rate_limits',
+    '004_covering_indexes',
   ]);
   const queriesAfterFirstMig = queries.length;
   const applied2 = await adapter.runMigrations();
@@ -675,6 +676,7 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
     '001_nexus_runtime_core',
     '002_session_metadata',
     '003_risk_settings_and_rate_limits',
+    '004_covering_indexes',
   ]);
   // Second migration run must be idempotent (BEGIN + schema_migrations check + SELECT + COMMIT, no app-table DDL re-run)
   assert.equal(queries.length - queriesAfterFirstMig, 4);

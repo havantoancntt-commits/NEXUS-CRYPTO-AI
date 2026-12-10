@@ -171,6 +171,20 @@ const RUNTIME_MIGRATIONS: Array<{ version: string; description: string; sql: str
       CREATE INDEX IF NOT EXISTS idx_nexus_rate_limits_updated ON nexus_rate_limits(updated_at);
     `,
   },
+  {
+    version: '004_covering_indexes',
+    description: 'Create covering indexes for active sessions, signals by symbol/status, audit actions, and workspace updates',
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_nexus_sessions_active
+        ON nexus_sessions(revoked, expires_at DESC, user_id);
+      CREATE INDEX IF NOT EXISTS idx_nexus_signals_symbol_status
+        ON nexus_signals(symbol, status, detected_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_nexus_audit_action_created
+        ON nexus_audit_logs(action, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_nexus_workspaces_updated
+        ON nexus_user_workspaces(updated_at DESC);
+    `,
+  },
 ];
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {

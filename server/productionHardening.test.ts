@@ -12,9 +12,13 @@ import {
   isLiveExchangePermitted,
   LiveExecutionStateMachine,
 } from './exchangeExecutionService';
-import { handleEdgeRequest } from '../cloud/workers/apiGateway';
+import {
+  classifyEdgeRoute,
+  type EdgeKvNamespace,
+  handleEdgeRequest,
+} from '../cloud/workers/apiGateway';
 import { ExchangeRestResilienceManager, parseRetryAfterMs } from './marketService';
-import type { KillSwitchState } from './securityCore';
+import { type KillSwitchState, signSessionToken } from './securityCore';
 import {
   computePaperAccountSummary,
   createPaperOrder,
@@ -522,4 +526,479 @@ test('Cloudflare Edge Gateway serves execution/storage status locally and return
   const statefulJson = (await statefulRes.json()) as { code: string };
   assert.equal(statefulJson.code, 'ORIGIN_BACKEND_REQUIRED');
 });
+
+function buildSampleCandlesJson(count = 40, basePrice = 60000) {
+  const now = Date.now();
+  const intervalMs = 3600_000;
+  const start = Math.floor((now - count * intervalMs) / intervalMs) * intervalMs;
+  const binance = Array.from({ length: count }, (_, i) => {
+    const t = start + i * intervalMs;
+    const o = basePrice + i * 25;
+    const c = o + 18;
+    const h = Math.max(o, c) + 40;
+    const l = Math.min(o, c) - 35;
+    return [t, String(o), String(h), String(l), String(c), '125.4', t + intervalMs - 1, '7524000', 1200, '65.2', '3912000'];
+  });
+  const bybitList = [...binance]
+    .reverse()
+    .map((k) => [String(k[0]), String(k[1]), String(k[2]), String(k[3]), String(k[4]), String(k[5])]);
+  return { binance, bybitList };
+}
+
+test('Cloudflare Edge Gateway implements 5-class taxonomy, multi-exchange consensus, klines failover, explicit STALE KV fallback, and Class B Neon HTTP DB hydration', async () => {
+  // 1. Verify 5-class route taxonomy
+  assert.equal(classifyEdgeRoute('/api/market/overview', 'GET').routeClass, 'A_EDGE_LOCAL');
+  assert.equal(classifyEdgeRoute('/api/market/heatmap', 'GET').routeClass, 'A_EDGE_LOCAL');
+  assert.equal(classifyEdgeRoute('/api/market/macro', 'GET').routeClass, 'A_EDGE_LOCAL');
+  assert.equal(classifyEdgeRoute('/api/signals', 'GET').routeClass, 'B_EDGE_DB_READ');
+  assert.equal(classifyEdgeRoute('/api/bootstrap', 'GET').routeClass, 'B_EDGE_DB_READ');
+  assert.equal(classifyEdgeRoute('/api/paper-trading/order', 'POST').routeClass, 'D_STATEFUL_ORIGIN');
+  assert.equal(classifyEdgeRoute('/api/agents/analyze', 'POST').routeClass, 'D_STATEFUL_ORIGIN');
+  assert.equal(classifyEdgeRoute('/api/execution/live', 'POST').routeClass, 'E_NOT_IMPLEMENTED');
+
+  // Class E live route fails closed with 501 LIVE_EXECUTION_NOT_IMPLEMENTED
+  const liveRes = await handleEdgeRequest(
+    new Request('https://edge.nexus.local/api/execution/live', { method: 'POST' }),
+    {}
+  );
+  assert.equal(liveRes.status, 501);
+  const liveJson = (await liveRes.json()) as {
+    code: string;
+    routeClass: string;
+    liveConnectorImplemented: boolean;
+  };
+  assert.equal(liveJson.code, 'LIVE_EXECUTION_NOT_IMPLEMENTED');
+  assert.equal(liveJson.routeClass, 'E_NOT_IMPLEMENTED');
+  assert.equal(liveJson.liveConnectorImplemented, false);
+
+  // In-memory Edge KV mock
+  const kvStore = new Map<string, string>();
+  const mockKv: EdgeKvNamespace = {
+    async get(key: string, type?: 'text' | 'json') {
+      const raw = kvStore.get(key);
+      if (!raw) return null;
+      return type === 'json' ? JSON.parse(raw) : raw;
+    },
+    async put(key: string, value: string) {
+      kvStore.set(key, value);
+    },
+  };
+
+  const { binance: sampleBinanceKlines, bybitList: sampleBybitKlines } = buildSampleCandlesJson(65, 62000);
+  const sampleEthKlines = buildSampleCandlesJson(65, 3200).binance;
+  const sampleSolKlines = buildSampleCandlesJson(65, 165).binance;
+
+  let exchangesOffline = false;
+  let binanceKlinesDown = false;
+  const originalFetch = globalThis.fetch;
+
+  const prevSecret = process.env.SESSION_SECRET;
+  const edgeSecret = 'nexus-edge-test-secret-key-32bytes!';
+  process.env.SESSION_SECRET = edgeSecret;
+
+  const signed = signSessionToken(
+    {
+      id: 'usr-edge-1',
+      email: 'edge.trader@nexus.io',
+      displayName: 'Edge Trader',
+      role: 'TRADER',
+      createdAt: new Date().toISOString(),
+    },
+    'sid-edge-1'
+  );
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    // Mock Neon HTTP SQL endpoint
+    if (urlStr.startsWith('https://neon.mock.local/sql')) {
+      const body = JSON.parse(String(init?.body || '{}')) as { query?: string; params?: unknown[] };
+      const q = body.query || '';
+      if (q.includes('SELECT 1')) {
+        return new Response(JSON.stringify({ rows: [{ ok: 1 }] }), { status: 200 });
+      }
+      if (q.includes('FROM nexus_users')) {
+        return new Response(JSON.stringify({ rows: [{ total: 2, admins: 1 }] }), { status: 200 });
+      }
+      if (q.includes('FROM nexus_global_state') && body.params?.[0] === 'kill_switch') {
+        return new Response(
+          JSON.stringify({ rows: [{ payload: { ...baseKillSwitch, enabled: false } }] }),
+          { status: 200 }
+        );
+      }
+      if (q.includes('FROM nexus_global_state') && body.params?.[0] === 'global_alerts') {
+        return new Response(
+          JSON.stringify({
+            rows: [
+              {
+                payload: [
+                  {
+                    id: 'ALT-EDGE-1',
+                    type: 'SYSTEM',
+                    priority: 'THẤP',
+                    symbol: 'BTCUSDT',
+                    title: 'Edge Alert',
+                    message: 'Hydrated from Neon HTTP SQL',
+                    timestamp: Date.now(),
+                    acknowledged: false,
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (q.includes('FROM nexus_signals')) {
+        return new Response(JSON.stringify({ rows: [] }), { status: 200 });
+      }
+      if (q.includes('FROM nexus_debates')) {
+        return new Response(JSON.stringify({ rows: [] }), { status: 200 });
+      }
+      if (q.includes('FROM nexus_user_workspaces')) {
+        return new Response(
+          JSON.stringify({
+            rows: [
+              {
+                workspace_payload: {
+                  portfolio: [],
+                  accountEquityUsd: 12500,
+                  paperAccount: { balanceUsd: 12500, initialBalanceUsd: 10000, orders: [] },
+                  alerts: [],
+                  priceAlertRules: [],
+                  backtestResults: [],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ rows: [] }), { status: 200 });
+    }
+
+    if (exchangesOffline && (urlStr.includes('binance') || urlStr.includes('bybit') || urlStr.includes('okx.com'))) {
+      return new Response('Upstream Offline', { status: 503 });
+    }
+
+    // Spot 24hr tickers across Binance, Bybit, OKX
+    if (urlStr.includes('/api/v3/ticker/24hr')) {
+      return new Response(
+        JSON.stringify([
+          {
+            symbol: 'BTCUSDT',
+            lastPrice: '64000',
+            priceChangePercent: '2.5',
+            highPrice: '64800',
+            lowPrice: '62000',
+            quoteVolume: '1850000000',
+            volume: '28900',
+            bidPrice: '63999',
+            askPrice: '64001',
+          },
+          {
+            symbol: 'ETHUSDT',
+            lastPrice: '3300',
+            priceChangePercent: '1.8',
+            highPrice: '3350',
+            lowPrice: '3210',
+            quoteVolume: '920000000',
+            volume: '278000',
+            bidPrice: '3299.5',
+            askPrice: '3300.5',
+          },
+          {
+            symbol: 'SOLUSDT',
+            lastPrice: '170',
+            priceChangePercent: '4.1',
+            highPrice: '173',
+            lowPrice: '160',
+            quoteVolume: '420000000',
+            volume: '2470000',
+            bidPrice: '169.95',
+            askPrice: '170.05',
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+
+    if (urlStr.includes('api.bybit.com/v5/market/tickers')) {
+      return new Response(
+        JSON.stringify({
+          result: {
+            list: [
+              {
+                symbol: 'BTCUSDT',
+                lastPrice: '64010',
+                price24hPcnt: '0.025',
+                highPrice24h: '64810',
+                lowPrice24h: '62010',
+                turnover24h: '1200000000',
+                volume24h: '18750',
+              },
+              {
+                symbol: 'ETHUSDT',
+                lastPrice: '3301',
+                price24hPcnt: '0.018',
+                highPrice24h: '3351',
+                lowPrice24h: '3211',
+                turnover24h: '610000000',
+                volume24h: '184800',
+              },
+            ],
+          },
+        }),
+        { status: 200 }
+      );
+    }
+
+    if (urlStr.includes('okx.com/api/v5/market/tickers')) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              instId: 'BTC-USDT',
+              last: '63995',
+              open24h: '62400',
+              high24h: '64790',
+              low24h: '61990',
+              volCcy24h: '950000000',
+              vol24h: '14840',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+
+    // Klines endpoints + Binance->Bybit failover check
+    if (urlStr.includes('/api/v3/klines')) {
+      if (binanceKlinesDown) {
+        return new Response('Binance Klines Down', { status: 503 });
+      }
+      if (urlStr.includes('symbol=ETHUSDT')) {
+        return new Response(JSON.stringify(sampleEthKlines), { status: 200 });
+      }
+      if (urlStr.includes('symbol=SOLUSDT')) {
+        return new Response(JSON.stringify(sampleSolKlines), { status: 200 });
+      }
+      return new Response(JSON.stringify(sampleBinanceKlines), { status: 200 });
+    }
+
+    if (urlStr.includes('api.bybit.com/v5/market/kline')) {
+      return new Response(JSON.stringify({ result: { list: sampleBybitKlines } }), { status: 200 });
+    }
+
+    // Global, CoinGecko, CoinPaprika, F&G, Mempool, RSS
+    if (urlStr.includes('coingecko.com/api/v3/global')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            total_market_cap: { usd: 2_350_000_000_000 },
+            total_volume: { usd: 88_000_000_000 },
+            market_cap_percentage: { btc: 54.2, eth: 17.5 },
+            market_cap_change_percentage_24h_usd: 1.9,
+          },
+        }),
+        { status: 200 }
+      );
+    }
+
+    if (urlStr.includes('coingecko.com/api/v3/coins/markets')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'bitcoin',
+            symbol: 'btc',
+            name: 'Bitcoin',
+            market_cap_rank: 1,
+            market_cap: 1_260_000_000_000,
+            current_price: 64000,
+            price_change_percentage_24h: 2.5,
+            total_volume: 28_000_000_000,
+          },
+          {
+            id: 'ethereum',
+            symbol: 'eth',
+            name: 'Ethereum',
+            market_cap_rank: 2,
+            market_cap: 396_000_000_000,
+            current_price: 3300,
+            price_change_percentage_24h: 1.8,
+            total_volume: 14_000_000_000,
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+
+    if (urlStr.includes('alternative.me/fng')) {
+      return new Response(
+        JSON.stringify({ data: [{ value: '62', value_classification: 'Greed' }] }),
+        { status: 200 }
+      );
+    }
+
+    if (urlStr.includes('mempool.space')) {
+      return new Response(JSON.stringify({ fastestFee: 14 }), { status: 200 });
+    }
+
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const edgeEnv = {
+      SESSION_SECRET: edgeSecret,
+      NEON_HTTP_SQL_ENDPOINT: 'https://neon.mock.local/sql',
+      DATABASE_URL: 'postgres://user:pass@neon.mock.local/nexus',
+      NEXUS_CACHE_KV: mockKv,
+    };
+
+    // 2. Multi-exchange consensus overview & KV population
+    const overviewRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.local/api/market/overview'),
+      edgeEnv
+    );
+    assert.equal(overviewRes.status, 200);
+    const overviewJson = (await overviewRes.json()) as {
+      runtime: string;
+      tickersCount: number;
+      btcTicker: { price: number; consensusSources: number };
+      dataQuality: { consensusExchanges: string[]; isStale: boolean; status: string };
+    };
+    assert.equal(overviewJson.runtime, 'CLOUDFLARE_EDGE_WORKER');
+    assert.equal(overviewJson.tickersCount, 3);
+    assert.deepEqual(overviewJson.dataQuality.consensusExchanges, ['Binance', 'Bybit', 'OKX']);
+    assert.equal(overviewJson.btcTicker.consensusSources, 3);
+    assert.equal(overviewJson.dataQuality.isStale, false);
+
+    // 3. Honest unavailable macro flag
+    const macroRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.local/api/market/macro'),
+      edgeEnv
+    );
+    assert.equal(macroRes.status, 200);
+    const macroJson = (await macroRes.json()) as { dataAvailable: boolean; agentStance: string };
+    assert.equal(macroJson.dataAvailable, false);
+    assert.equal(macroJson.agentStance, 'WAIT');
+
+    // 4. Heatmap & coin directory
+    const heatmapRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.local/api/market/heatmap'),
+      edgeEnv
+    );
+    assert.equal(heatmapRes.status, 200);
+    const heatmapJson = (await heatmapRes.json()) as { coins: Array<{ symbol: string }> };
+    assert.ok(heatmapJson.coins.length >= 2);
+
+    const coinsRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.local/api/market/coins?q=BTC'),
+      edgeEnv
+    );
+    assert.equal(coinsRes.status, 200);
+    const coinsJson = (await coinsRes.json()) as { coins: Array<{ symbol: string }> };
+    assert.ok(coinsJson.coins.some((c) => c.symbol === 'BTCUSDT'));
+
+    // 5. Klines Binance -> Bybit failover when Binance klines return 503
+    binanceKlinesDown = true;
+    kvStore.delete('edge:klines:BTCUSDT:4h:65');
+    const klineFailoverRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.local/api/market/klines/BTCUSDT?timeframe=4h&limit=65'),
+      edgeEnv
+    );
+    assert.equal(klineFailoverRes.status, 200);
+    const klineFailoverJson = (await klineFailoverRes.json()) as {
+      candles: unknown[];
+      quality: { source: string };
+    };
+    assert.ok(klineFailoverJson.candles.length >= 40);
+    assert.match(klineFailoverJson.quality.source, /Bybit Edge Klines/);
+    binanceKlinesDown = false;
+
+    // 6. Explicit STALE KV fallback when ALL exchanges go offline
+    kvStore.delete('edge:market:tickers:hot:v2');
+    exchangesOffline = true;
+    const staleOverviewRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.local/api/market/overview?refresh=1'),
+      edgeEnv
+    );
+    assert.equal(staleOverviewRes.status, 200);
+    const staleOverviewJson = (await staleOverviewRes.json()) as {
+      dataQuality: { status: string; isStale: boolean; isIntegrityVerified: boolean };
+    };
+    assert.equal(staleOverviewJson.dataQuality.status, 'STALE');
+    assert.equal(staleOverviewJson.dataQuality.isStale, true);
+    assert.equal(staleOverviewJson.dataQuality.isIntegrityVerified, false);
+    exchangesOffline = false;
+
+    // 7. Class B Neon HTTP DB hydration + nexus_sid cookie HMAC verification (no email leak)
+    const authStatusRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.local/api/auth/status', {
+        headers: { Cookie: `nexus_sid=${encodeURIComponent(signed.token)}` },
+      }),
+      edgeEnv
+    );
+    assert.equal(authStatusRes.status, 200);
+    const authStatusJson = (await authStatusRes.json()) as {
+      authenticated: boolean;
+      authTransport: string;
+      user: { id: string; role: string; email?: string };
+      hasAdmin: boolean;
+      userCount: number;
+    };
+    assert.equal(authStatusJson.authenticated, true);
+    assert.equal(authStatusJson.authTransport, 'cookie');
+    assert.equal(authStatusJson.user.id, 'usr-edge-1');
+    assert.equal(authStatusJson.user.email, undefined);
+    assert.equal(authStatusJson.hasAdmin, true);
+    assert.equal(authStatusJson.userCount, 2);
+
+    const bootstrapRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.local/api/bootstrap', {
+        headers: { Authorization: `Bearer ${signed.token}` },
+      }),
+      edgeEnv
+    );
+    assert.equal(bootstrapRes.status, 200);
+    const bootstrapJson = (await bootstrapRes.json()) as {
+      portfolio: { accountEquityUsd: number };
+      alerts: Array<{ id: string }>;
+      authStatus: { authenticated: boolean; authTransport: string };
+    };
+    assert.equal(bootstrapJson.portfolio.accountEquityUsd, 12500);
+    assert.equal(bootstrapJson.alerts[0]?.id, 'ALT-EDGE-1');
+    assert.equal(bootstrapJson.authStatus.authenticated, true);
+    assert.equal(bootstrapJson.authStatus.authTransport, 'bearer');
+
+    const readyRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.local/api/health/ready'),
+      edgeEnv
+    );
+    assert.equal(readyRes.status, 200);
+    const readyJson = (await readyRes.json()) as {
+      ready: boolean;
+      storage: { adapterMode: string; provider: string; dbConnected: boolean };
+    };
+    assert.equal(readyJson.ready, true);
+    assert.equal(readyJson.storage.adapterMode, 'SERVERLESS_PG_HTTP');
+    assert.equal(readyJson.storage.provider, 'NEON_HTTP');
+    assert.equal(readyJson.storage.dbConnected, true);
+
+    // 8. Class D stateful mutation without ORIGIN_BACKEND_URL returns 503 ORIGIN_BACKEND_REQUIRED
+    const analyzeRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.local/api/agents/analyze', { method: 'POST' }),
+      edgeEnv
+    );
+    assert.equal(analyzeRes.status, 503);
+    const analyzeJson = (await analyzeRes.json()) as { code: string; routeClass: string };
+    assert.equal(analyzeJson.code, 'ORIGIN_BACKEND_REQUIRED');
+    assert.equal(analyzeJson.routeClass, 'D_STATEFUL_ORIGIN');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevSecret === undefined) delete process.env.SESSION_SECRET;
+    else process.env.SESSION_SECRET = prevSecret;
+  }
+});
+
 

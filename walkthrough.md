@@ -1,7 +1,7 @@
 # Security Summary
 
-**Reviewed Files**: 26
-**Issues Resolved**: 11
+**Reviewed Files**: 31
+**Issues Resolved**: 13
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
@@ -17,6 +17,8 @@
 | Production Ephemeral Durability Guard | `server/storage.ts`, `server.ts` | 290 | Running in `NODE_ENV=production` without verified PostgreSQL connectivity silently allowed mutations to commit only to ephemeral disk JSON. | High | Fixed | Added `evaluatePersistenceWriteGuard` and HTTP `503 PERSISTENCE_UNAVAILABLE` middleware across auth, risk, execution, signal, portfolio, alert, and paper-trading mutation routes unless explicitly overridden. |
 | Full Workspace Mutation Serialization | `server.ts` | 1120 | Remaining workspace mutation routes (`portfolio`, `price-alerts`, `risk/settings`, `paper-trading/reset`, `close`, `PATCH`, and `execution/submit`) bypassed `withUserExecutionLock`. | Medium | Fixed | Wrapped every authenticated user workspace mutation in `withUserExecutionLock(userId, ...)` alongside malformed-JSON `400` handling and `X-Request-Id` tracing. |
 | Execution Lifecycle & Stale Data Gate | `server/exchangeExecutionService.ts`, `server.ts` | 48 | Execution preview tolerated `STALE` market data and lacked a strict order-state transition guard requiring exchange polling before `FILLED`. | High | Fixed | Blocked `STALE`, `ERROR`, and unverified feeds in both execution preview and `POST /api/paper-trading/order` (`HTTP 422`), and added `LiveExecutionStateMachine` enforcing `CREATED -> VALIDATED -> AUTHORIZED -> SUBMITTED -> ACKNOWLEDGED -> PARTIALLY_FILLED -> FILLED | CANCELED | REJECTED | FAILED` with idempotency and fail-closed live routing. |
+| Zero-VPS Edge Taxonomy & Cookie Auth | `cloud/workers/apiGateway.ts`, `cloud/workers/edgeDbClient.ts` | 183 | Cloudflare Edge Gateway handled only a handful of routes and missed `nexus_sid` cookie parsing, forcing unnecessary reliance on `ORIGIN_BACKEND_URL`. | High | Fixed | Implemented 5-class Edge taxonomy (`A_EDGE_LOCAL`, `B_EDGE_DB_READ`, `C_MANAGED_ASYNC`, `D_STATEFUL_ORIGIN`, `E_NOT_IMPLEMENTED`), multi-exchange consensus + klines failover + `STALE` KV fallback, Neon/Supabase DB reads, `nexus_sid` WebCrypto HMAC verification, and `501 LIVE_EXECUTION_NOT_IMPLEMENTED`. |
+| Migration Parity & Covering Indexes | `db/migrations/003_session_metadata_and_indexes.sql`, `server/postgresAdapter.ts` | 175 | Documented SQL migration `003` was missing on disk and runtime migrations lacked covering indexes for sessions, signals, audit logs, and workspaces. | Medium | Fixed | Added `/db/migrations/003_session_metadata_and_indexes.sql` and matching `004_covering_indexes` inside `RUNTIME_MIGRATIONS` with full automated test parity. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
@@ -126,4 +128,18 @@ Global alert acknowledgements and dismissals are tracked inside each user's priv
 
 #### Conclusion
 **Fix Verified** - Verified via 0-vulnerability `bun audit`, 164/164 passing tests, zero-warning optimized PWA production build, and clean Chromium rendering (`0` console errors and `0px` horizontal overflow on `390x844` mobile).
+
+### Zero-VPS Edge Gateway Expansion, Migration Parity & Complete Audit Deliverables
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Incomplete Edge Gateway Route Coverage, Missing Migration `003`, & Missing Consolidated Audit Reports |
+| Impact | High |
+| Affected Files | `cloud/workers/apiGateway.ts`, `cloud/workers/edgeDbClient.ts`, `db/migrations/003_session_metadata_and_indexes.sql`, `server/postgresAdapter.ts`, `server/productionHardening.test.ts`, `server/security.test.ts`, `docs/*` |
+| Test Scenario | Executed `npm test` (`165/165` passing across `15` suites including mocked multi-exchange Edge consensus, Bybit klines failover, explicit `STALE` KV fallback, Neon HTTP SQL hydration, `nexus_sid` cookie HMAC verification, `501 LIVE_EXECUTION_NOT_IMPLEMENTED`, and `503 ORIGIN_BACKEND_REQUIRED`), `npm run lint` (`0` errors), `bun audit --audit-level=moderate` (`0` vulnerabilities), and `npm run build` (`314.22 kB` entry JS, `67` PWA entries). |
+
+#### Conclusion
+**Fix Verified** - Zero-VPS Cloudflare Edge routing covers public market consensus, technical/quant analytics, forecasts, and serverless Neon/Supabase DB reads natively while keeping live trading fail-closed (`501`) and database migrations aligned across SQL and runtime boot.
+
 

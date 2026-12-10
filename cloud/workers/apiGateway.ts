@@ -1,15 +1,98 @@
 /**
  * NEXUS-CRYPTO-AI — Cloudflare Workers & Pages Functions Serverless API Gateway
  *
- * Designed to eliminate VPS dependency cleanly:
- * - Stateless Web-Standard Fetch API router (/api/health*, /api/market/overview, /api/market/klines/:sym, /api/auth/verify)
- * - WebCrypto HMAC-SHA256 stateless token verification matching server/securityCore.ts
- * - Edge KV caching + Neon/Supabase HTTP PostgreSQL persistence
- * - Cloudflare Cron trigger (`scheduled`) replacing VPS continuous polling loops
- * - Cloudflare Queue consumer (`queue`) for async signal/audit durability
+ * Zero-VPS Architecture:
+ * - Class A (Edge Local): Public market consensus, klines failover, Top 50 heatmap, scanner,
+ *   coin directory, deep-dive quant, forecasts, trend prediction, sentiment, live radar, RSS news,
+ *   fail-closed execution status, and WebCrypto HMAC-SHA256 verification.
+ * - Class B (Edge DB Read): Neon HTTP SQL / Supabase PostgREST reads for health/readiness,
+ *   kill-switch state, auth bootstrap summary, signals, debates, alerts, and bootstrap hydration.
+ * - Class C (Managed Async): Cloudflare Cron (`scheduled`) & Queue consumer (`queue`).
+ * - Class D (Origin / Stateful Mutations): Optional `ORIGIN_BACKEND_URL` hybrid forwarding for
+ *   private user writes, SSE multi-venue streaming, L2 order-book microstructure, and Gemini AI orchestration.
+ * - Class E (Not Implemented): Live exchange order execution (`LIVE EXECUTION NOT IMPLEMENTED`).
  */
 
-import { EdgeDbEnv, pingEdgeDatabase, upsertEdgeGlobalState } from './edgeDbClient';
+import { applyLiveTickToCandles } from '../../src/engine/candlestick';
+import {
+  buildCoinDirectoryFromSources,
+  CoinDirectoryItem,
+  POPULAR_COIN_BY_BASE,
+  searchCoinDirectory,
+  stripMultiplierPrefix,
+} from '../../src/engine/coinDirectory';
+import { buildCorrelationMatrix } from '../../src/engine/correlationMatrix';
+import { computeCvdAndLiquidationMap } from '../../src/engine/cvdLiquidation';
+import {
+  deduplicateNews,
+  fuseExchangePrices,
+  isStablecoinPair,
+  parseRssItems,
+  VenuePriceQuote,
+} from '../../src/engine/dataFusion';
+import {
+  classifyDataStatus,
+  splitClosedAndLiveCandle,
+  validateOHLCVSeries,
+} from '../../src/engine/dataIntegrity';
+import { computeEarlyAlphaSnapshot } from '../../src/engine/earlyAlpha';
+import { normalizeTop50HeatmapCoins, RawMarketCapCoin } from '../../src/engine/heatmap';
+import { evaluateCoinQuality } from '../../src/engine/junkFilter';
+import { computeSignalPerformanceStats } from '../../src/engine/liveStateSync';
+import {
+  buildLongTermRegressionForecast,
+  LongTermHorizonMode,
+} from '../../src/engine/longTermRegression';
+import { buildQuantMarketSentimentBaseline } from '../../src/engine/marketSentiment';
+import { buildMarketTrendPrediction, HORIZON_SPEC } from '../../src/engine/marketTrendPrediction';
+import { buildDeterministicNewsDigest } from '../../src/engine/newsDigest';
+import { buildFallbackOnChainSummary } from '../../src/engine/onChainFlow';
+import { computePaperAccountSummary } from '../../src/engine/paperTrading';
+import { analyzePortfolioRisk } from '../../src/engine/portfolio';
+import { buildQuantPriceForecastBaseline } from '../../src/engine/priceForecast';
+import {
+  analyzeLiquidityAndSMC,
+  analyzeQuantMetrics,
+  analyzeTechnicals,
+} from '../../src/engine/quant';
+import { detectMarketRegime } from '../../src/engine/regime';
+import { evaluateSignalsWithPrices } from '../../src/engine/signalLifecycle';
+import { buildLiveRadarSummary, scoreAndRankRadarCandidate } from '../../src/engine/signalRadar';
+import { buildDeterministicSignal } from '../../src/engine/signals';
+import {
+  AlertEvent,
+  CorrelationWindow,
+  DataQualityReport,
+  DataSourceHealth,
+  GlobalMarketOverview,
+  MacroContextSummary,
+  MarketHeatmapResponse,
+  MarketRegimeResult,
+  MarketTicker,
+  NewsItem,
+  OHLCV,
+  PaperAccountState,
+  PortfolioPosition,
+  PriceAlertRule,
+  ScannerRow,
+  Timeframe,
+} from '../../src/engine/types';
+import {
+  computeCoinPriceStdDev24h,
+  summarizeMarketVolatility24h,
+} from '../../src/engine/volatilityAnalysis24h';
+import { buildQuantVolatilityForecast } from '../../src/engine/volatilityForecast';
+import {
+  EdgeDbEnv,
+  pingEdgeDatabase,
+  readEdgeAuthBootstrapSummary,
+  readEdgeDebates,
+  readEdgeGlobalAlerts,
+  readEdgeKillSwitch,
+  readEdgeSignals,
+  readEdgeUserWorkspace,
+  upsertEdgeGlobalState,
+} from './edgeDbClient';
 
 export interface EdgeKvNamespace {
   get(key: string, type?: 'text' | 'json'): Promise<unknown>;
@@ -40,6 +123,19 @@ export interface EdgeGatewayEnv extends EdgeDbEnv {
   NEXUS_CACHE_KV?: EdgeKvNamespace;
 }
 
+export type EdgeRouteClass =
+  | 'A_EDGE_LOCAL'
+  | 'B_EDGE_DB_READ'
+  | 'C_MANAGED_ASYNC'
+  | 'D_STATEFUL_ORIGIN'
+  | 'E_NOT_IMPLEMENTED';
+
+export interface EdgeRouteClassification {
+  routeClass: EdgeRouteClass;
+  handledNativelyAtEdge: boolean;
+  description: string;
+}
+
 const SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
@@ -47,8 +143,116 @@ const SECURITY_HEADERS: Record<string, string> = {
   'X-XSS-Protection': '0',
 };
 
+const ALLOWED_TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '30m', '1h', '4h', '1d', '1w'];
+
+const BYBIT_INTERVAL_MAP: Record<Timeframe, string> = {
+  '1m': '1',
+  '5m': '5',
+  '15m': '15',
+  '30m': '30',
+  '1h': '60',
+  '4h': '240',
+  '1d': 'D',
+  '1w': 'W',
+};
+
+const OKX_INTERVAL_MAP: Record<Timeframe, string> = {
+  '1m': '1m',
+  '5m': '5m',
+  '15m': '15m',
+  '30m': '30m',
+  '1h': '1H',
+  '4h': '4H',
+  '1d': '1Dutc',
+  '1w': '1Wutc',
+};
+
+function sanitizeEdgeSymbol(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 20) return null;
+  const normalized = cleaned.endsWith('USDT') ? cleaned : `${cleaned}USDT`;
+  return /^[A-Z0-9]{2,16}USDT$/.test(normalized) ? normalized : null;
+}
+
+function normalizeEdgeTimeframe(raw: string | null | undefined, fallback: Timeframe = '1h'): Timeframe {
+  const tf = String(raw || fallback) as Timeframe;
+  return ALLOWED_TIMEFRAMES.includes(tf) ? tf : fallback;
+}
+
+export function classifyEdgeRoute(path: string, method = 'GET'): EdgeRouteClassification {
+  const upperMethod = method.toUpperCase();
+  if (upperMethod === 'GET') {
+    if (
+      path === '/api/health/live' ||
+      path === '/api/execution/status' ||
+      path === '/api/auth/verify' ||
+      path === '/api/market/overview' ||
+      path === '/api/market/coins' ||
+      path === '/api/market/scanner' ||
+      path === '/api/market/heatmap' ||
+      path === '/api/market/early-alpha' ||
+      path === '/api/market/volatility-analysis-24h' ||
+      path === '/api/market/correlation-matrix' ||
+      path === '/api/market/trend-prediction' ||
+      path === '/api/market/sentiment' ||
+      path === '/api/market/onchain-flow' ||
+      path === '/api/market/macro' ||
+      path === '/api/signals/live-radar' ||
+      path === '/api/news' ||
+      path === '/api/news/digest' ||
+      path.startsWith('/api/market/klines/') ||
+      path.startsWith('/api/market/coin/') ||
+      path.startsWith('/api/market/volatility-forecast/') ||
+      path.startsWith('/api/market/long-term-forecast/') ||
+      path.startsWith('/api/market/price-forecast/')
+    ) {
+      return {
+        routeClass: 'A_EDGE_LOCAL',
+        handledNativelyAtEdge: true,
+        description: 'Stateless market consensus, technical/quant analytics, or public status computed natively at Edge.',
+      };
+    }
+
+    if (
+      path === '/api/health' ||
+      path === '/api/health/ready' ||
+      path === '/api/storage/status' ||
+      path === '/api/risk/kill-switch' ||
+      path === '/api/auth/status' ||
+      path === '/api/signals' ||
+      path === '/api/debates' ||
+      path === '/api/alerts' ||
+      path === '/api/bootstrap'
+    ) {
+      return {
+        routeClass: 'B_EDGE_DB_READ',
+        handledNativelyAtEdge: true,
+        description: 'Edge serverless read hydrated from Neon HTTP / Supabase REST & Edge market consensus.',
+      };
+    }
+  }
+
+  if (path.startsWith('/api/execution/live')) {
+    return {
+      routeClass: 'E_NOT_IMPLEMENTED',
+      handledNativelyAtEdge: true,
+      description:
+        'Live exchange execution connector is intentionally unimplemented and fails closed.',
+    };
+  }
+
+  return {
+    routeClass: 'D_STATEFUL_ORIGIN',
+    handledNativelyAtEdge: false,
+    description:
+      'Stateful user workspace mutation, SSE stream, Gemini AI orchestration, or L2 order-book route requiring ORIGIN_BACKEND_URL.',
+  };
+}
+
 function base64UrlToBytes(input: string): Uint8Array {
-  const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (input.length % 4)) % 4);
+  const padded =
+    input.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (input.length % 4)) % 4);
   const bin = atob(padded);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) {
@@ -111,7 +315,39 @@ export async function verifyEdgeSessionToken(
   }
 }
 
-function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+function extractEdgeSessionToken(request: Request): {
+  token: string | null;
+  transport: 'bearer' | 'cookie' | null;
+} {
+  const authHeader = request.headers.get('Authorization') || '';
+  const bearerMatch = /^Bearer\s+([A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)$/.exec(authHeader.trim());
+  if (bearerMatch) {
+    return { token: bearerMatch[1], transport: 'bearer' };
+  }
+  const cookieHeader = request.headers.get('Cookie') || '';
+  if (!cookieHeader.trim()) return { token: null, transport: null };
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const name = part.slice(0, eqIdx).trim();
+    if (name !== 'nexus_sid') continue;
+    try {
+      const val = decodeURIComponent(part.slice(eqIdx + 1).trim());
+      if (/^[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+$/.test(val)) {
+        return { token: val, transport: 'cookie' };
+      }
+    } catch {
+      return { token: null, transport: null };
+    }
+  }
+  return { token: null, transport: null };
+}
+
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {}
+): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
@@ -146,70 +382,1123 @@ function buildCorsHeaders(request: Request, env: EdgeGatewayEnv): Record<string,
   }
 }
 
-async function fetchUpstreamExchangeTickers(): Promise<{
-  ok: boolean;
-  source: string;
-  fetchedAt: number;
-  tickers: Array<{ symbol: string; price: number; priceChange24hPct: number; volume24hQuote: number }>;
-}> {
-  const hosts = [
-    { name: 'Binance Spot', url: 'https://data-api.binance.vision/api/v3/ticker/24hr' },
-    { name: 'Bybit Spot', url: 'https://api.bybit.com/v5/market/tickers?category=spot' },
-  ];
-  for (const h of hosts) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3800);
-      const res = await fetch(h.url, {
-        signal: controller.signal,
-        headers: { 'User-Agent': 'NexusCryptoEdge/2.0', Accept: 'application/json' },
-      });
-      clearTimeout(timer);
-      if (!res.ok) continue;
-      if (h.name === 'Binance Spot') {
-        const rows = (await res.json()) as Array<{
-          symbol: string;
-          lastPrice: string;
-          priceChangePercent: string;
-          quoteVolume: string;
-        }>;
-        const top = rows
-          .filter((r) => r.symbol.endsWith('USDT') && Number(r.quoteVolume) > 5_000_000)
-          .sort((a, b) => Number(b.quoteVolume) - Number(a.quoteVolume))
-          .slice(0, 60)
-          .map((r) => ({
-            symbol: r.symbol,
-            price: Number(r.lastPrice),
-            priceChange24hPct: Number(r.priceChangePercent),
-            volume24hQuote: Number(r.quoteVolume),
-          }));
-        if (top.length > 0) {
-          return { ok: true, source: h.name, fetchedAt: Date.now(), tickers: top };
-        }
-      } else {
-        const raw = (await res.json()) as {
-          result?: { list?: Array<{ symbol: string; lastPrice: string; price24hPcnt: string; turnover24h: string }> };
-        };
-        const list = raw.result?.list ?? [];
-        const top = list
-          .filter((r) => r.symbol.endsWith('USDT') && Number(r.turnover24h) > 5_000_000)
-          .sort((a, b) => Number(b.turnover24h) - Number(a.turnover24h))
-          .slice(0, 60)
-          .map((r) => ({
-            symbol: r.symbol,
-            price: Number(r.lastPrice),
-            priceChange24hPct: Number(r.price24hPcnt) * 100,
-            volume24hQuote: Number(r.turnover24h),
-          }));
-        if (top.length > 0) {
-          return { ok: true, source: h.name, fetchedAt: Date.now(), tickers: top };
-        }
-      }
-    } catch {
-      // Try next exchange mirror
+async function fetchEdgeJson<T>(
+  url: string,
+  timeoutMs = 4500,
+  accept = 'application/json'
+): Promise<{ data: T; latencyMs: number }> {
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'NexusCryptoEdge/2.0',
+        Accept: accept,
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as T;
+    return { data, latencyMs: Math.max(1, Date.now() - startedAt) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchEdgeText(url: string, timeoutMs = 4500): Promise<{ text: string; latencyMs: number }> {
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'NexusCryptoEdge/2.0',
+        Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const text = await res.text();
+    return { text, latencyMs: Math.max(1, Date.now() - startedAt) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readKvJson<T>(env: EdgeGatewayEnv, key: string): Promise<T | null> {
+  if (!env.NEXUS_CACHE_KV) return null;
+  try {
+    const val = (await env.NEXUS_CACHE_KV.get(key, 'json')) as T | null;
+    return val ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeKvJson(
+  env: EdgeGatewayEnv,
+  ctx: EdgeExecutionContext | undefined,
+  key: string,
+  payload: unknown,
+  expirationTtl: number
+): void {
+  if (!env.NEXUS_CACHE_KV) return;
+  const op = env.NEXUS_CACHE_KV.put(key, JSON.stringify(payload), { expirationTtl }).catch(() => {});
+  if (ctx) {
+    ctx.waitUntil(op);
+  }
+}
+
+function buildEdgeDataQuality(
+  source: string,
+  fetchedAt: number,
+  latencyMs: number,
+  completenessPct: number,
+  warnings: string[] = [],
+  meta?: Partial<DataQualityReport>
+): DataQualityReport {
+  const freshnessSec = Math.max(0, Math.round((Date.now() - fetchedAt) / 1000));
+  const classified = classifyDataStatus({
+    freshnessSec,
+    completenessPct,
+    timeframe: meta?.timeframe,
+    hasMissingValues: meta?.hasMissingValues ?? completenessPct < 100,
+    hasOutliers: meta?.hasOutliers ?? false,
+    corruptBarsRemoved: meta?.corruptBarsRemoved,
+    crossExchangeSpreadBps: meta?.crossExchangeSpreadBps,
+    offline: completenessPct <= 0,
+  });
+
+  return {
+    source,
+    fetchedAt,
+    latencyMs,
+    freshnessSec,
+    isStale: meta?.isStale ?? classified.isStale,
+    hasMissingValues: meta?.hasMissingValues ?? completenessPct < 100,
+    hasOutliers: meta?.hasOutliers ?? false,
+    completenessPct,
+    status: meta?.status ?? classified.legacyStatus,
+    statusLevel: meta?.statusLevel ?? classified.statusLevel,
+    timeframe: meta?.timeframe,
+    invalidBarsRemoved: meta?.invalidBarsRemoved,
+    corruptBarsRemoved: meta?.corruptBarsRemoved,
+    outlierCount: meta?.outlierCount,
+    verifiedHighVolatilityBars: meta?.verifiedHighVolatilityBars,
+    gapCount: meta?.gapCount,
+    missingGapBars: meta?.missingGapBars,
+    integrityClassification: meta?.integrityClassification,
+    isIntegrityVerified:
+      meta?.isIntegrityVerified !== undefined
+        ? meta.isIntegrityVerified
+        : classified.isIntegrityVerified,
+    candleConfirmationStatus: meta?.candleConfirmationStatus,
+    warnings,
+    consensusExchanges: meta?.consensusExchanges,
+    crossExchangeSpreadBps: meta?.crossExchangeSpreadBps,
+    outlierSymbols: meta?.outlierSymbols,
+    sourcesHealth: meta?.sourcesHealth,
+    streamMode: 'REST_SWR',
+  };
+}
+
+interface Binance24hrRow {
+  symbol: string;
+  lastPrice: string;
+  priceChangePercent: string;
+  highPrice: string;
+  lowPrice: string;
+  quoteVolume: string;
+  volume: string;
+  bidPrice?: string;
+  askPrice?: string;
+}
+
+interface BybitSpotTickerRow {
+  symbol: string;
+  lastPrice: string;
+  price24hPcnt: string;
+  highPrice24h: string;
+  lowPrice24h: string;
+  turnover24h: string;
+  volume24h: string;
+  bid1Price?: string;
+  ask1Price?: string;
+}
+
+interface OkxSpotTickerRow {
+  instId: string;
+  last: string;
+  open24h: string;
+  high24h: string;
+  low24h: string;
+  volCcy24h: string;
+  vol24h: string;
+  bidPx?: string;
+  askPx?: string;
+}
+
+interface EdgeTickersPayload {
+  tickers: MarketTicker[];
+  quality: DataQualityReport;
+  sourcesHealth: DataSourceHealth[];
+  staleFallback?: boolean;
+}
+
+async function fetchEdgeMultiExchangeTickers(
+  env: EdgeGatewayEnv,
+  ctx?: EdgeExecutionContext,
+  forceRefresh = false
+): Promise<EdgeTickersPayload | null> {
+  const hotKey = 'edge:market:tickers:hot:v2';
+  const lkgKey = 'edge:market:tickers:lkg:v2';
+
+  if (!forceRefresh) {
+    const hot = await readKvJson<EdgeTickersPayload>(env, hotKey);
+    if (hot && Array.isArray(hot.tickers) && hot.tickers.length > 0) {
+      return {
+        ...hot,
+        quality: {
+          ...hot.quality,
+          freshnessSec: Math.max(0, Math.round((Date.now() - hot.quality.fetchedAt) / 1000)),
+        },
+      };
     }
   }
-  return { ok: false, source: 'OFFLINE', fetchedAt: Date.now(), tickers: [] };
+
+  const startedAt = Date.now();
+  const [binanceSettled, bybitSettled, okxSettled] = await Promise.allSettled([
+    (async () => {
+      for (const host of ['https://data-api.binance.vision', 'https://api.binance.com']) {
+        try {
+          return await fetchEdgeJson<Binance24hrRow[]>(`${host}/api/v3/ticker/24hr`, 4200);
+        } catch {
+          // try backup mirror
+        }
+      }
+      throw new Error('Binance mirrors unavailable');
+    })(),
+    fetchEdgeJson<{ result?: { list?: BybitSpotTickerRow[] } }>(
+      'https://api.bybit.com/v5/market/tickers?category=spot',
+      4200
+    ),
+    fetchEdgeJson<{ data?: OkxSpotTickerRow[] }>(
+      'https://www.okx.com/api/v5/market/tickers?instType=SPOT',
+      4200
+    ),
+  ]);
+
+  const now = Date.now();
+  const sourcesHealth: DataSourceHealth[] = [];
+  const activeExchanges: string[] = [];
+  const warnings: string[] = [];
+
+  const binanceMap = new Map<string, Binance24hrRow>();
+  if (binanceSettled.status === 'fulfilled' && Array.isArray(binanceSettled.value.data)) {
+    activeExchanges.push('Binance');
+    for (const row of binanceSettled.value.data) {
+      if (row.symbol?.endsWith('USDT')) binanceMap.set(row.symbol, row);
+    }
+    sourcesHealth.push({
+      id: 'binance_spot',
+      name: 'Binance Spot (Edge)',
+      role: 'Primary Spot Consensus Feed',
+      status: 'ONLINE',
+      latencyMs: binanceSettled.value.latencyMs,
+      lastUpdatedAt: now,
+      recordsCount: binanceMap.size,
+    });
+  } else {
+    sourcesHealth.push({
+      id: 'binance_spot',
+      name: 'Binance Spot (Edge)',
+      role: 'Primary Spot Consensus Feed',
+      status: 'OFFLINE',
+      latencyMs: 0,
+      lastUpdatedAt: now,
+    });
+  }
+
+  const bybitMap = new Map<string, BybitSpotTickerRow>();
+  if (bybitSettled.status === 'fulfilled' && Array.isArray(bybitSettled.value.data.result?.list)) {
+    activeExchanges.push('Bybit');
+    for (const row of bybitSettled.value.data.result.list) {
+      if (row.symbol?.endsWith('USDT')) bybitMap.set(row.symbol, row);
+    }
+    sourcesHealth.push({
+      id: 'bybit_spot',
+      name: 'Bybit Spot (Edge)',
+      role: 'Cross-Exchange Consensus Feed',
+      status: 'ONLINE',
+      latencyMs: bybitSettled.value.latencyMs,
+      lastUpdatedAt: now,
+      recordsCount: bybitMap.size,
+    });
+  } else {
+    sourcesHealth.push({
+      id: 'bybit_spot',
+      name: 'Bybit Spot (Edge)',
+      role: 'Cross-Exchange Consensus Feed',
+      status: 'OFFLINE',
+      latencyMs: 0,
+      lastUpdatedAt: now,
+    });
+  }
+
+  const okxMap = new Map<string, OkxSpotTickerRow>();
+  if (okxSettled.status === 'fulfilled' && Array.isArray(okxSettled.value.data.data)) {
+    activeExchanges.push('OKX');
+    for (const row of okxSettled.value.data.data) {
+      if (row.instId?.endsWith('-USDT')) {
+        okxMap.set(row.instId.replace('-', ''), row);
+      }
+    }
+    sourcesHealth.push({
+      id: 'okx_spot',
+      name: 'OKX Spot (Edge)',
+      role: 'Cross-Exchange Failover Feed',
+      status: 'ONLINE',
+      latencyMs: okxSettled.value.latencyMs,
+      lastUpdatedAt: now,
+      recordsCount: okxMap.size,
+    });
+  } else {
+    sourcesHealth.push({
+      id: 'okx_spot',
+      name: 'OKX Spot (Edge)',
+      role: 'Cross-Exchange Failover Feed',
+      status: 'OFFLINE',
+      latencyMs: 0,
+      lastUpdatedAt: now,
+    });
+  }
+
+  if (activeExchanges.length === 0) {
+    const lkg = await readKvJson<EdgeTickersPayload>(env, lkgKey);
+    if (lkg && Array.isArray(lkg.tickers) && lkg.tickers.length > 0) {
+      return {
+        ...lkg,
+        staleFallback: true,
+        sourcesHealth,
+        quality: buildEdgeDataQuality(
+          `${lkg.quality.source} (Stale KV Cache)`,
+          lkg.quality.fetchedAt,
+          Date.now() - startedAt,
+          Math.min(75, lkg.quality.completenessPct),
+          [
+            'All upstream exchanges (Binance/Bybit/OKX) temporarily unreachable — serving explicit STALE cached snapshot.',
+          ],
+          {
+            status: 'STALE',
+            statusLevel: 'STALE',
+            isStale: true,
+            isIntegrityVerified: false,
+            consensusExchanges: [],
+            sourcesHealth,
+          }
+        ),
+      };
+    }
+    return null;
+  }
+
+  const symbolSet = new Set<string>([
+    ...binanceMap.keys(),
+    ...bybitMap.keys(),
+    ...okxMap.keys(),
+  ]);
+
+  const outlierSymbols: string[] = [];
+  let maxSpreadBps = 0;
+  const tickers: MarketTicker[] = [];
+
+  for (const symbol of symbolSet) {
+    const b = binanceMap.get(symbol);
+    const by = bybitMap.get(symbol);
+    const ox = okxMap.get(symbol);
+
+    const quotes: VenuePriceQuote[] = [];
+    if (b && Number(b.lastPrice) > 0) quotes.push({ venue: 'Binance', price: Number(b.lastPrice) });
+    if (by && Number(by.lastPrice) > 0) quotes.push({ venue: 'Bybit', price: Number(by.lastPrice) });
+    if (ox && Number(ox.last) > 0) quotes.push({ venue: 'OKX', price: Number(ox.last) });
+
+    if (quotes.length === 0) continue;
+
+    const fused = fuseExchangePrices(quotes);
+    if (!Number.isFinite(fused.consensusPrice) || fused.consensusPrice <= 0) continue;
+
+    const volQuote = b
+      ? Number(b.quoteVolume)
+      : by
+      ? Number(by.turnover24h)
+      : Number(ox?.volCcy24h || 0);
+    if (!Number.isFinite(volQuote) || volQuote < 1_000_000) continue;
+
+    const high24h = b
+      ? Number(b.highPrice)
+      : by
+      ? Number(by.highPrice24h)
+      : Number(ox?.high24h || fused.consensusPrice);
+    const low24h = b
+      ? Number(b.lowPrice)
+      : by
+      ? Number(by.lowPrice24h)
+      : Number(ox?.low24h || fused.consensusPrice);
+
+    if (isStablecoinPair(symbol, fused.consensusPrice, high24h, low24h)) continue;
+
+    const okxOpen = ox ? Number(ox.open24h) : 0;
+    const changePct = b
+      ? Number(b.priceChangePercent)
+      : by
+      ? Number(by.price24hPcnt) * 100
+      : okxOpen > 0
+      ? ((fused.consensusPrice - okxOpen) / okxOpen) * 100
+      : 0;
+
+    const bid = b?.bidPrice
+      ? Number(b.bidPrice)
+      : by?.bid1Price
+      ? Number(by.bid1Price)
+      : ox?.bidPx
+      ? Number(ox.bidPx)
+      : fused.consensusPrice;
+    const ask = b?.askPrice
+      ? Number(b.askPrice)
+      : by?.ask1Price
+      ? Number(by.ask1Price)
+      : ox?.askPx
+      ? Number(ox.askPx)
+      : fused.consensusPrice;
+    const spreadPct =
+      fused.consensusPrice > 0 && bid > 0 && ask > 0
+        ? ((ask - bid) / fused.consensusPrice) * 100
+        : 0;
+
+    if (fused.hasOutlier) outlierSymbols.push(symbol);
+    if (fused.spreadBps > maxSpreadBps && volQuote > 10_000_000) {
+      maxSpreadBps = fused.spreadBps;
+    }
+
+    tickers.push({
+      symbol,
+      baseAsset: symbol.replace('USDT', ''),
+      quoteAsset: 'USDT',
+      exchange: `${fused.acceptedVenues.join(' · ')} (Edge)`,
+      marketType: 'SPOT',
+      receiveTimestamp: now,
+      sourceTimestamp: now,
+      price: fused.consensusPrice,
+      priceChange24hPct: Number(changePct.toFixed(2)),
+      high24h: Number.isFinite(high24h) && high24h > 0 ? high24h : fused.consensusPrice,
+      low24h: Number.isFinite(low24h) && low24h > 0 ? low24h : fused.consensusPrice,
+      volume24hQuote: volQuote,
+      volume24hBase: b
+        ? Number(b.volume)
+        : by
+        ? Number(by.volume24h)
+        : Number(ox?.vol24h || volQuote / fused.consensusPrice),
+      spreadPct: Number(Math.max(0, spreadPct).toFixed(4)),
+      consensusSources: fused.acceptedVenues.length,
+      crossExchangeSpreadBps: fused.spreadBps,
+      venuePrices: fused.venuePrices,
+    });
+  }
+
+  tickers.sort((a, b) => b.volume24hQuote - a.volume24hQuote);
+
+  if (activeExchanges.length === 1) {
+    warnings.push(`Single exchange active on Edge (${activeExchanges[0]}); consensus backup offline.`);
+  }
+
+  const completenessPct = Math.min(100, Math.round((activeExchanges.length / 3) * 20 + 80));
+  const payload: EdgeTickersPayload = {
+    tickers,
+    sourcesHealth,
+    quality: buildEdgeDataQuality(
+      `${activeExchanges.join(' · ')} (Edge Consensus)`,
+      now,
+      Date.now() - startedAt,
+      completenessPct,
+      warnings,
+      {
+        consensusExchanges: activeExchanges,
+        crossExchangeSpreadBps: maxSpreadBps,
+        outlierSymbols: outlierSymbols.slice(0, 8),
+        hasOutliers: outlierSymbols.length > 0,
+        sourcesHealth,
+      }
+    ),
+  };
+
+  writeKvJson(env, ctx, hotKey, payload, 25);
+  writeKvJson(env, ctx, lkgKey, payload, 3600);
+  return payload;
+}
+
+interface EdgeKlinesPayload {
+  symbol: string;
+  timeframe: Timeframe;
+  candles: OHLCV[];
+  quality: DataQualityReport;
+  staleFallback?: boolean;
+}
+
+async function fetchEdgeKlines(
+  symbol: string,
+  interval: Timeframe,
+  limit: number,
+  env: EdgeGatewayEnv,
+  ctx?: EdgeExecutionContext
+): Promise<EdgeKlinesPayload | null> {
+  const safeLimit = Math.min(500, Math.max(20, Math.round(limit)));
+  const hotKey = `edge:klines:${symbol}:${interval}:${safeLimit}`;
+  const lkgKey = `edge:klines:lkg:${symbol}:${interval}:${safeLimit}`;
+  const ttlSec = interval === '1m' || interval === '5m' ? 15 : 30;
+
+  const cached = await readKvJson<EdgeKlinesPayload>(env, hotKey);
+  if (cached && Array.isArray(cached.candles) && cached.candles.length >= 10) {
+    return cached;
+  }
+
+  const buildFromRaw = (
+    raw: OHLCV[],
+    source: string,
+    latencyMs: number,
+    capCompleteness = 100
+  ): EdgeKlinesPayload | null => {
+    const report = validateOHLCVSeries(raw, interval, { expectedBars: safeLimit });
+    if (report.validCandles.length < 10) return null;
+    const split = splitClosedAndLiveCandle(report.validCandles, interval);
+    return {
+      symbol,
+      timeframe: interval,
+      candles: report.validCandles,
+      quality: buildEdgeDataQuality(
+        source,
+        Date.now(),
+        latencyMs,
+        Math.min(capCompleteness, report.completenessPct),
+        report.warnings,
+        {
+          timeframe: interval,
+          hasMissingValues: report.hasMissingValues,
+          hasOutliers: report.hasOutliers,
+          invalidBarsRemoved: report.invalidBarsRemoved,
+          corruptBarsRemoved: report.corruptBarsRemoved,
+          outlierCount: report.outlierCount,
+          verifiedHighVolatilityBars: report.verifiedHighVolatilityBars,
+          gapCount: report.gapCount,
+          missingGapBars: report.missingGapBars,
+          integrityClassification: report.integrityClassification,
+          isIntegrityVerified: report.isIntegrityVerified,
+          candleConfirmationStatus: split.candleConfirmationStatus,
+        }
+      ),
+    };
+  };
+
+  // 1) Binance mirrors
+  for (const host of ['https://data-api.binance.vision', 'https://api.binance.com']) {
+    try {
+      const { data, latencyMs } = await fetchEdgeJson<
+        Array<[number, string, string, string, string, string, number?, string?, number?, string?, string?]>
+      >(`${host}/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${safeLimit}`, 4200);
+      const raw: OHLCV[] = data.map((k) => ({
+        time: k[0],
+        open: Number(k[1]),
+        high: Number(k[2]),
+        low: Number(k[3]),
+        close: Number(k[4]),
+        volume: Number(k[5]),
+        quoteVolume: k[7] !== undefined ? Number(k[7]) : undefined,
+        takerBuyQuoteVolume: k[10] !== undefined ? Number(k[10]) : undefined,
+      }));
+      const built = buildFromRaw(raw, 'Binance Edge Klines', latencyMs, 100);
+      if (built) {
+        writeKvJson(env, ctx, hotKey, built, ttlSec);
+        writeKvJson(env, ctx, lkgKey, built, 3600);
+        return built;
+      }
+    } catch {
+      // failover
+    }
+  }
+
+  // 2) Bybit Spot Klines
+  try {
+    const bybitTf = BYBIT_INTERVAL_MAP[interval] || '60';
+    const { data, latencyMs } = await fetchEdgeJson<{
+      result?: { list?: Array<[string, string, string, string, string, string]> };
+    }>(
+      `https://api.bybit.com/v5/market/kline?category=spot&symbol=${symbol}&interval=${bybitTf}&limit=${Math.min(200, safeLimit)}`,
+      4200
+    );
+    const raw: OHLCV[] = [...(data.result?.list || [])].reverse().map((k) => ({
+      time: Number(k[0]),
+      open: Number(k[1]),
+      high: Number(k[2]),
+      low: Number(k[3]),
+      close: Number(k[4]),
+      volume: Number(k[5]),
+    }));
+    const built = buildFromRaw(raw, 'Bybit Edge Klines (Failover)', latencyMs, 95);
+    if (built) {
+      writeKvJson(env, ctx, hotKey, built, ttlSec);
+      writeKvJson(env, ctx, lkgKey, built, 3600);
+      return built;
+    }
+  } catch {
+    // failover
+  }
+
+  // 3) OKX Spot Candles
+  try {
+    const okxTf = OKX_INTERVAL_MAP[interval] || '1H';
+    const instId = symbol.endsWith('USDT') ? `${symbol.slice(0, -4)}-USDT` : symbol;
+    const { data, latencyMs } = await fetchEdgeJson<{
+      data?: Array<[string, string, string, string, string, string, string?]>;
+    }>(
+      `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(instId)}&bar=${okxTf}&limit=${Math.min(200, safeLimit)}`,
+      4200
+    );
+    const raw: OHLCV[] = [...(data.data || [])].reverse().map((k) => ({
+      time: Number(k[0]),
+      open: Number(k[1]),
+      high: Number(k[2]),
+      low: Number(k[3]),
+      close: Number(k[4]),
+      volume: Number(k[5]),
+      quoteVolume: k[6] !== undefined ? Number(k[6]) : undefined,
+    }));
+    const built = buildFromRaw(raw, 'OKX Edge Klines (Failover)', latencyMs, 92);
+    if (built) {
+      writeKvJson(env, ctx, hotKey, built, ttlSec);
+      writeKvJson(env, ctx, lkgKey, built, 3600);
+      return built;
+    }
+  } catch {
+    // exhausted exchanges
+  }
+
+  // 4) Explicit STALE LKG fallback if all exchanges failed
+  const lkg = await readKvJson<EdgeKlinesPayload>(env, lkgKey);
+  if (lkg && Array.isArray(lkg.candles) && lkg.candles.length >= 10) {
+    return {
+      ...lkg,
+      staleFallback: true,
+      quality: buildEdgeDataQuality(
+        `${lkg.quality.source} (Stale KV Cache)`,
+        lkg.quality.fetchedAt,
+        0,
+        Math.min(75, lkg.quality.completenessPct),
+        ['Binance/Bybit/OKX Klines unavailable — serving explicit STALE cached candles.'],
+        {
+          timeframe: interval,
+          status: 'STALE',
+          statusLevel: 'STALE',
+          isStale: true,
+          isIntegrityVerified: false,
+        }
+      ),
+    };
+  }
+
+  return null;
+}
+
+async function fetchEdgeGlobalOverview(
+  env: EdgeGatewayEnv,
+  ctx?: EdgeExecutionContext
+): Promise<GlobalMarketOverview> {
+  const hotKey = 'edge:market:global:v1';
+  const cached = await readKvJson<GlobalMarketOverview>(env, hotKey);
+  if (cached && cached.dataQuality?.fetchedAt && Date.now() - cached.dataQuality.fetchedAt < 60_000) {
+    return cached;
+  }
+
+  const t0 = Date.now();
+  const [cgRes, cpRes, fngRes, mempoolRes] = await Promise.allSettled([
+    fetchEdgeJson<{
+      data?: {
+        total_market_cap?: { usd?: number };
+        total_volume?: { usd?: number };
+        market_cap_percentage?: { btc?: number; eth?: number };
+        market_cap_change_percentage_24h_usd?: number;
+      };
+    }>('https://api.coingecko.com/api/v3/global', 4000),
+    fetchEdgeJson<{
+      market_cap_usd: number;
+      volume_24h_usd: number;
+      bitcoin_dominance_percentage: number;
+      market_cap_change_24h: number;
+    }>('https://api.coinpaprika.com/v1/global', 4000),
+    fetchEdgeJson<{ data?: Array<{ value: string; value_classification: string }> }>(
+      'https://api.alternative.me/fng/?limit=1',
+      3800
+    ),
+    fetchEdgeJson<{ fastestFee?: number }>('https://mempool.space/api/v1/fees/recommended', 3500),
+  ]);
+
+  const now = Date.now();
+  let totalMarketCapUsd = 0;
+  let totalVolume24hUsd = 0;
+  let btcDominance = 0;
+  let ethDominance = 0;
+  let marketCapChange24hPct = 0;
+  const sources: string[] = [];
+
+  if (cgRes.status === 'fulfilled' && cgRes.value.data?.data) {
+    const d = cgRes.value.data.data;
+    totalMarketCapUsd = d.total_market_cap?.usd ?? 0;
+    totalVolume24hUsd = d.total_volume?.usd ?? 0;
+    btcDominance = d.market_cap_percentage?.btc ?? 0;
+    ethDominance = d.market_cap_percentage?.eth ?? 0;
+    marketCapChange24hPct = d.market_cap_change_percentage_24h_usd ?? 0;
+    sources.push('CoinGecko');
+  }
+
+  if (cpRes.status === 'fulfilled' && cpRes.value.data?.market_cap_usd) {
+    const cp = cpRes.value.data;
+    sources.push('CoinPaprika');
+    if (totalMarketCapUsd <= 0) {
+      totalMarketCapUsd = cp.market_cap_usd;
+      totalVolume24hUsd = cp.volume_24h_usd;
+      btcDominance = cp.bitcoin_dominance_percentage;
+      marketCapChange24hPct = cp.market_cap_change_24h;
+    }
+  }
+
+  let fearGreedValue: number | null = null;
+  let fearGreedLabel = 'Chưa có dữ liệu';
+  if (fngRes.status === 'fulfilled' && fngRes.value.data?.data?.[0]) {
+    fearGreedValue = Number(fngRes.value.data.data[0].value);
+    const cls = fngRes.value.data.data[0].value_classification.toLowerCase();
+    fearGreedLabel = cls.includes('extreme fear')
+      ? 'Sợ hãi cực độ'
+      : cls.includes('fear')
+      ? 'Sợ hãi'
+      : cls.includes('extreme greed')
+      ? 'Tham lam cực độ'
+      : cls.includes('greed')
+      ? 'Tham lam'
+      : 'Trung tính';
+    sources.push('Alternative.me');
+  }
+
+  const btcMempoolFastFeeSat =
+    mempoolRes.status === 'fulfilled' && typeof mempoolRes.value.data.fastestFee === 'number'
+      ? mempoolRes.value.data.fastestFee
+      : null;
+  if (btcMempoolFastFeeSat !== null) sources.push('Mempool');
+
+  const total3MarketCapUsd =
+    totalMarketCapUsd > 0
+      ? totalMarketCapUsd * Math.max(0, 1 - (btcDominance + ethDominance) / 100)
+      : 0;
+
+  const overview: GlobalMarketOverview = {
+    totalMarketCapUsd,
+    totalVolume24hUsd,
+    btcDominance: Number(btcDominance.toFixed(2)),
+    ethDominance: Number(ethDominance.toFixed(2)),
+    total3MarketCapUsd,
+    marketCapChange24hPct: Number(marketCapChange24hPct.toFixed(2)),
+    fearGreedValue,
+    fearGreedLabel,
+    altcoinSeasonScore:
+      btcDominance > 0 ? Math.max(0, Math.min(100, Math.round((65 - btcDominance) * 3.2))) : 50,
+    btcMempoolFastFeeSat,
+    btcHashrateEh: null,
+    btcTx24h: null,
+    onChainConnected: btcMempoolFastFeeSat !== null,
+    onChainNote:
+      btcMempoolFastFeeSat !== null
+        ? 'Connected to live Mempool.space BTC fee feed on Edge (no simulated netflow metrics).'
+        : 'Edge global market telemetry active (no simulated on-chain netflow metrics).',
+    dataQuality: buildEdgeDataQuality(
+      sources.join(' · ') || 'Edge Global Telemetry',
+      now,
+      Date.now() - t0,
+      Math.max(
+        10,
+        (totalMarketCapUsd > 0 ? 50 : 0) +
+          (fearGreedValue !== null ? 30 : 0) +
+          (btcMempoolFastFeeSat !== null ? 20 : 0)
+      )
+    ),
+  };
+
+  writeKvJson(env, ctx, hotKey, overview, 120);
+  return overview;
+}
+
+async function fetchEdgeCryptoNews(
+  env: EdgeGatewayEnv,
+  ctx?: EdgeExecutionContext,
+  forceRefresh = false
+): Promise<NewsItem[]> {
+  const hotKey = 'edge:market:news:v1';
+  if (!forceRefresh) {
+    const cached = await readKvJson<{ items: NewsItem[]; fetchedAt: number }>(env, hotKey);
+    if (cached && Array.isArray(cached.items) && Date.now() - cached.fetchedAt < 120_000) {
+      return cached.items;
+    }
+  }
+
+  const feeds = [
+    { name: 'CoinTelegraph RSS', url: 'https://cointelegraph.com/rss' },
+    { name: 'CoinDesk RSS', url: 'https://www.coindesk.com/arc/outboundfeeds/rss/' },
+    { name: 'Decrypt RSS', url: 'https://decrypt.co/feed' },
+  ];
+  const results = await Promise.allSettled(feeds.map((f) => fetchEdgeText(f.url, 4000)));
+  const rawItems: NewsItem[] = [];
+  results.forEach((r, idx) => {
+    if (r.status === 'fulfilled') {
+      rawItems.push(...parseRssItems(r.value.text, feeds[idx].name, 10));
+    }
+  });
+  const deduped = deduplicateNews(rawItems, 20);
+  if (deduped.length > 0) {
+    writeKvJson(env, ctx, hotKey, { items: deduped, fetchedAt: Date.now() }, 300);
+  }
+  return deduped;
+}
+
+async function buildEdgeScannerAndOverview(
+  env: EdgeGatewayEnv,
+  ctx?: EdgeExecutionContext,
+  forceRefresh = false
+) {
+  const [tickerPayload, global, btcKlines] = await Promise.all([
+    fetchEdgeMultiExchangeTickers(env, ctx, forceRefresh),
+    fetchEdgeGlobalOverview(env, ctx),
+    fetchEdgeKlines('BTCUSDT', '1h', 120, env, ctx),
+  ]);
+
+  if (!tickerPayload) return null;
+
+  const { tickers, quality, sourcesHealth } = tickerPayload;
+  const topTickers = tickers.slice(0, 80);
+  const btcTicker = tickers.find((t) => t.symbol === 'BTCUSDT') || tickers[0] || null;
+  const ethTicker = tickers.find((t) => t.symbol === 'ETHUSDT') || null;
+
+  const klineTop = topTickers.slice(0, 8);
+  const klineResults = await Promise.allSettled(
+    klineTop.map((t) => fetchEdgeKlines(t.symbol, '1h', 65, env, ctx))
+  );
+
+  const btcAnalysisCandles = btcKlines
+    ? splitClosedAndLiveCandle(btcKlines.candles, '1h').analysisCandles
+    : [];
+
+  const scannerRows: ScannerRow[] = topTickers.map((t, idx) => {
+    const rangePct = t.low24h > 0 ? ((t.high24h - t.low24h) / t.low24h) * 100 : 0;
+    const posInRange =
+      t.high24h > t.low24h ? (t.price - t.low24h) / (t.high24h - t.low24h) : 0.5;
+    const liquidityScore = Math.min(
+      100,
+      Math.round(Math.log10(Math.max(1e6, t.volume24hQuote)) * 12 - 60)
+    );
+
+    let trend1h: ScannerRow['trend1h'] =
+      t.priceChange24hPct > 2.2 ? 'TĂNG' : t.priceChange24hPct < -2.2 ? 'GIẢM' : 'ĐI NGANG';
+    let rsi14 = Math.round(35 + posInRange * 35);
+    let breakoutScore = Math.round(posInRange * 70 + Math.max(0, t.priceChange24hPct) * 2.5);
+    let momentumScore = Math.round(50 + t.priceChange24hPct * 4);
+    let preliminaryBias: ScannerRow['preliminaryBias'] = 'WAIT';
+    let confidenceEstimate = 48;
+    let atr1hPct: number | undefined;
+    let priceStdDev24hPct: number | undefined;
+    let volatilitySource: ScannerRow['volatilitySource'] = 'RANGE_ESTIMATE';
+    let hurstExponent: number | undefined;
+    let hurstRegime: ScannerRow['hurstRegime'];
+    let signalClarityScore: number | undefined;
+    let kalmanZScore: number | undefined;
+    let halfKellyPct: number | undefined;
+    let rowCandles: OHLCV[] | undefined;
+
+    if (idx < klineTop.length && klineResults[idx].status === 'fulfilled' && klineResults[idx].value) {
+      const candles = klineResults[idx].value!.candles;
+      rowCandles = candles;
+      const split = splitClosedAndLiveCandle(candles, '1h');
+      const analysisCandles = split.analysisCandles.length >= 25 ? split.analysisCandles : candles;
+      if (analysisCandles.length >= 25) {
+        const tech = analyzeTechnicals(analysisCandles, '1h');
+        const quant = analyzeQuantMetrics(
+          analysisCandles,
+          '1h',
+          btcAnalysisCandles.length >= 25 ? btcAnalysisCandles : analysisCandles
+        );
+        const volStat = computeCoinPriceStdDev24h(analysisCandles, t);
+        atr1hPct = Number(tech.atrPct.toFixed(2));
+        priceStdDev24hPct = volStat.priceStdDevPct;
+        volatilitySource = 'KLINE_EXACT';
+        rsi14 = Math.round(tech.rsi14);
+        trend1h = tech.trendScore >= 20 ? 'TĂNG' : tech.trendScore <= -20 ? 'GIẢM' : 'ĐI NGANG';
+        breakoutScore = Math.min(100, Math.max(0, Math.round(50 + tech.trendScore * 0.45)));
+        momentumScore = Math.min(100, Math.max(0, Math.round(50 + tech.trendScore * 0.5)));
+        preliminaryBias = tech.trendScore >= 28 ? 'LONG' : tech.trendScore <= -28 ? 'SHORT' : 'WAIT';
+        confidenceEstimate = Math.min(82, Math.max(35, Math.round(45 + Math.abs(tech.trendScore) * 0.35)));
+        if (quant.advanced) {
+          hurstExponent = quant.advanced.hurstExponent;
+          hurstRegime = quant.advanced.hurstRegime;
+          signalClarityScore = quant.advanced.signalClarityScore;
+          kalmanZScore = quant.advanced.kalmanZScore;
+          halfKellyPct = quant.advanced.halfKellyPct;
+        }
+      }
+    }
+
+    const coinQuality = evaluateCoinQuality({
+      ticker: t,
+      marketCapDirAvailable: false,
+      candles: rowCandles,
+      futuresFeedOnline: false,
+    });
+
+    const riskFlag: ScannerRow['riskFlag'] =
+      coinQuality.isJunk || rangePct > 11 ? 'CAO' : rangePct > 5.5 ? 'TRUNG BÌNH' : 'THẤP';
+
+    return {
+      ticker: t,
+      trend1h,
+      rsi14,
+      volatilityPct: Number(rangePct.toFixed(2)),
+      breakoutScore: Math.min(100, Math.max(0, breakoutScore)),
+      momentumScore: Math.min(100, Math.max(0, momentumScore)),
+      liquidityScore: Math.max(15, liquidityScore),
+      preliminaryBias,
+      confidenceEstimate,
+      riskFlag,
+      atr1hPct,
+      priceStdDev24hPct,
+      volatilitySource,
+      hurstExponent,
+      hurstRegime,
+      signalClarityScore,
+      kalmanZScore,
+      halfKellyPct,
+      coinQuality,
+    };
+  });
+
+  const nonJunk = scannerRows.filter((r) => !r.coinQuality?.isJunk);
+  const breadthList = nonJunk.length > 0 ? nonJunk : scannerRows;
+  const advancing = breadthList.filter((r) => r.ticker.priceChange24hPct > 0).length;
+  const advancingPct =
+    breadthList.length > 0 ? Number(((advancing / breadthList.length) * 100).toFixed(1)) : 50;
+
+  let regime: MarketRegimeResult;
+  if (btcAnalysisCandles.length >= 25) {
+    const btcTech = analyzeTechnicals(btcAnalysisCandles, '1h');
+    const btcQuant = analyzeQuantMetrics(btcAnalysisCandles, '1h', btcAnalysisCandles);
+    regime = detectMarketRegime({
+      btcTech,
+      btcQuant,
+      global,
+      advancingPct,
+    });
+  } else {
+    regime = {
+      primaryRegime:
+        advancingPct >= 60
+          ? 'Xu hướng tăng (Bull)'
+          : advancingPct <= 35
+          ? 'Xu hướng giảm (Bear)'
+          : 'Đi ngang (Sideways)',
+      volatilityState: 'Biến động trung bình',
+      riskAppetite: advancingPct >= 60 ? 'Risk-On' : advancingPct <= 35 ? 'Risk-Off' : 'Trung tính',
+      recommendedStrategy: 'Edge market breadth analysis (BTC klines recovering)',
+      positionSizeMultiplier: 0.75,
+      summaryVi: `Độ rộng thị trường đạt ${advancingPct}% đồng tăng trên Edge Gateway.`,
+      factors: [
+        {
+          name: 'Độ rộng thị trường',
+          value: `${advancingPct}% tăng`,
+          status: advancingPct >= 55 ? 'TÍCH CỰC' : advancingPct <= 40 ? 'CẢNH BÁO' : 'TRUNG TÍNH',
+        },
+      ],
+    };
+  }
+
+  const earlyAlpha = computeEarlyAlphaSnapshot({
+    tickers: topTickers,
+    scannerRows,
+    streamHealth: sourcesHealth,
+  });
+
+  return {
+    tickersCount: tickers.length,
+    btcTicker,
+    ethTicker,
+    global: {
+      ...global,
+      dataQuality: {
+        ...global.dataQuality,
+        consensusExchanges: quality.consensusExchanges,
+        crossExchangeSpreadBps: quality.crossExchangeSpreadBps,
+        outlierSymbols: quality.outlierSymbols,
+        hasOutliers: quality.hasOutliers,
+        sourcesHealth,
+        streamMode: quality.streamMode,
+      },
+    },
+    regime,
+    dataQuality: quality,
+    scannerRows,
+    earlyAlpha,
+    advancingPct,
+    tickers,
+    sourcesHealth,
+  };
+}
+
+async function fetchEdgeHeatmap(
+  env: EdgeGatewayEnv,
+  ctx?: EdgeExecutionContext,
+  forceRefresh = false
+): Promise<MarketHeatmapResponse | null> {
+  const hotKey = 'edge:market:heatmap:v1';
+  if (!forceRefresh) {
+    const cached = await readKvJson<MarketHeatmapResponse>(env, hotKey);
+    if (cached && Array.isArray(cached.coins) && cached.coins.length > 0) {
+      return cached;
+    }
+  }
+
+  const tickerPayload = await fetchEdgeMultiExchangeTickers(env, ctx, forceRefresh);
+  if (!tickerPayload) return null;
+
+  let rawCoins: RawMarketCapCoin[] = [];
+  let source = 'Binance · Bybit · OKX Edge Liquidity';
+
+  // Primary: CoinGecko markets -> Failover 1: CoinPaprika -> Failover 2: Exchange liquidity rank
+  try {
+    const cg = await fetchEdgeJson<
+      Array<{
+        id: string;
+        symbol: string;
+        name: string;
+        market_cap_rank: number;
+        market_cap: number;
+        current_price: number;
+        price_change_percentage_24h: number | null;
+        total_volume: number;
+      }>
+    >(
+      'https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=85&page=1&sparkline=false&price_change_percentage=24h',
+      4500
+    );
+    rawCoins = (Array.isArray(cg.data) ? cg.data : [])
+      .filter((r) => r && r.symbol && Number(r.current_price) > 0 && Number(r.market_cap) > 0)
+      .map((r, i) => ({
+        id: r.id,
+        symbol: r.symbol.toUpperCase(),
+        name: r.name,
+        marketCapRank: r.market_cap_rank || i + 1,
+        marketCapUsd: Number(r.market_cap),
+        price: Number(r.current_price),
+        priceChange24hPct: Number(r.price_change_percentage_24h ?? 0),
+        volume24hUsd: Number(r.total_volume ?? 0),
+      }));
+    if (rawCoins.length >= 40) {
+      source = 'CoinGecko Market Cap + Edge Consensus';
+    }
+  } catch {
+    // failover
+  }
+
+  if (rawCoins.length < 40) {
+    try {
+      const cp = await fetchEdgeJson<
+        Array<{
+          id: string;
+          symbol: string;
+          name: string;
+          rank: number;
+          quotes?: {
+            USD?: {
+              price: number;
+              volume_24h: number;
+              market_cap: number;
+              percent_change_24h: number;
+            };
+          };
+        }>
+      >('https://api.coinpaprika.com/v1/tickers?limit=90', 4500);
+      rawCoins = (Array.isArray(cp.data) ? cp.data : [])
+        .filter((r) => r?.quotes?.USD && r.quotes.USD.market_cap > 0 && r.quotes.USD.price > 0)
+        .map((r, i) => ({
+          id: r.id,
+          symbol: r.symbol.toUpperCase(),
+          name: r.name,
+          marketCapRank: r.rank || i + 1,
+          marketCapUsd: Number(r.quotes!.USD!.market_cap),
+          price: Number(r.quotes!.USD!.price),
+          priceChange24hPct: Number(r.quotes!.USD!.percent_change_24h ?? 0),
+          volume24hUsd: Number(r.quotes!.USD!.volume_24h ?? 0),
+        }));
+      if (rawCoins.length >= 30) {
+        source = 'CoinPaprika Market Cap + Edge Consensus';
+      }
+    } catch {
+      // fallback to live exchange tickers
+    }
+  }
+
+  if (rawCoins.length < 20) {
+    rawCoins = tickerPayload.tickers.slice(0, 65).map((tk, idx) => ({
+      id: tk.symbol.toLowerCase(),
+      symbol: tk.baseAsset.toUpperCase(),
+      name: tk.baseAsset.toUpperCase(),
+      marketCapRank: idx + 1,
+      marketCapUsd: Math.max(tk.volume24hQuote * 12, 1_000_000),
+      price: tk.price,
+      priceChange24hPct: tk.priceChange24hPct,
+      volume24hUsd: tk.volume24hQuote,
+    }));
+  }
+
+  const resp: MarketHeatmapResponse = {
+    coins: normalizeTop50HeatmapCoins(rawCoins, tickerPayload.tickers),
+    fetchedAt: Date.now(),
+    source,
+    dataQuality: tickerPayload.quality,
+  };
+  writeKvJson(env, ctx, hotKey, resp, 60);
+  return resp;
+}
+
+function unavailableMacroContext(): MacroContextSummary {
+  return {
+    dataAvailable: false,
+    sourcesAvailableCount: 0,
+    macroRegime: 'CHƯA ĐỦ DỮ LIỆU VĨ MÔ',
+    macroScore: 50,
+    dxy: null,
+    us10y: null,
+    sp500: null,
+    treasuryAvgBillRatePct: null,
+    etfProxies: [],
+    etfTotalDollarVolumeUsd: 0,
+    etfWeightedChange1dPct: 0,
+    etfFlowVerdictVi: 'CHƯA KẾT NỐI ETF',
+    liquidityHeadwindVi: 'Live US Treasury / DXY / ETF institutional feeds require ORIGIN_BACKEND_URL.',
+    agentStance: 'WAIT',
+    agentConfidence: 0,
+    agentThesisVi:
+      'Edge serverless mode preserves honest availability flags and never fabricates macro or ETF flows.',
+    generatedAt: Date.now(),
+    source: 'Edge Honest Availability Flag (No Synthetic Macro)',
+  };
 }
 
 export async function handleEdgeRequest(
@@ -227,8 +1516,9 @@ export async function handleEdgeRequest(
 
   const url = new URL(request.url);
   const path = url.pathname;
+  const maintenanceMode = env.NEXUS_MAINTENANCE_MODE === 'true';
 
-  if (env.NEXUS_MAINTENANCE_MODE === 'true' && path !== '/api/health/live') {
+  if (maintenanceMode && path !== '/api/health/live') {
     return jsonResponse(
       {
         status: 'maintenance',
@@ -241,9 +1531,720 @@ export async function handleEdgeRequest(
     );
   }
 
+  // ==================== CLASS A: EDGE LOCAL STATELESS ROUTES ====================
+
   if (path === '/api/health/live') {
-    return jsonResponse({ live: true, runtime: 'CLOUDFLARE_EDGE_WORKER', timestamp: Date.now() }, 200, corsHeaders);
+    return jsonResponse(
+      { live: true, runtime: 'CLOUDFLARE_EDGE_WORKER', timestamp: Date.now() },
+      200,
+      corsHeaders
+    );
   }
+
+  if (path.startsWith('/api/execution/live')) {
+    return jsonResponse(
+      {
+        error: 'LIVE EXECUTION NOT IMPLEMENTED: Signed real-money exchange execution is disabled.',
+        code: 'LIVE_EXECUTION_NOT_IMPLEMENTED',
+        routeClass: 'E_NOT_IMPLEMENTED',
+        liveTradingEnabled: false,
+        liveConnectorImplemented: false,
+        liveReadinessState: 'LOCKED',
+      },
+      501,
+      corsHeaders
+    );
+  }
+
+  if (path === '/api/execution/status' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+    return jsonResponse(
+      {
+        stages: [
+          {
+            stage: 'PAPER_SIMULATION',
+            status: maintenanceMode ? 'HALTED_BY_KILL_SWITCH' : 'ACTIVE',
+            description: 'Client/Origin paper simulation mode.',
+          },
+          {
+            stage: 'EXCHANGE_TESTNET_DRY_RUN',
+            status: 'LOCKED',
+            description: 'Requires ORIGIN_BACKEND_URL for server-side pre-trade execution preview.',
+          },
+          {
+            stage: 'LIVE_EXECUTION_LOCKED',
+            status: 'LOCKED',
+            description: 'LIVE EXECUTION NOT IMPLEMENTED — Fail-closed at Edge gateway.',
+          },
+        ],
+        fillConfirmationPolicy: 'STRICT_EXCHANGE_POLL_REQUIRED',
+        liveTradingEnabled: false,
+        liveExecutionEnabled: false,
+        liveReadinessState: 'LOCKED',
+        liveConnectorImplemented: false,
+        liveStatusNotice: 'LIVE EXECUTION NOT IMPLEMENTED',
+        supportedExchanges: ['BINANCE', 'BYBIT', 'OKX'],
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path === '/api/auth/verify' && request.method === 'GET') {
+    const { token, transport } = extractEdgeSessionToken(request);
+    const verified =
+      token && env.SESSION_SECRET ? await verifyEdgeSessionToken(token, env.SESSION_SECRET) : null;
+    return jsonResponse(
+      {
+        authenticated: Boolean(verified),
+        userId: verified?.uid ?? null,
+        role: verified?.role ?? null,
+        expiresAt: verified?.exp ?? null,
+        authTransport: verified ? transport : null,
+      },
+      verified ? 200 : 401,
+      corsHeaders
+    );
+  }
+
+  if ((path === '/api/market/overview' || path === '/api/market/scanner') && request.method === 'GET') {
+    const forceRefresh = url.searchParams.get('refresh') === '1';
+    const built = await buildEdgeScannerAndOverview(env, ctx, forceRefresh);
+    if (!built) {
+      return jsonResponse(
+        {
+          error: 'Upstream spot market feeds temporarily unavailable.',
+          dataQuality: { status: 'ERROR', statusLevel: 'OFFLINE', isStale: true, completenessPct: 0 },
+        },
+        503,
+        corsHeaders
+      );
+    }
+
+    if (path === '/api/market/scanner') {
+      return jsonResponse(
+        {
+          rows: built.scannerRows,
+          tickersCount: built.tickersCount,
+          regime: built.regime,
+          dataQuality: built.dataQuality,
+          runtime: 'CLOUDFLARE_EDGE_WORKER',
+        },
+        200,
+        {
+          ...corsHeaders,
+          'Cache-Control': 'public, max-age=15, stale-while-revalidate=30',
+        }
+      );
+    }
+
+    const { tickers: _ignoredTickers, sourcesHealth: _ignoredHealth, ...overviewPayload } = built;
+    return jsonResponse(
+      {
+        ...overviewPayload,
+        runtime: 'CLOUDFLARE_EDGE_WORKER',
+      },
+      200,
+      {
+        ...corsHeaders,
+        'Cache-Control': 'public, max-age=15, stale-while-revalidate=30',
+      }
+    );
+  }
+
+  if (path === '/api/market/coins' && request.method === 'GET') {
+    const q = (url.searchParams.get('q') || '').slice(0, 40).trim();
+    const rawLimit = Number(url.searchParams.get('limit') || 220);
+    const limit = Number.isFinite(rawLimit) ? Math.min(300, Math.max(10, Math.round(rawLimit))) : 220;
+    const includeJunk = url.searchParams.get('includeJunk') === '1';
+
+    const tickerPayload = await fetchEdgeMultiExchangeTickers(env, ctx);
+    if (!tickerPayload) {
+      return jsonResponse(
+        { error: 'Upstream spot market feeds temporarily unavailable.', coins: [], totalTickers: 0 },
+        503,
+        corsHeaders
+      );
+    }
+
+    const liveCoins: CoinDirectoryItem[] = tickerPayload.tickers.map((tk) => {
+      const base = tk.baseAsset.toUpperCase();
+      const meta =
+        POPULAR_COIN_BY_BASE.get(base) ?? POPULAR_COIN_BY_BASE.get(stripMultiplierPrefix(base));
+      const cq = evaluateCoinQuality({
+        ticker: tk,
+        marketCapDirAvailable: false,
+        futuresFeedOnline: false,
+      });
+      return {
+        symbol: tk.symbol,
+        baseAsset: base,
+        name: meta?.name ?? base,
+        sector: meta?.sector ?? 'MARKET',
+        aliases: meta?.aliases ?? [],
+        popularityRank: meta?.popularityRank ?? 9999,
+        price: tk.price,
+        priceChange24hPct: tk.priceChange24hPct,
+        volume24hQuote: tk.volume24hQuote,
+        consensusSources: tk.consensusSources,
+        isJunk: cq.isJunk,
+        qualityScore: cq.score,
+        hasLiveFeed: true,
+      };
+    });
+
+    const merged = buildCoinDirectoryFromSources({
+      liveCoins,
+      includeUnlistedPopular: q.length >= 2,
+    });
+    const ranked = searchCoinDirectory(merged, q, {
+      limit,
+      includeJunk: includeJunk || q.length >= 2,
+    });
+
+    return jsonResponse(
+      {
+        totalTickers: tickerPayload.tickers.length,
+        coins: ranked,
+        source: tickerPayload.quality.source,
+        fetchedAt: tickerPayload.quality.fetchedAt,
+        dataQuality: tickerPayload.quality,
+        runtime: 'CLOUDFLARE_EDGE_WORKER',
+      },
+      200,
+      {
+        ...corsHeaders,
+        'Cache-Control': 'public, max-age=15, stale-while-revalidate=30',
+      }
+    );
+  }
+
+  if (path === '/api/market/heatmap' && request.method === 'GET') {
+    const forceRefresh = url.searchParams.get('refresh') === '1';
+    const heatmap = await fetchEdgeHeatmap(env, ctx, forceRefresh);
+    if (!heatmap) {
+      return jsonResponse(
+        { error: 'Upstream spot market feeds temporarily unavailable.', coins: [] },
+        503,
+        corsHeaders
+      );
+    }
+    return jsonResponse(heatmap, 200, {
+      ...corsHeaders,
+      'Cache-Control': 'public, max-age=20, stale-while-revalidate=40',
+    });
+  }
+
+  if (path.startsWith('/api/market/klines/') && request.method === 'GET') {
+    const rawSym = decodeURIComponent(path.replace('/api/market/klines/', ''));
+    const symbol = sanitizeEdgeSymbol(rawSym);
+    if (!symbol) {
+      return jsonResponse({ error: 'Invalid asset symbol format.' }, 400, corsHeaders);
+    }
+    const timeframe = normalizeEdgeTimeframe(url.searchParams.get('timeframe'), '15m');
+    const rawLimit = Number(url.searchParams.get('limit') || 84);
+    const limit = Number.isFinite(rawLimit) ? Math.min(240, Math.max(20, Math.round(rawLimit))) : 84;
+
+    const klines = await fetchEdgeKlines(symbol, timeframe, limit, env, ctx);
+    if (!klines) {
+      return jsonResponse(
+        {
+          error: `Candlestick feeds temporarily unavailable for ${symbol} (${timeframe}).`,
+          candles: [],
+          quality: buildEdgeDataQuality('Edge Klines Failover', Date.now(), 0, 0, [
+            'Binance/Bybit/OKX kline feeds unreachable.',
+          ]),
+        },
+        503,
+        corsHeaders
+      );
+    }
+    return jsonResponse(klines, 200, {
+      ...corsHeaders,
+      'Cache-Control': 'public, max-age=10, stale-while-revalidate=20',
+    });
+  }
+
+  if (path.startsWith('/api/market/coin/') && request.method === 'GET') {
+    const rawSym = decodeURIComponent(path.replace('/api/market/coin/', ''));
+    const symbol = sanitizeEdgeSymbol(rawSym);
+    if (!symbol) {
+      return jsonResponse({ error: 'Invalid asset symbol format.' }, 400, corsHeaders);
+    }
+    const tf = normalizeEdgeTimeframe(url.searchParams.get('timeframe'), '1h');
+    const higherTf: Timeframe =
+      tf === '1m' || tf === '5m' ? '15m' : tf === '15m' || tf === '30m' ? '1h' : tf === '1h' ? '4h' : '1d';
+
+    const [tickerPayload, kRes, hRes, btcRes, global] = await Promise.all([
+      fetchEdgeMultiExchangeTickers(env, ctx),
+      fetchEdgeKlines(symbol, tf, 200, env, ctx),
+      fetchEdgeKlines(symbol, higherTf, 120, env, ctx),
+      symbol !== 'BTCUSDT' ? fetchEdgeKlines('BTCUSDT', tf, 200, env, ctx) : Promise.resolve(null),
+      fetchEdgeGlobalOverview(env, ctx),
+    ]);
+
+    if (!kRes) {
+      return jsonResponse(
+        { error: `Market kline data unavailable for ${symbol} (${tf}).` },
+        503,
+        corsHeaders
+      );
+    }
+
+    const foundTicker = tickerPayload?.tickers.find((tk) => tk.symbol === symbol);
+    const lastCandle = kRes.candles[kRes.candles.length - 1];
+    const price = foundTicker?.price || lastCandle?.close || 0;
+    const syncedCandles =
+      price > 0 && kRes.candles.length > 0
+        ? applyLiveTickToCandles(kRes.candles, price, tf, Date.now(), 260)
+        : kRes.candles;
+
+    const primarySplit = splitClosedAndLiveCandle(syncedCandles, tf);
+    const analysisCandles = primarySplit.analysisCandles;
+    const higherSplit =
+      hRes && hRes.candles.length >= 25 ? splitClosedAndLiveCandle(hRes.candles, higherTf) : null;
+
+    const ticker: MarketTicker = foundTicker ?? {
+      symbol,
+      baseAsset: symbol.replace('USDT', ''),
+      quoteAsset: 'USDT',
+      exchange: kRes.quality.source,
+      marketType: 'SPOT',
+      price,
+      priceChange24hPct: 0,
+      high24h: lastCandle?.high || price,
+      low24h: lastCandle?.low || price,
+      volume24hQuote: (lastCandle?.volume || 0) * price,
+      volume24hBase: lastCandle?.volume || 0,
+    };
+
+    const primaryTech = analyzeTechnicals(analysisCandles, tf);
+    const higherTech = higherSplit ? analyzeTechnicals(higherSplit.analysisCandles, higherTf) : undefined;
+    const btcAnalysisCandles =
+      btcRes && btcRes.candles.length >= 25
+        ? splitClosedAndLiveCandle(btcRes.candles, tf).analysisCandles
+        : btcRes?.candles;
+    const quant = analyzeQuantMetrics(
+      analysisCandles,
+      tf,
+      symbol === 'BTCUSDT' ? analysisCandles : btcAnalysisCandles
+    );
+    const liquidity = analyzeLiquidityAndSMC(analysisCandles);
+    const cvdLiquidation = computeCvdAndLiquidationMap({
+      spotCandles: analysisCandles,
+      perpCandles: [],
+      liquidity,
+      currentPrice: price,
+      spotSource: kRes.quality.source,
+      perpSource: 'Edge stateless mode (no derivatives stream)',
+    });
+    const coinQuality = evaluateCoinQuality({
+      ticker,
+      marketCapDirAvailable: false,
+      candles: analysisCandles,
+      futuresFeedOnline: false,
+    });
+
+    const coinSpreadBps =
+      ticker.crossExchangeSpreadBps ?? tickerPayload?.quality.crossExchangeSpreadBps ?? 0;
+    const crossExchangeAnomaly = coinSpreadBps > 150;
+    const isStaleFeed = Boolean(kRes.quality.isStale || tickerPayload?.quality.isStale);
+    const combinedQuality: DataQualityReport = {
+      ...kRes.quality,
+      completenessPct: Math.min(
+        kRes.quality.completenessPct,
+        tickerPayload?.quality.completenessPct ?? 100
+      ),
+      consensusExchanges: tickerPayload?.quality.consensusExchanges,
+      crossExchangeSpreadBps: coinSpreadBps,
+      isStale: isStaleFeed,
+      status: crossExchangeAnomaly ? 'ERROR' : isStaleFeed ? 'STALE' : kRes.quality.status,
+      integrityClassification: crossExchangeAnomaly
+        ? 'CROSS_EXCHANGE_ANOMALY'
+        : kRes.quality.integrityClassification,
+      isIntegrityVerified:
+        !isStaleFeed &&
+        kRes.quality.status !== 'ERROR' &&
+        (kRes.quality.isIntegrityVerified ?? true) &&
+        !crossExchangeAnomaly,
+      timeframe: tf,
+      candleConfirmationStatus: primarySplit.candleConfirmationStatus,
+      sourcesHealth: tickerPayload?.sourcesHealth,
+    };
+
+    const preliminarySignal = buildDeterministicSignal({
+      ticker,
+      timeframe: tf,
+      primaryTech,
+      higherTech,
+      quant,
+      liquidity,
+      dataQuality: combinedQuality,
+      fearGreedValue: global.fearGreedValue,
+      cvdLiquidation,
+      coinQuality,
+      candleCloseTime: primarySplit.lastClosedCandleTime,
+    });
+
+    return jsonResponse(
+      {
+        ticker,
+        timeframe: tf,
+        higherTimeframe: higherTf,
+        candles: syncedCandles,
+        orderBook: null,
+        microstructure: null,
+        primaryTech,
+        higherTech,
+        quant,
+        liquidity,
+        global,
+        macroContext: null,
+        cvdLiquidation,
+        coinQuality,
+        preliminarySignal,
+        relevantNews: [],
+        dataQuality: combinedQuality,
+        runtime: 'CLOUDFLARE_EDGE_WORKER',
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path === '/api/market/early-alpha' && request.method === 'GET') {
+    const rawLimit = Number(url.searchParams.get('limit') || 12);
+    const limit = Number.isFinite(rawLimit) ? Math.min(24, Math.max(3, Math.round(rawLimit))) : 12;
+    const tickerPayload = await fetchEdgeMultiExchangeTickers(env, ctx);
+    if (!tickerPayload) {
+      return jsonResponse({ error: 'Market feeds unavailable.' }, 503, corsHeaders);
+    }
+    return jsonResponse(
+      computeEarlyAlphaSnapshot({
+        tickers: tickerPayload.tickers.slice(0, 80),
+        streamHealth: tickerPayload.sourcesHealth,
+        limit,
+      }),
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path === '/api/market/volatility-analysis-24h' && request.method === 'GET') {
+    const rawLimit = Number(url.searchParams.get('limit') || 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(20, Math.max(3, Math.round(rawLimit))) : 10;
+    const tickerPayload = await fetchEdgeMultiExchangeTickers(env, ctx);
+    if (!tickerPayload) {
+      return jsonResponse({ error: 'Market feeds unavailable.' }, 503, corsHeaders);
+    }
+    const top = tickerPayload.tickers.slice(0, limit);
+    const klines = await Promise.allSettled(
+      top.map((tk) => fetchEdgeKlines(tk.symbol, '1h', 25, env, ctx))
+    );
+    const stats = top.map((tk, i) => {
+      const r = klines[i];
+      return computeCoinPriceStdDev24h(
+        r.status === 'fulfilled' && r.value ? r.value.candles : [],
+        tk
+      );
+    });
+    return jsonResponse(
+      summarizeMarketVolatility24h(stats, `${tickerPayload.quality.source} · Edge 1H Klines`),
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path.startsWith('/api/market/volatility-forecast/') && request.method === 'GET') {
+    const rawSym = decodeURIComponent(path.replace('/api/market/volatility-forecast/', ''));
+    const symbol = sanitizeEdgeSymbol(rawSym);
+    if (!symbol) {
+      return jsonResponse({ error: 'Invalid asset symbol format.' }, 400, corsHeaders);
+    }
+    const kRes = await fetchEdgeKlines(symbol, '1h', 96, env, ctx);
+    if (!kRes) {
+      return jsonResponse({ error: `Candles unavailable for ${symbol}` }, 503, corsHeaders);
+    }
+    return jsonResponse(
+      buildQuantVolatilityForecast(symbol, kRes.candles, kRes.quality.source, kRes.quality.isStale),
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path === '/api/market/correlation-matrix' && request.method === 'GET') {
+    const winParam = url.searchParams.get('window');
+    const window: CorrelationWindow = winParam === '24h' || winParam === '30d' ? winParam : '7d';
+    const rawLimit = Number(url.searchParams.get('limit') || 8);
+    const limit = Number.isFinite(rawLimit) ? Math.min(12, Math.max(3, Math.round(rawLimit))) : 8;
+    const tickerPayload = await fetchEdgeMultiExchangeTickers(env, ctx);
+    if (!tickerPayload) {
+      return jsonResponse({ error: 'Market feeds unavailable.' }, 503, corsHeaders);
+    }
+    const top = tickerPayload.tickers.slice(0, limit);
+    const tf: Timeframe = window === '24h' ? '1h' : window === '30d' ? '1d' : '4h';
+    const bars = window === '24h' ? 25 : window === '30d' ? 31 : 43;
+    const klines = await Promise.allSettled(
+      top.map((tk) => fetchEdgeKlines(tk.symbol, tf, bars, env, ctx))
+    );
+    const seriesList = top.map((tk, i) => ({
+      ticker: tk,
+      candles: klines[i].status === 'fulfilled' && klines[i].value ? klines[i].value!.candles : [],
+    }));
+    return jsonResponse(
+      buildCorrelationMatrix(seriesList, window, `${tickerPayload.quality.source} · Edge Klines`),
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path.startsWith('/api/market/long-term-forecast/') && request.method === 'GET') {
+    const rawSym = decodeURIComponent(path.replace('/api/market/long-term-forecast/', ''));
+    const symbol = sanitizeEdgeSymbol(rawSym);
+    if (!symbol) {
+      return jsonResponse({ error: 'Invalid asset symbol format.' }, 400, corsHeaders);
+    }
+    const mode: LongTermHorizonMode =
+      (url.searchParams.get('mode') || 'MONTHLY').toUpperCase() === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
+    const interval: '1d' | '1w' = mode === 'YEARLY' ? '1w' : '1d';
+    const kRes = await fetchEdgeKlines(symbol, interval, mode === 'YEARLY' ? 200 : 240, env, ctx);
+    if (!kRes) {
+      return jsonResponse({ error: `Candles unavailable for ${symbol}` }, 503, corsHeaders);
+    }
+    return jsonResponse(
+      buildLongTermRegressionForecast({
+        symbol,
+        mode,
+        candles: kRes.candles,
+        intervalUsed: interval,
+        source: kRes.quality.source,
+      }),
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path.startsWith('/api/market/price-forecast/') && request.method === 'GET') {
+    const rawSym = decodeURIComponent(path.replace('/api/market/price-forecast/', ''));
+    const symbol = sanitizeEdgeSymbol(rawSym);
+    if (!symbol) {
+      return jsonResponse({ error: 'Invalid asset symbol format.' }, 400, corsHeaders);
+    }
+    const tf = normalizeEdgeTimeframe(url.searchParams.get('timeframe'), '1h');
+    const horizonSteps = Number(url.searchParams.get('horizon')) === 24 ? 24 : 12;
+    const kRes = await fetchEdgeKlines(symbol, tf, 120, env, ctx);
+    if (!kRes) {
+      return jsonResponse({ error: `Candles unavailable for ${symbol}` }, 503, corsHeaders);
+    }
+    const split = splitClosedAndLiveCandle(kRes.candles, tf);
+    const analysisCandles = split.analysisCandles.length >= 25 ? split.analysisCandles : kRes.candles;
+    const tech = analyzeTechnicals(analysisCandles, tf);
+    const quant = analyzeQuantMetrics(analysisCandles, tf, analysisCandles);
+    const liquidity = analyzeLiquidityAndSMC(analysisCandles);
+    return jsonResponse(
+      buildQuantPriceForecastBaseline({
+        symbol,
+        timeframe: tf,
+        candles: analysisCandles,
+        tech,
+        quant,
+        liquidity,
+        horizonSteps,
+        source: kRes.quality.source,
+        isStale: kRes.quality.isStale,
+      }),
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path === '/api/market/trend-prediction' && request.method === 'GET') {
+    const symbol = sanitizeEdgeSymbol(url.searchParams.get('symbol') || 'BTCUSDT');
+    if (!symbol) {
+      return jsonResponse({ error: 'Invalid asset symbol format.' }, 400, corsHeaders);
+    }
+    const rawHor = String(url.searchParams.get('horizon') || '24H').toUpperCase();
+    const horizon = (rawHor in HORIZON_SPEC ? rawHor : '24H') as keyof typeof HORIZON_SPEC;
+    const spec = HORIZON_SPEC[horizon];
+    const [tickerPayload, global, kPrimary, k1h, k4h] = await Promise.all([
+      fetchEdgeMultiExchangeTickers(env, ctx),
+      fetchEdgeGlobalOverview(env, ctx),
+      fetchEdgeKlines(symbol, spec.anchorTimeframe, 120, env, ctx),
+      spec.anchorTimeframe !== '1h'
+        ? fetchEdgeKlines(symbol, '1h', 90, env, ctx)
+        : Promise.resolve(null),
+      spec.anchorTimeframe !== '4h'
+        ? fetchEdgeKlines(symbol, '4h', 80, env, ctx)
+        : Promise.resolve(null),
+    ]);
+    if (!kPrimary) {
+      return jsonResponse({ error: `Candles unavailable for ${symbol}` }, 503, corsHeaders);
+    }
+    const candlesByTf: Partial<Record<Timeframe, OHLCV[]>> = {
+      [spec.anchorTimeframe]: kPrimary.candles,
+    };
+    if (k1h?.candles?.length) candlesByTf['1h'] = k1h.candles;
+    if (k4h?.candles?.length) candlesByTf['4h'] = k4h.candles;
+
+    const tickers = tickerPayload?.tickers ?? [];
+    const ticker = tickers.find((tk) => tk.symbol === symbol) || null;
+    const btcTicker = tickers.find((tk) => tk.symbol === 'BTCUSDT') || tickers[0] || null;
+    const advancingPct =
+      tickers.length > 0
+        ? (tickers.filter((tk) => tk.priceChange24hPct > 0).length / tickers.length) * 100
+        : 50;
+
+    return jsonResponse(
+      buildMarketTrendPrediction({
+        symbol,
+        horizon,
+        candlesByTf,
+        livePrice: ticker?.price,
+        ticker,
+        btcTicker,
+        advancingPct,
+        global,
+        source: `${kPrimary.quality.source} · Edge`,
+        isStale: Boolean(kPrimary.quality.isStale || tickerPayload?.quality.isStale),
+      }),
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path === '/api/market/sentiment' && request.method === 'GET') {
+    const [tickerPayload, global, news] = await Promise.all([
+      fetchEdgeMultiExchangeTickers(env, ctx),
+      fetchEdgeGlobalOverview(env, ctx),
+      fetchEdgeCryptoNews(env, ctx),
+    ]);
+    const tickers = tickerPayload?.tickers ?? [];
+    const btc = tickers.find((t) => t.symbol === 'BTCUSDT') || tickers[0] || null;
+    const eth = tickers.find((t) => t.symbol === 'ETHUSDT') || null;
+    const adv =
+      tickers.length > 0
+        ? (tickers.filter((t) => t.priceChange24hPct > 0).length / tickers.length) * 100
+        : 50;
+    return jsonResponse(
+      buildQuantMarketSentimentBaseline({
+        global,
+        btcTicker: btc,
+        ethTicker: eth,
+        advancingPct: adv,
+        scannerRows: [],
+        news,
+      }),
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path === '/api/market/onchain-flow' && request.method === 'GET') {
+    const [tickerPayload, global] = await Promise.all([
+      fetchEdgeMultiExchangeTickers(env, ctx),
+      fetchEdgeGlobalOverview(env, ctx),
+    ]);
+    const tickers = tickerPayload?.tickers ?? [];
+    const btc = tickers.find((t) => t.symbol === 'BTCUSDT') || tickers[0] || null;
+    return jsonResponse(buildFallbackOnChainSummary(btc, global), 200, corsHeaders);
+  }
+
+  if (path === '/api/market/macro' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+    return jsonResponse(unavailableMacroContext(), 200, corsHeaders);
+  }
+
+  if (path === '/api/signals/live-radar' && request.method === 'GET') {
+    const tf = normalizeEdgeTimeframe(url.searchParams.get('timeframe'), '1h');
+    const higherTf: Timeframe =
+      tf === '1m' || tf === '5m' ? '15m' : tf === '15m' || tf === '30m' ? '1h' : tf === '1h' ? '4h' : '1d';
+    const [tickerPayload, global] = await Promise.all([
+      fetchEdgeMultiExchangeTickers(env, ctx),
+      fetchEdgeGlobalOverview(env, ctx),
+    ]);
+    if (!tickerPayload) {
+      return jsonResponse({ error: 'Market feeds unavailable.' }, 503, corsHeaders);
+    }
+    const majors = tickerPayload.tickers.slice(0, 8);
+    const kRes = await Promise.allSettled(
+      majors.map(async (tk) => {
+        const [pRes, hRes] = await Promise.all([
+          fetchEdgeKlines(tk.symbol, tf, 120, env, ctx),
+          fetchEdgeKlines(tk.symbol, higherTf, 80, env, ctx),
+        ]);
+        return { tk, pRes, hRes };
+      })
+    );
+    const candidates = kRes
+      .filter(
+        (
+          r
+        ): r is PromiseFulfilledResult<{
+          tk: MarketTicker;
+          pRes: EdgeKlinesPayload | null;
+          hRes: EdgeKlinesPayload | null;
+        }> => r.status === 'fulfilled' && Boolean(r.value.pRes)
+      )
+      .map(({ value: { tk, pRes, hRes } }) => {
+        const primary = pRes!;
+        const split = splitClosedAndLiveCandle(primary.candles, tf);
+        const hSplit = hRes ? splitClosedAndLiveCandle(hRes.candles, higherTf) : null;
+        const tech = analyzeTechnicals(split.analysisCandles, tf);
+        const hTech =
+          hSplit && hSplit.analysisCandles.length >= 25
+            ? analyzeTechnicals(hSplit.analysisCandles, higherTf)
+            : undefined;
+        const quant = analyzeQuantMetrics(split.analysisCandles, tf, split.analysisCandles);
+        const liq = analyzeLiquidityAndSMC(split.analysisCandles);
+        const quality: DataQualityReport = {
+          ...primary.quality,
+          candleConfirmationStatus: split.candleConfirmationStatus,
+        };
+        const sig = buildDeterministicSignal({
+          ticker: tk,
+          timeframe: tf,
+          primaryTech: tech,
+          higherTech: hTech,
+          quant,
+          liquidity: liq,
+          dataQuality: quality,
+          fearGreedValue: global.fearGreedValue,
+          candleCloseTime: split.lastClosedCandleTime,
+        });
+        return scoreAndRankRadarCandidate(sig, { macro: null });
+      });
+
+    return jsonResponse(buildLiveRadarSummary(tf, candidates, 120, null), 200, corsHeaders);
+  }
+
+  if (path === '/api/news' && request.method === 'GET') {
+    const forceRefresh = url.searchParams.get('refresh') === '1';
+    const items = await fetchEdgeCryptoNews(env, ctx, forceRefresh);
+    return jsonResponse(
+      {
+        items,
+        fetchedAt: items[0]?.publishedAt || 0,
+        runtime: 'CLOUDFLARE_EDGE_WORKER',
+      },
+      200,
+      {
+        ...corsHeaders,
+        'Cache-Control': 'public, max-age=60, stale-while-revalidate=120',
+      }
+    );
+  }
+
+  if (path === '/api/news/digest' && request.method === 'GET') {
+    const items = await fetchEdgeCryptoNews(env, ctx);
+    return jsonResponse(
+      {
+        digest: buildDeterministicNewsDigest(items),
+        news: items,
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  // ==================== CLASS B: EDGE DB READ ROUTES ====================
 
   if (path === '/api/health' || path === '/api/health/ready') {
     const db = await pingEdgeDatabase(env);
@@ -272,57 +2273,6 @@ export async function handleEdgeRequest(
     );
   }
 
-  if ((path === '/api/market/overview' || path === '/api/market/coins') && request.method === 'GET') {
-    const cacheKey = 'edge:market:overview:v1';
-    if (env.NEXUS_CACHE_KV) {
-      const cached = (await env.NEXUS_CACHE_KV.get(cacheKey, 'json')) as Record<string, unknown> | null;
-      if (cached) {
-        return jsonResponse({ ...cached, edgeCacheHit: true }, 200, {
-          ...corsHeaders,
-          'Cache-Control': 'public, max-age=15, stale-while-revalidate=30',
-        });
-      }
-    }
-
-    const upstream = await fetchUpstreamExchangeTickers();
-    if (!upstream.ok) {
-      return jsonResponse(
-        {
-          error: 'Upstream spot market feeds temporarily unavailable.',
-          dataQuality: { status: 'ERROR', isStale: true, completenessPct: 0 },
-        },
-        503,
-        corsHeaders
-      );
-    }
-
-    const payload = {
-      source: upstream.source,
-      fetchedAt: upstream.fetchedAt,
-      tickers: upstream.tickers,
-      dataQuality: {
-        status: 'LIVE',
-        isStale: false,
-        completenessPct: 100,
-        provenance: {
-          source: upstream.source,
-          marketType: 'SPOT',
-          timestamp: upstream.fetchedAt,
-          receivedAt: Date.now(),
-          isStale: false,
-          qualityStatus: 'LIVE',
-        },
-      },
-    };
-    if (env.NEXUS_CACHE_KV && ctx) {
-      ctx.waitUntil(env.NEXUS_CACHE_KV.put(cacheKey, JSON.stringify(payload), { expirationTtl: 30 }));
-    }
-    return jsonResponse(payload, 200, {
-      ...corsHeaders,
-      'Cache-Control': 'public, max-age=15, stale-while-revalidate=30',
-    });
-  }
-
   if (path === '/api/storage/status' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
     const db = await pingEdgeDatabase(env);
     return jsonResponse(
@@ -331,6 +2281,7 @@ export async function handleEdgeRequest(
         isDurableProductionDb: db.connected,
         dbConfigured: db.configured,
         dbConnected: db.connected,
+        provider: db.provider,
         dbError: db.error,
         schemaFile: 'db/schema.sql',
         warning: db.connected
@@ -342,63 +2293,205 @@ export async function handleEdgeRequest(
     );
   }
 
-  if (path === '/api/execution/status' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+  if (path === '/api/risk/kill-switch' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+    const killSwitch = await readEdgeKillSwitch(env, maintenanceMode);
+    return jsonResponse({ killSwitch, runtime: 'CLOUDFLARE_EDGE_WORKER' }, 200, corsHeaders);
+  }
+
+  if (path === '/api/auth/status' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+    const { token, transport } = extractEdgeSessionToken(request);
+    const verified =
+      token && env.SESSION_SECRET ? await verifyEdgeSessionToken(token, env.SESSION_SECRET) : null;
+    const [bootstrapSummary, killSwitch] = await Promise.all([
+      readEdgeAuthBootstrapSummary(env),
+      readEdgeKillSwitch(env, maintenanceMode),
+    ]);
+
     return jsonResponse(
       {
-        stages: [
-          {
-            stage: 'PAPER_SIMULATION',
-            status: env.NEXUS_MAINTENANCE_MODE === 'true' ? 'HALTED_BY_KILL_SWITCH' : 'ACTIVE',
-            description: 'Client/Origin paper simulation mode.',
-          },
-          {
-            stage: 'EXCHANGE_TESTNET_DRY_RUN',
-            status: env.ORIGIN_BACKEND_URL?.trim() ? 'READY' : 'LOCKED',
-            description: 'Requires ORIGIN_BACKEND_URL for server-side pre-trade execution preview.',
-          },
-          {
-            stage: 'LIVE_EXECUTION_LOCKED',
-            status: 'LOCKED',
-            description: 'LIVE EXECUTION NOT IMPLEMENTED — Fail-closed at Edge gateway.',
-          },
-        ],
-        fillConfirmationPolicy: 'STRICT_EXCHANGE_POLL_REQUIRED',
-        liveTradingEnabled: false,
-        liveExecutionEnabled: false,
-        liveReadinessState: 'LOCKED',
-        liveConnectorImplemented: false,
-        liveStatusNotice: 'LIVE EXECUTION NOT IMPLEMENTED',
-        supportedExchanges: ['BINANCE', 'BYBIT', 'OKX'],
+        authenticated: Boolean(verified),
+        user: verified
+          ? {
+              id: verified.uid,
+              role: verified.role,
+              displayName: verified.role === 'ADMIN' ? 'Administrator' : 'Trader',
+            }
+          : null,
+        authTransport: verified ? transport : null,
+        activeSessionsCount: verified ? 1 : 0,
+        ...bootstrapSummary,
+        killSwitch,
+        execution: {
+          liveTradingEnabled: false,
+          liveExecutionEnabled: false,
+          liveReadinessState: 'LOCKED',
+          liveConnectorImplemented: false,
+          liveStatusNotice: 'LIVE EXECUTION NOT IMPLEMENTED',
+        },
+        runtime: 'CLOUDFLARE_EDGE_WORKER',
       },
       200,
       corsHeaders
     );
   }
 
-  if (path === '/api/auth/verify' && request.method === 'GET') {
-    const authHeader = request.headers.get('Authorization') || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const verified = env.SESSION_SECRET
-      ? await verifyEdgeSessionToken(token, env.SESSION_SECRET)
-      : null;
+  if (path === '/api/signals' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+    const [storedSignals, tickerPayload] = await Promise.all([
+      readEdgeSignals(env, 100),
+      fetchEdgeMultiExchangeTickers(env, ctx),
+    ]);
+    const priceMap: Record<string, number> = {};
+    for (const tk of tickerPayload?.tickers ?? []) {
+      priceMap[tk.symbol] = tk.price;
+    }
+    const evaluated = evaluateSignalsWithPrices(storedSignals, priceMap);
     return jsonResponse(
       {
-        authenticated: Boolean(verified),
-        userId: verified?.uid ?? null,
-        role: verified?.role ?? null,
-        expiresAt: verified?.exp ?? null,
+        signals: evaluated.signals,
+        stats: computeSignalPerformanceStats(evaluated.signals),
+        runtime: 'CLOUDFLARE_EDGE_WORKER',
       },
-      verified ? 200 : 401,
+      200,
       corsHeaders
     );
   }
 
-  // Forward remaining stateful / AI routes to origin Node backend if configured (hybrid migration mode)
+  if (path === '/api/debates' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+    const debates = await readEdgeDebates(env, 25);
+    return jsonResponse({ debates, runtime: 'CLOUDFLARE_EDGE_WORKER' }, 200, corsHeaders);
+  }
+
+  if (path === '/api/alerts' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+    const { token } = extractEdgeSessionToken(request);
+    const verified =
+      token && env.SESSION_SECRET ? await verifyEdgeSessionToken(token, env.SESSION_SECRET) : null;
+    const [globalAlerts, userWs] = await Promise.all([
+      readEdgeGlobalAlerts(env),
+      verified ? readEdgeUserWorkspace(env, verified.uid) : Promise.resolve(null),
+    ]);
+    const privateAlerts = Array.isArray(userWs?.alerts) ? userWs.alerts : [];
+    const rules = verified && Array.isArray(userWs?.priceAlertRules) ? userWs.priceAlertRules : [];
+    return jsonResponse(
+      {
+        alerts: [...privateAlerts, ...globalAlerts].slice(0, 80),
+        rules,
+        runtime: 'CLOUDFLARE_EDGE_WORKER',
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path === '/api/bootstrap' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+    const { token, transport } = extractEdgeSessionToken(request);
+    const verified =
+      token && env.SESSION_SECRET ? await verifyEdgeSessionToken(token, env.SESSION_SECRET) : null;
+
+    const [builtOverview, news, storedSignals, debates, globalAlerts, killSwitch, authSummary, userWs] =
+      await Promise.all([
+        buildEdgeScannerAndOverview(env, ctx),
+        fetchEdgeCryptoNews(env, ctx),
+        readEdgeSignals(env, 100),
+        readEdgeDebates(env, 25),
+        readEdgeGlobalAlerts(env),
+        readEdgeKillSwitch(env, maintenanceMode),
+        readEdgeAuthBootstrapSummary(env),
+        verified ? readEdgeUserWorkspace(env, verified.uid) : Promise.resolve(null),
+      ]);
+
+    if (!builtOverview) {
+      return jsonResponse(
+        { error: 'Upstream spot market feeds temporarily unavailable.' },
+        503,
+        corsHeaders
+      );
+    }
+
+    const priceMap: Record<string, number> = {};
+    for (const tk of builtOverview.tickers) {
+      priceMap[tk.symbol] = tk.price;
+    }
+
+    const evaluatedSignals = evaluateSignalsWithPrices(storedSignals, priceMap);
+    const stats = computeSignalPerformanceStats(evaluatedSignals.signals);
+
+    const positions = (Array.isArray(userWs?.portfolio) ? userWs.portfolio : []) as PortfolioPosition[];
+    const accountEquityUsd =
+      typeof userWs?.accountEquityUsd === 'number' && Number.isFinite(userWs.accountEquityUsd)
+        ? userWs.accountEquityUsd
+        : 10000;
+    const rawPaper = userWs?.paperAccount as PaperAccountState | undefined;
+    const paperAccount: PaperAccountState =
+      rawPaper && Array.isArray(rawPaper.orders)
+        ? rawPaper
+        : { balanceUsd: 10000, initialBalanceUsd: 10000, orders: [] };
+    const priceAlertRules = (
+      Array.isArray(userWs?.priceAlertRules) ? userWs.priceAlertRules : []
+    ) as PriceAlertRule[];
+    const privateAlerts = (Array.isArray(userWs?.alerts) ? userWs.alerts : []) as AlertEvent[];
+
+    const { tickers: _t, sourcesHealth, ...overviewWithoutRawTickers } = builtOverview;
+
+    return jsonResponse(
+      {
+        overview: overviewWithoutRawTickers,
+        signals: evaluatedSignals.signals,
+        stats,
+        debates,
+        news,
+        macro: unavailableMacroContext(),
+        portfolio: {
+          positions,
+          accountEquityUsd,
+          priceMap,
+          riskSummary: analyzePortfolioRisk(positions, priceMap, accountEquityUsd),
+        },
+        paperTrading: {
+          account: paperAccount,
+          summary: computePaperAccountSummary(paperAccount),
+        },
+        priceAlertRules,
+        alerts: [...privateAlerts, ...globalAlerts].slice(0, 80),
+        sourcesHealth,
+        authStatus: {
+          authenticated: Boolean(verified),
+          user: verified
+            ? {
+                id: verified.uid,
+                role: verified.role,
+                displayName: verified.role === 'ADMIN' ? 'Administrator' : 'Trader',
+              }
+            : null,
+          authTransport: verified ? transport : null,
+          activeSessionsCount: verified ? 1 : 0,
+          ...authSummary,
+          killSwitch,
+        },
+        runtime: 'CLOUDFLARE_EDGE_WORKER',
+      },
+      200,
+      {
+        ...corsHeaders,
+        'Cache-Control': 'private, no-cache, must-revalidate',
+        Vary: 'Authorization, Cookie',
+      }
+    );
+  }
+
+  // ==================== CLASS D: STATEFUL / EXTERNAL ORIGIN FORWARDING ====================
+
   if (env.ORIGIN_BACKEND_URL?.trim()) {
     try {
       const target = `${env.ORIGIN_BACKEND_URL.trim().replace(/\/+$/, '')}${path}${url.search}`;
       const forwardedHeaders = new Headers(request.headers);
-      for (const h of ['host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'cf-connecting-ip']) {
+      for (const h of [
+        'host',
+        'connection',
+        'keep-alive',
+        'transfer-encoding',
+        'upgrade',
+        'cf-connecting-ip',
+      ]) {
         forwardedHeaders.delete(h);
       }
       const controller = new AbortController();
@@ -438,14 +2531,22 @@ export async function handleEdgeRequest(
     path.startsWith('/api/execution') ||
     path.startsWith('/api/signals') ||
     path.startsWith('/api/price-alerts') ||
+    path.startsWith('/api/alerts') ||
+    path.startsWith('/api/backtest') ||
     path.startsWith('/api/agents') ||
-    path.startsWith('/api/stream');
+    path.startsWith('/api/ai') ||
+    path.startsWith('/api/security') ||
+    path.startsWith('/api/stream') ||
+    path.startsWith('/api/market/microstructure/') ||
+    path.startsWith('/api/market/cvd-liquidation/');
 
   if (isStatefulApi) {
     return jsonResponse(
       {
-        error: 'Stateful API route requires ORIGIN_BACKEND_URL (managed Node.js backend) configured on Cloudflare Edge.',
+        error:
+          'Stateful API route requires ORIGIN_BACKEND_URL (managed serverless container / origin runtime) configured on Cloudflare Edge.',
         code: 'ORIGIN_BACKEND_REQUIRED',
+        routeClass: 'D_STATEFUL_ORIGIN',
       },
       503,
       corsHeaders
@@ -454,7 +2555,7 @@ export async function handleEdgeRequest(
 
   return jsonResponse(
     {
-      error: `Edge gateway route not handled locally: ${path}. Configure ORIGIN_BACKEND_URL or deploy specialized edge handlers.`,
+      error: `Edge gateway route not handled locally: ${path}.`,
       code: 'EDGE_ROUTE_NOT_CONFIGURED',
     },
     404,
@@ -463,14 +2564,21 @@ export async function handleEdgeRequest(
 }
 
 export async function handleEdgeCronScheduled(env: EdgeGatewayEnv): Promise<void> {
-  const upstream = await fetchUpstreamExchangeTickers();
-  if (!upstream.ok) return;
+  const tickerPayload = await fetchEdgeMultiExchangeTickers(env, undefined, true);
+  if (!tickerPayload) return;
 
   const snapshot = {
-    source: upstream.source,
-    fetchedAt: upstream.fetchedAt,
-    count: upstream.tickers.length,
-    topSymbols: upstream.tickers.slice(0, 15),
+    source: tickerPayload.quality.source,
+    fetchedAt: tickerPayload.quality.fetchedAt,
+    count: tickerPayload.tickers.length,
+    crossExchangeSpreadBps: tickerPayload.quality.crossExchangeSpreadBps,
+    consensusExchanges: tickerPayload.quality.consensusExchanges,
+    topSymbols: tickerPayload.tickers.slice(0, 15).map((t) => ({
+      symbol: t.symbol,
+      price: t.price,
+      priceChange24hPct: t.priceChange24hPct,
+      volume24hQuote: t.volume24hQuote,
+    })),
   };
 
   if (env.NEXUS_CACHE_KV) {
@@ -493,7 +2601,7 @@ export async function handleEdgeQueueBatch(
         receivedAt: Date.now(),
         payload: msg.body,
       });
-      if (res.ok || !env.NEON_HTTP_SQL_ENDPOINT) {
+      if (res.ok || (!env.NEON_HTTP_SQL_ENDPOINT && !env.SUPABASE_URL)) {
         msg.ack();
       } else {
         msg.retry();
