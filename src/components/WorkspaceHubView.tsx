@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Bell,
@@ -52,16 +52,35 @@ import {
 } from '../utils/format';
 import { useLocale } from '../i18n/LocaleContext';
 import { BrowserPushPermission } from '../utils/notifications';
-import { AuthUserProfile } from './AuthSecurityModal';
+import type { AuthUserProfile } from './AuthSecurityModal';
 import { CoinSearchPicker } from './CoinSearchPicker';
-import { GovernanceExecutionPanel } from './GovernanceExecutionPanel';
-import { PaperOrderDraft, PaperTradingView } from './PaperTradingView';
-import { PortfolioAllocationChart } from './PortfolioAllocationChart';
-import { PortfolioHedgePanel } from './PortfolioHedgePanel';
-import { PortfolioRiskRadarChart } from './PortfolioRiskRadarChart';
-import { PriceAlertDraft, PriceAlertsManagerView } from './PriceAlertsManagerView';
-import { Workspace3D } from './Workspace3D';
-import { WorkspaceSystemicCorrelationView } from './WorkspaceSystemicCorrelationView';
+import type { PaperOrderDraft } from './PaperTradingView';
+import type { PriceAlertDraft } from './PriceAlertsManagerView';
+
+const GovernanceExecutionPanel = lazy(() =>
+  import('./GovernanceExecutionPanel').then((m) => ({ default: m.GovernanceExecutionPanel }))
+);
+const PaperTradingView = lazy(() =>
+  import('./PaperTradingView').then((m) => ({ default: m.PaperTradingView }))
+);
+const PortfolioAllocationChart = lazy(() =>
+  import('./PortfolioAllocationChart').then((m) => ({ default: m.PortfolioAllocationChart }))
+);
+const PortfolioHedgePanel = lazy(() =>
+  import('./PortfolioHedgePanel').then((m) => ({ default: m.PortfolioHedgePanel }))
+);
+const PortfolioRiskRadarChart = lazy(() =>
+  import('./PortfolioRiskRadarChart').then((m) => ({ default: m.PortfolioRiskRadarChart }))
+);
+const PriceAlertsManagerView = lazy(() =>
+  import('./PriceAlertsManagerView').then((m) => ({ default: m.PriceAlertsManagerView }))
+);
+const Workspace3D = lazy(() =>
+  import('./Workspace3D').then((m) => ({ default: m.Workspace3D }))
+);
+const WorkspaceSystemicCorrelationView = lazy(() =>
+  import('./WorkspaceSystemicCorrelationView').then((m) => ({ default: m.WorkspaceSystemicCorrelationView }))
+);
 
 interface WorkspaceHubViewProps {
   agentReports: AgentReport[];
@@ -399,7 +418,9 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
       )}
 
       {subTab === '3d' && !focusMode && (
-        <Workspace3D agentReports={agentReports} isRunningDebate={isRunningDebate} />
+        <Suspense fallback={<div className="h-[420px] rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+          <Workspace3D agentReports={agentReports} isRunningDebate={isRunningDebate} />
+        </Suspense>
       )}
 
       {subTab === '3d' && focusMode && (
@@ -611,42 +632,48 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
       )}
 
       {subTab === 'paper' && (
-        <PaperTradingView
-          account={paperAccount}
-          summary={paperSummary}
-          priceMap={priceMap}
-          scannerRows={scannerRows}
-          draft={paperDraft}
-          onClearDraft={onClearPaperDraft}
-          onPlaceOrder={onPlacePaperOrder}
-          onModifyOrder={onModifyPaperOrder}
-          onCloseOrCancelOrder={onCloseOrCancelPaperOrder}
-          onResetAccount={onResetPaperAccount}
-        />
+        <Suspense fallback={<div className="h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+          <PaperTradingView
+            account={paperAccount}
+            summary={paperSummary}
+            priceMap={priceMap}
+            scannerRows={scannerRows}
+            draft={paperDraft}
+            onClearDraft={onClearPaperDraft}
+            onPlaceOrder={onPlacePaperOrder}
+            onModifyOrder={onModifyPaperOrder}
+            onCloseOrCancelOrder={onCloseOrCancelPaperOrder}
+            onResetAccount={onResetPaperAccount}
+          />
+        </Suspense>
       )}
 
       {subTab === 'correlation' && (
-        <WorkspaceSystemicCorrelationView
-          scannerRows={scannerRows}
-          positions={positions}
-          paperOrders={paperAccount.orders}
-          onOpenCoin={onOpenCoin}
-        />
+        <Suspense fallback={<div className="h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+          <WorkspaceSystemicCorrelationView
+            scannerRows={scannerRows}
+            positions={positions}
+            paperOrders={paperAccount.orders}
+            onOpenCoin={onOpenCoin}
+          />
+        </Suspense>
       )}
 
       {subTab === 'portfolio' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <PortfolioHedgePanel
-            positions={positions}
-            paperAccount={paperAccount}
-            accountEquityUsd={accountEquityUsd || calcEquity}
-            priceMap={priceMap}
-            scannerRows={scannerRows}
-            macro={macro}
-            onPlacePaperOrder={onPlacePaperOrder}
-            onAddPosition={onAddPosition}
-            onOpenCoin={onOpenCoin}
-          />
+          <Suspense fallback={<div className="lg:col-span-6 h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+            <PortfolioHedgePanel
+              positions={positions}
+              paperAccount={paperAccount}
+              accountEquityUsd={accountEquityUsd || calcEquity}
+              priceMap={priceMap}
+              scannerRows={scannerRows}
+              macro={macro}
+              onPlacePaperOrder={onPlacePaperOrder}
+              onAddPosition={onAddPosition}
+              onOpenCoin={onOpenCoin}
+            />
+          </Suspense>
 
           {/* Position Size & Risk Calculator */}
           <div className="lg:col-span-6 rounded-xl border border-stone-800 bg-[#12100E] p-4 space-y-4">
@@ -860,12 +887,14 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
               </div>
             ) : (
               <div data-testid="portfolio-charts-container" className="space-y-4">
-                <PortfolioAllocationChart positions={positions} priceMap={priceMap} />
+                <Suspense fallback={<div className="h-56 rounded-xl border border-stone-800 bg-[#0A0908] nexus-skeleton" />}>
+                  <PortfolioAllocationChart positions={positions} priceMap={priceMap} />
 
-                <PortfolioRiskRadarChart
-                  riskSummary={liveRiskSummary}
-                  accountEquityUsd={accountEquityUsd || calcEquity}
-                />
+                  <PortfolioRiskRadarChart
+                    riskSummary={liveRiskSummary}
+                    accountEquityUsd={accountEquityUsd || calcEquity}
+                  />
+                </Suspense>
               </div>
             )}
 
@@ -1082,35 +1111,39 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
       )}
 
       {subTab === 'alerts' && (
-        <PriceAlertsManagerView
-          rules={priceAlertRules}
-          alerts={alerts}
-          priceMap={priceMap}
-          scannerRows={scannerRows}
-          draft={priceAlertDraft}
-          pushPermission={pushPermission}
-          soundEnabled={soundEnabled}
-          onToggleSound={onToggleSound}
-          onRequestPushPermission={onRequestPushPermission}
-          onSendTestPush={onSendTestPush}
-          onClearDraft={onClearPriceAlertDraft}
-          onCreateRule={onCreatePriceAlert}
-          onUpdateRule={onUpdatePriceAlert}
-          onDeleteRule={onDeletePriceAlert}
-          onAckAlerts={onAckAlerts}
-          onDeleteAlert={onDeleteAlert}
-          onClearReadAlerts={onClearReadAlerts}
-          onOpenCoin={onOpenCoin}
-          onOpenPaperTrade={onOpenPaperTrade}
-        />
+        <Suspense fallback={<div className="h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+          <PriceAlertsManagerView
+            rules={priceAlertRules}
+            alerts={alerts}
+            priceMap={priceMap}
+            scannerRows={scannerRows}
+            draft={priceAlertDraft}
+            pushPermission={pushPermission}
+            soundEnabled={soundEnabled}
+            onToggleSound={onToggleSound}
+            onRequestPushPermission={onRequestPushPermission}
+            onSendTestPush={onSendTestPush}
+            onClearDraft={onClearPriceAlertDraft}
+            onCreateRule={onCreatePriceAlert}
+            onUpdateRule={onUpdatePriceAlert}
+            onDeleteRule={onDeletePriceAlert}
+            onAckAlerts={onAckAlerts}
+            onDeleteAlert={onDeleteAlert}
+            onClearReadAlerts={onClearReadAlerts}
+            onOpenCoin={onOpenCoin}
+            onOpenPaperTrade={onOpenPaperTrade}
+          />
+        </Suspense>
       )}
 
       {subTab === 'governance' && (
-        <GovernanceExecutionPanel
-          currentUser={currentUser}
-          priceMap={priceMap}
-          onOpenAuthModal={onOpenAuthModal || (() => {})}
-        />
+        <Suspense fallback={<div className="h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+          <GovernanceExecutionPanel
+            currentUser={currentUser}
+            priceMap={priceMap}
+            onOpenAuthModal={onOpenAuthModal || (() => {})}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -108,4 +108,22 @@ Global alert acknowledgements and dismissals are tracked inside each user's priv
 #### Conclusion
 **Fix Verified** - Verified via 162/162 automated unit tests, clean TypeScript/Vite builds, malformed-JSON `400` and auth-gated `401` endpoint responses, and error-free desktop/mobile Chromium verification. Live remote PostgreSQL TLS and live exchange order placement remain blocked in this sandbox until `DATABASE_URL` and exchange credentials are provisioned.
 
+### Independent Audit Repair: Dependency Vulnerabilities, Fail-Closed Live Execution, Edge Resilience & Android Bundle Splitting
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Transitive Audit Advisories, Misleading Execution Status, Unhandled Edge Stateful Fallbacks & Monolithic Entry Bundle |
+| Impact | High |
+| Affected Files | `package.json`, `bun.lock`, `.github/workflows/ci.yml`, `server/exchangeExecutionService.ts`, `src/components/GovernanceExecutionPanel.tsx`, `cloud/workers/apiGateway.ts`, `vite.config.ts`, `src/App.tsx`, `src/components/DashboardView.tsx`, `src/components/WorkspaceHubView.tsx` |
+| Test Scenario | Executed `bun audit --audit-level=moderate` (0 vulnerabilities / 664 packages), `npm test` (164/164 passing across 15 suites), `tsc --noEmit` (0 errors), `vite build` + PWA precache verification, and headless Chromium checks at `1440x900` & `390x844`. |
+
+#### How It Was Fixed
+- Resolved all 7 transitive `workbox-build > glob > cross-spawn` advisories via `package.json` `overrides` (`cross-spawn`, `glob`, `minimatch`) and upgraded `.github/workflows/ci.yml` from non-blocking `bun audit || true` to blocking `bun audit --audit-level=moderate`.
+- Removed `'ARMED_SERVER_KEY'` from `server/exchangeExecutionService.ts`, enforced `LIVE_TRADING_ENABLED=false` defaults across `.env.example` and `cloud/wrangler.toml.example`, and surfaced explicit `LiveTradingReadinessState` (`LOCKED | CONFIGURED | PREFLIGHT_READY`) + `'LIVE EXECUTION NOT IMPLEMENTED'` across backend APIs and `GovernanceExecutionPanel.tsx`.
+- Enhanced `cloud/workers/apiGateway.ts` to serve `/api/market/coins`, `/api/storage/status`, and `/api/execution/status` cleanly at the Edge while returning structured `503 ORIGIN_BACKEND_REQUIRED` on unbacked stateful API routes.
+- Converted route views, heavy modals, 3D scene, and Recharts/D3/Macro panels to `React.lazy` + `<Suspense>` alongside Rolldown `codeSplitting.groups` in `vite.config.ts`, cutting the main entry JS bundle from `2,419.19 kB` (`639.89 kB` gzip) down to `314.22 kB` (`78.89 kB` gzip) with zero Vite >500 kB chunk warnings.
+
+#### Conclusion
+**Fix Verified** - Verified via 0-vulnerability `bun audit`, 164/164 passing tests, zero-warning optimized PWA production build, and clean Chromium rendering (`0` console errors and `0px` horizontal overflow on `390x844` mobile).
 

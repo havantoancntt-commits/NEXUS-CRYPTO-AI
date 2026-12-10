@@ -100,6 +100,10 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
     stateMachineSequence?: string[];
     fillConfirmationPolicy?: string;
     liveExecutionEnabled: boolean;
+    liveTradingEnabled?: boolean;
+    liveReadinessState?: string;
+    liveConnectorImplemented?: boolean;
+    liveStatusNotice?: string;
   } | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [ksReason, setKsReason] = useState('Manual institutional risk pause');
@@ -566,8 +570,10 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
               {t('Kiến trúc Thực thi Giao dịch 3 Tầng (Fail-Closed)', '3-Stage Guarded Exchange Execution Architecture')}
             </h3>
           </div>
-          <span className="font-mono text-[11px] text-stone-400">
-            Live Funds: {execStatus?.liveExecutionEnabled ? 'ENABLED' : 'LOCKED (FAIL-CLOSED)'}
+          <span className="font-mono text-[11px] text-amber-300">
+            {execStatus?.liveConnectorImplemented && execStatus?.liveExecutionEnabled
+              ? 'Live Funds: LIVE_ENABLED'
+              : `Live Funds: ${execStatus?.liveReadinessState || 'LOCKED'} (${execStatus?.liveStatusNotice || 'LIVE EXECUTION NOT IMPLEMENTED'})`}
           </span>
         </div>
 
@@ -578,9 +584,9 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
                 <span className="font-mono font-bold text-stone-200 text-[11px]">{st.stage}</span>
                 <span
                   className={`font-mono text-[10px] font-bold ${
-                    st.status === 'ACTIVE' || st.status === 'READY'
+                    st.status === 'ACTIVE' || st.status === 'READY' || st.status === 'LIVE_ENABLED'
                       ? 'text-emerald-400'
-                      : st.status === 'LOCKED'
+                      : st.status === 'LOCKED' || st.status === 'CONFIGURED' || st.status === 'PREFLIGHT_READY'
                       ? 'text-amber-300'
                       : 'text-rose-400'
                   }`}

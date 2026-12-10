@@ -404,29 +404,61 @@ export function executeGuardedLifecycleSubmission(
     return { record, preview };
   }
 
-  // LIVE_EXECUTION_LOCKED remains fail-closed in this runtime unless a real signed connector adapter is wired
-  machine.transition(record.executionId, 'SUBMITTED', {
-    actorUserId: req.userId,
-    reason: 'Dispatched signed order envelope to exchange REST connector boundary',
-  });
-  machine.transition(record.executionId, 'FAILED', {
+  // Fail-closed: signed live exchange order submission connector is intentionally not implemented
+  machine.transition(record.executionId, 'REJECTED', {
     actorUserId: req.userId,
     reason:
-      'Live order routing connector is disabled in safe fail-closed server mode; submit blocked before real capital deployment.',
+      'LIVE EXECUTION NOT IMPLEMENTED: live order routing connector is disabled and not implemented in this build.',
   });
   return { record, preview };
 }
 
-export function isLiveExchangePermitted(): boolean {
-  const flag = process.env.ENABLE_LIVE_EXCHANGE_EXECUTION?.trim().toLowerCase() === 'true';
-  const hasServerKeys = Boolean(
-    process.env.EXCHANGE_API_KEY?.trim() && process.env.EXCHANGE_API_SECRET?.trim(),
+export type LiveTradingReadinessState =
+  | 'LOCKED'
+  | 'CONFIGURED'
+  | 'PREFLIGHT_READY'
+  | 'CONNECTOR_VERIFIED'
+  | 'LIVE_ENABLED';
+
+export function hasExchangeServerCredentials(): boolean {
+  return Boolean(
+    process.env.EXCHANGE_API_KEY?.trim() && process.env.EXCHANGE_API_SECRET?.trim()
   );
-  return flag && hasServerKeys;
+}
+
+export function isLiveTradingFlagEnabled(): boolean {
+  const liveTradingFlag = process.env.LIVE_TRADING_ENABLED?.trim().toLowerCase();
+  if (liveTradingFlag === 'false') return false;
+  const legacyFlag = process.env.ENABLE_LIVE_EXCHANGE_EXECUTION?.trim().toLowerCase();
+  if (legacyFlag === 'false') return false;
+  return liveTradingFlag === 'true' || legacyFlag === 'true';
+}
+
+export function isLiveConnectorImplemented(): boolean {
+  return false;
+}
+
+export function isLiveExchangePermitted(): boolean {
+  return isLiveTradingFlagEnabled() && hasExchangeServerCredentials() && isLiveConnectorImplemented();
 }
 
 export function getExecutionReadinessStatus(killSwitch: KillSwitchState) {
+  const hasKeys = hasExchangeServerCredentials();
+  const liveFlagEnabled = isLiveTradingFlagEnabled();
+  const connectorImplemented = isLiveConnectorImplemented();
   const livePermitted = isLiveExchangePermitted();
+
+  let liveReadinessState: LiveTradingReadinessState = 'LOCKED';
+  if (killSwitch.enabled || !hasKeys) {
+    liveReadinessState = 'LOCKED';
+  } else if (!liveFlagEnabled) {
+    liveReadinessState = 'CONFIGURED';
+  } else if (!connectorImplemented) {
+    liveReadinessState = 'PREFLIGHT_READY';
+  } else {
+    liveReadinessState = 'LIVE_ENABLED';
+  }
+
   return {
     stages: [
       {
@@ -441,16 +473,19 @@ export function getExecutionReadinessStatus(killSwitch: KillSwitchState) {
       },
       {
         stage: 'LIVE_EXECUTION_LOCKED' as ExecutionStage,
-        status: livePermitted && !killSwitch.enabled ? 'ARMED_SERVER_KEY' : 'LOCKED',
-        description: livePermitted
-          ? 'Server-side keys verified; requires Admin approval, double confirmation, and verified fill polling per order.'
-          : 'Fail-closed: requires server env ENABLE_LIVE_EXCHANGE_EXECUTION=true and encrypted EXCHANGE_API_KEY/SECRET.',
+        status: liveReadinessState,
+        description:
+          'LIVE EXECUTION NOT IMPLEMENTED — Fail-closed: signed live exchange connector is not implemented. Use Paper Simulation or Testnet Dry-Run.',
       },
     ],
     stateMachineSequence: LIVE_EXECUTION_STATE_SEQUENCE,
     fillConfirmationPolicy: 'STRICT_EXCHANGE_POLL_REQUIRED',
     killSwitchActive: killSwitch.enabled,
+    liveTradingEnabled: livePermitted,
     liveExecutionEnabled: livePermitted,
+    liveReadinessState,
+    liveConnectorImplemented: connectorImplemented,
+    liveStatusNotice: 'LIVE EXECUTION NOT IMPLEMENTED',
     supportedExchanges: ['BINANCE', 'BYBIT', 'OKX'] as const,
   };
 }
@@ -505,11 +540,13 @@ export function evaluateExecutionPreview(
     });
   }
 
-  if (req.requestedStage === 'LIVE_EXECUTION_LOCKED' && !liveEnabled) {
+  if (req.requestedStage === 'LIVE_EXECUTION_LOCKED') {
     checks.push({
       name: 'Live Exchange Fail-Closed Gate',
       passed: false,
-      detail: 'Live execution is locked because server exchange credentials and ENABLE_LIVE_EXCHANGE_EXECUTION=true are not provisioned.',
+      detail: isLiveConnectorImplemented()
+        ? 'Live execution is locked because server exchange credentials and LIVE_TRADING_ENABLED=true are not provisioned.'
+        : 'LIVE EXECUTION NOT IMPLEMENTED — Signed live exchange order connector is not implemented in this build; live capital routing remains blocked.',
     });
   } else {
     checks.push({
@@ -518,9 +555,7 @@ export function evaluateExecutionPreview(
       detail:
         req.requestedStage === 'PAPER_SIMULATION'
           ? 'Stage 1 Paper Simulation authorized'
-          : req.requestedStage === 'EXCHANGE_TESTNET_DRY_RUN'
-          ? 'Stage 2 Testnet Dry-Run pre-trade validation active'
-          : 'Stage 3 Live execution pre-flight armed',
+          : 'Stage 2 Testnet Dry-Run pre-trade validation active',
     });
   }
 

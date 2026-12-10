@@ -33,6 +33,7 @@ crons = ["*/5 * * * *"]
 [vars]
 APP_URL = "https://nexus-crypto-ai.pages.dev"
 NEXUS_MAINTENANCE_MODE = "false"
+LIVE_TRADING_ENABLED = "false"
 ENABLE_LIVE_EXCHANGE_EXECUTION = "false"
 
 # Secrets to provision via `npx wrangler secret put <NAME>`:

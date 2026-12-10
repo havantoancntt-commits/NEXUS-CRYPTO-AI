@@ -13,18 +13,31 @@ import {
   Signal,
 } from 'lucide-react';
 import { AppFooter } from './components/AppFooter';
-import { AuthBootstrapInfo, AuthSecurityModal, AuthUserProfile } from './components/AuthSecurityModal';
-import { CoinAnalysisView } from './components/CoinAnalysisView';
-import { CommandAction, CommandPaletteModal } from './components/CommandPaletteModal';
+import type { AuthBootstrapInfo, AuthUserProfile } from './components/AuthSecurityModal';
+import type { CommandAction } from './components/CommandPaletteModal';
 import { DashboardView } from './components/DashboardView';
 import { HealthMonitorBar } from './components/HealthMonitorBar';
 import { OfflineIndicator, PWAInstallButton, PWAUpdateBanner } from './components/PWAInstallButton';
-import { PaperOrderDraft } from './components/PaperTradingView';
-import { PriceAlertDraft } from './components/PriceAlertsManagerView';
+import type { PaperOrderDraft } from './components/PaperTradingView';
+import type { PriceAlertDraft } from './components/PriceAlertsManagerView';
 import { PushToastStack } from './components/PushToastStack';
-import { ScannerView } from './components/ScannerView';
-import { SignalStats, SignalsPerformanceView } from './components/SignalsPerformanceView';
+import type { SignalStats } from './components/SignalsPerformanceView';
 
+const AuthSecurityModal = lazy(() =>
+  import('./components/AuthSecurityModal').then((m) => ({ default: m.AuthSecurityModal }))
+);
+const CoinAnalysisView = lazy(() =>
+  import('./components/CoinAnalysisView').then((m) => ({ default: m.CoinAnalysisView }))
+);
+const CommandPaletteModal = lazy(() =>
+  import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal }))
+);
+const ScannerView = lazy(() =>
+  import('./components/ScannerView').then((m) => ({ default: m.ScannerView }))
+);
+const SignalsPerformanceView = lazy(() =>
+  import('./components/SignalsPerformanceView').then((m) => ({ default: m.SignalsPerformanceView }))
+);
 const AgentsDebateView = lazy(() =>
   import('./components/AgentsDebateView').then((m) => ({ default: m.AgentsDebateView }))
 );
@@ -1762,23 +1775,25 @@ export default function App() {
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
               {selectedCoin ? (
-                <CoinAnalysisView
-                  symbol={selectedCoin}
-                  livePrice={priceMap[selectedCoin]}
-                  priceMap={priceMap}
-                  scannerRows={scannerRows}
-                  onBack={() => setSelectedCoin(null)}
-                  onRunAgentAnalysis={handleRunAgentAnalysis}
-                  isAnalyzing={isAnalyzing}
-                  latestDebate={latestDebate}
-                  debates={debates}
-                  onOpenDebateTab={() => {
-                    setSelectedCoin(null);
-                    setActiveTab('agents');
-                  }}
-                  onOpenPaperTrade={handleOpenPaperTrade}
-                  onOpenPriceAlert={handleOpenPriceAlert}
-                />
+                <Suspense fallback={<div className="h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+                  <CoinAnalysisView
+                    symbol={selectedCoin}
+                    livePrice={priceMap[selectedCoin]}
+                    priceMap={priceMap}
+                    scannerRows={scannerRows}
+                    onBack={() => setSelectedCoin(null)}
+                    onRunAgentAnalysis={handleRunAgentAnalysis}
+                    isAnalyzing={isAnalyzing}
+                    latestDebate={latestDebate}
+                    debates={debates}
+                    onOpenDebateTab={() => {
+                      setSelectedCoin(null);
+                      setActiveTab('agents');
+                    }}
+                    onOpenPaperTrade={handleOpenPaperTrade}
+                    onOpenPriceAlert={handleOpenPriceAlert}
+                  />
+                </Suspense>
               ) : activeTab === 'overview' ? (
                 <DashboardView
                   btcTicker={btcTicker}
@@ -1821,21 +1836,24 @@ export default function App() {
                   }}
                 />
               ) : activeTab === 'scanner' ? (
-                <ScannerView
-                  rows={scannerRows}
-                  priceMap={priceMap}
-                  tickersCount={tickersCount}
-                  requestedSubTab={scannerSubTab}
-                  onSubTabChange={setScannerSubTab}
-                  onOpenCoin={handleOpenCoin}
-                  onOpenPriceAlert={handleOpenPriceAlert}
-                  onRefresh={() => loadAll(true)}
-                  isRefreshing={refreshing}
-                />
+                <Suspense fallback={<div className="h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+                  <ScannerView
+                    rows={scannerRows}
+                    priceMap={priceMap}
+                    tickersCount={tickersCount}
+                    requestedSubTab={scannerSubTab}
+                    onSubTabChange={setScannerSubTab}
+                    onOpenCoin={handleOpenCoin}
+                    onOpenPriceAlert={handleOpenPriceAlert}
+                    onRefresh={() => loadAll(true)}
+                    isRefreshing={refreshing}
+                  />
+                </Suspense>
               ) : activeTab === 'signals' ? (
-                <SignalsPerformanceView
-                  signals={liveSignalsEvaluation.signals}
-                  stats={liveSignalStats}
+                <Suspense fallback={<div className="h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+                  <SignalsPerformanceView
+                    signals={liveSignalsEvaluation.signals}
+                    stats={liveSignalStats}
                   priceMap={priceMap}
                   onCancelSignal={handleCancelSignal}
                   onOpenCoin={handleOpenCoin}
@@ -1931,7 +1949,8 @@ export default function App() {
                       };
                     }
                   }}
-                />
+                  />
+                </Suspense>
               ) : activeTab === 'agents' ? (
                 <Suspense fallback={<div className="h-64 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
                   <AgentsDebateView
@@ -2079,13 +2098,17 @@ export default function App() {
         </div>
       </nav>
 
-      <CommandPaletteModal
-        open={commandOpen}
-        onClose={() => setCommandOpen(false)}
-        scannerRows={scannerRows}
-        priceMap={priceMap}
-        onExecute={handleCommandAction}
-      />
+      {commandOpen && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            open={commandOpen}
+            onClose={() => setCommandOpen(false)}
+            scannerRows={scannerRows}
+            priceMap={priceMap}
+            onExecute={handleCommandAction}
+          />
+        </Suspense>
+      )}
 
       <PushToastStack
         toasts={pushToasts}
@@ -2095,14 +2118,18 @@ export default function App() {
         onOpenPaperTrade={handleOpenPaperTrade}
       />
 
-      <AuthSecurityModal
-        open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        authInfo={authInfo}
-        onAuthenticated={handleAuthenticated}
-        onPasswordRotated={handlePasswordRotated}
-        onLoggedOut={handleLoggedOut}
-      />
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthSecurityModal
+            open={authModalOpen}
+            onClose={() => setAuthModalOpen(false)}
+            authInfo={authInfo}
+            onAuthenticated={handleAuthenticated}
+            onPasswordRotated={handlePasswordRotated}
+            onLoggedOut={handleLoggedOut}
+          />
+        </Suspense>
+      )}
 
       <PWAUpdateBanner />
       <OfflineIndicator />

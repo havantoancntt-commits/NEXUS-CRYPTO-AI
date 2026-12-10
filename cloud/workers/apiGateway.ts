@@ -272,7 +272,7 @@ export async function handleEdgeRequest(
     );
   }
 
-  if (path === '/api/market/overview' && request.method === 'GET') {
+  if ((path === '/api/market/overview' || path === '/api/market/coins') && request.method === 'GET') {
     const cacheKey = 'edge:market:overview:v1';
     if (env.NEXUS_CACHE_KV) {
       const cached = (await env.NEXUS_CACHE_KV.get(cacheKey, 'json')) as Record<string, unknown> | null;
@@ -321,6 +321,58 @@ export async function handleEdgeRequest(
       ...corsHeaders,
       'Cache-Control': 'public, max-age=15, stale-while-revalidate=30',
     });
+  }
+
+  if (path === '/api/storage/status' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+    const db = await pingEdgeDatabase(env);
+    return jsonResponse(
+      {
+        adapterMode: db.connected ? 'SERVERLESS_PG_HTTP' : db.configured ? 'DEGRADED' : 'STATELESS_EDGE',
+        isDurableProductionDb: db.connected,
+        dbConfigured: db.configured,
+        dbConnected: db.connected,
+        dbError: db.error,
+        schemaFile: 'db/schema.sql',
+        warning: db.connected
+          ? null
+          : 'Running in Edge stateless mode without ORIGIN_BACKEND_URL or managed PostgreSQL HTTP persistence.',
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  if (path === '/api/execution/status' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+    return jsonResponse(
+      {
+        stages: [
+          {
+            stage: 'PAPER_SIMULATION',
+            status: env.NEXUS_MAINTENANCE_MODE === 'true' ? 'HALTED_BY_KILL_SWITCH' : 'ACTIVE',
+            description: 'Client/Origin paper simulation mode.',
+          },
+          {
+            stage: 'EXCHANGE_TESTNET_DRY_RUN',
+            status: env.ORIGIN_BACKEND_URL?.trim() ? 'READY' : 'LOCKED',
+            description: 'Requires ORIGIN_BACKEND_URL for server-side pre-trade execution preview.',
+          },
+          {
+            stage: 'LIVE_EXECUTION_LOCKED',
+            status: 'LOCKED',
+            description: 'LIVE EXECUTION NOT IMPLEMENTED — Fail-closed at Edge gateway.',
+          },
+        ],
+        fillConfirmationPolicy: 'STRICT_EXCHANGE_POLL_REQUIRED',
+        liveTradingEnabled: false,
+        liveExecutionEnabled: false,
+        liveReadinessState: 'LOCKED',
+        liveConnectorImplemented: false,
+        liveStatusNotice: 'LIVE EXECUTION NOT IMPLEMENTED',
+        supportedExchanges: ['BINANCE', 'BYBIT', 'OKX'],
+      },
+      200,
+      corsHeaders
+    );
   }
 
   if (path === '/api/auth/verify' && request.method === 'GET') {
@@ -376,6 +428,28 @@ export async function handleEdgeRequest(
         corsHeaders
       );
     }
+  }
+
+  const isStatefulApi =
+    path.startsWith('/api/auth') ||
+    path.startsWith('/api/paper-trading') ||
+    path.startsWith('/api/portfolio') ||
+    path.startsWith('/api/risk') ||
+    path.startsWith('/api/execution') ||
+    path.startsWith('/api/signals') ||
+    path.startsWith('/api/price-alerts') ||
+    path.startsWith('/api/agents') ||
+    path.startsWith('/api/stream');
+
+  if (isStatefulApi) {
+    return jsonResponse(
+      {
+        error: 'Stateful API route requires ORIGIN_BACKEND_URL (managed Node.js backend) configured on Cloudflare Edge.',
+        code: 'ORIGIN_BACKEND_REQUIRED',
+      },
+      503,
+      corsHeaders
+    );
   }
 
   return jsonResponse(

@@ -191,6 +191,48 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-three',
+                test: /node_modules[\\/]three[\\/]/,
+                priority: 40,
+                maxSize: 450 * 1024,
+              },
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 38,
+              },
+              {
+                name: 'vendor-recharts',
+                test: /node_modules[\\/](recharts|victory-vendor|redux|@reduxjs|reselect|decimal\.js)[\\/]/,
+                priority: 35,
+                maxSize: 450 * 1024,
+              },
+              {
+                name: 'vendor-d3',
+                test: /node_modules[\\/](d3|d3-.*|internmap|delaunator|robust-predicates)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'vendor-motion',
+                test: /node_modules[\\/](motion|framer-motion)[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'vendor-icons',
+                test: /node_modules[\\/]lucide-react[\\/]/,
+                priority: 20,
+              },
+            ],
+          },
+        },
+      },
+    },
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {

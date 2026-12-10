@@ -7,8 +7,12 @@ import { buildPgSslConfigFromEnv } from './postgresAdapter';
 import {
   evaluateExecutionPreview,
   executeGuardedLifecycleSubmission,
+  getExecutionReadinessStatus,
+  isLiveConnectorImplemented,
+  isLiveExchangePermitted,
   LiveExecutionStateMachine,
 } from './exchangeExecutionService';
+import { handleEdgeRequest } from '../cloud/workers/apiGateway';
 import { ExchangeRestResilienceManager, parseRetryAfterMs } from './marketService';
 import type { KillSwitchState } from './securityCore';
 import {
@@ -431,3 +435,91 @@ test('withUserExecutionLock prevents double refund when closing the same paper o
   assert.equal(successes.length, 1);
   assert.equal(failures.length, 1);
 });
+
+test('getExecutionReadinessStatus reports honest fail-closed states and never emits ARMED_SERVER_KEY', () => {
+  const prevApiKey = process.env.EXCHANGE_API_KEY;
+  const prevApiSecret = process.env.EXCHANGE_API_SECRET;
+  const prevLiveFlag = process.env.LIVE_TRADING_ENABLED;
+  const prevLegacyFlag = process.env.ENABLE_LIVE_EXCHANGE_EXECUTION;
+
+  try {
+    delete process.env.EXCHANGE_API_KEY;
+    delete process.env.EXCHANGE_API_SECRET;
+    process.env.LIVE_TRADING_ENABLED = 'false';
+    process.env.ENABLE_LIVE_EXCHANGE_EXECUTION = 'false';
+
+    const lockedStatus = getExecutionReadinessStatus(baseKillSwitch);
+    assert.equal(isLiveConnectorImplemented(), false);
+    assert.equal(isLiveExchangePermitted(), false);
+    assert.equal(lockedStatus.liveTradingEnabled, false);
+    assert.equal(lockedStatus.liveExecutionEnabled, false);
+    assert.equal(lockedStatus.liveConnectorImplemented, false);
+    assert.equal(lockedStatus.liveReadinessState, 'LOCKED');
+    assert.equal(lockedStatus.liveStatusNotice, 'LIVE EXECUTION NOT IMPLEMENTED');
+    assert.equal(lockedStatus.stages[2].status, 'LOCKED');
+    assert.equal(JSON.stringify(lockedStatus).includes('ARMED_SERVER_KEY'), false);
+
+    process.env.EXCHANGE_API_KEY = 'test-key-present';
+    process.env.EXCHANGE_API_SECRET = 'test-secret-present';
+    const configuredStatus = getExecutionReadinessStatus(baseKillSwitch);
+    assert.equal(configuredStatus.liveReadinessState, 'CONFIGURED');
+    assert.equal(configuredStatus.liveExecutionEnabled, false);
+    assert.equal(configuredStatus.stages[2].status, 'CONFIGURED');
+
+    process.env.LIVE_TRADING_ENABLED = 'true';
+    const mixedFlagStatus = getExecutionReadinessStatus(baseKillSwitch);
+    assert.equal(mixedFlagStatus.liveReadinessState, 'CONFIGURED');
+
+    delete process.env.ENABLE_LIVE_EXCHANGE_EXECUTION;
+    const preflightStatus = getExecutionReadinessStatus(baseKillSwitch);
+    assert.equal(preflightStatus.liveReadinessState, 'PREFLIGHT_READY');
+    assert.equal(preflightStatus.liveExecutionEnabled, false);
+    assert.equal(isLiveExchangePermitted(), false);
+
+    const haltedStatus = getExecutionReadinessStatus({
+      ...baseKillSwitch,
+      enabled: true,
+      reason: 'Emergency test halt',
+    });
+    assert.equal(haltedStatus.liveReadinessState, 'LOCKED');
+  } finally {
+    if (prevApiKey === undefined) delete process.env.EXCHANGE_API_KEY;
+    else process.env.EXCHANGE_API_KEY = prevApiKey;
+    if (prevApiSecret === undefined) delete process.env.EXCHANGE_API_SECRET;
+    else process.env.EXCHANGE_API_SECRET = prevApiSecret;
+    if (prevLiveFlag === undefined) delete process.env.LIVE_TRADING_ENABLED;
+    else process.env.LIVE_TRADING_ENABLED = prevLiveFlag;
+    if (prevLegacyFlag === undefined) delete process.env.ENABLE_LIVE_EXCHANGE_EXECUTION;
+    else process.env.ENABLE_LIVE_EXCHANGE_EXECUTION = prevLegacyFlag;
+  }
+});
+
+test('Cloudflare Edge Gateway serves execution/storage status locally and returns 503 ORIGIN_BACKEND_REQUIRED on stateful routes without origin', async () => {
+  const execRes = await handleEdgeRequest(new Request('https://edge.nexus.local/api/execution/status'), {});
+  assert.equal(execRes.status, 200);
+  const execJson = (await execRes.json()) as {
+    liveTradingEnabled: boolean;
+    liveConnectorImplemented: boolean;
+    liveReadinessState: string;
+    liveStatusNotice: string;
+  };
+  assert.equal(execJson.liveTradingEnabled, false);
+  assert.equal(execJson.liveConnectorImplemented, false);
+  assert.equal(execJson.liveReadinessState, 'LOCKED');
+  assert.equal(execJson.liveStatusNotice, 'LIVE EXECUTION NOT IMPLEMENTED');
+
+  const storageRes = await handleEdgeRequest(new Request('https://edge.nexus.local/api/storage/status'), {});
+  assert.equal(storageRes.status, 200);
+  const storageJson = (await storageRes.json()) as { adapterMode: string; warning: string | null };
+  assert.equal(storageJson.adapterMode, 'STATELESS_EDGE');
+  assert.ok(storageJson.warning);
+
+  const statefulRes = await handleEdgeRequest(
+    new Request('https://edge.nexus.local/api/paper-trading/order', { method: 'POST' }),
+    {}
+  );
+  assert.equal(statefulRes.status, 503);
+  const statefulJson = (await statefulRes.json()) as { code: string };
+  assert.equal(statefulJson.code, 'ORIGIN_BACKEND_REQUIRED');
+});
+

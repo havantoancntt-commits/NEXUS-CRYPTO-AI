@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -32,21 +32,45 @@ import {
 } from '../engine/types';
 import { useLocale } from '../i18n/LocaleContext';
 import { formatCompactUsd, formatPct, formatPrice } from '../utils/format';
-import { AiNewsDigestPanel } from './AiNewsDigestPanel';
-import { AlgorithmicAlphaRadarPanel } from './AlgorithmicAlphaRadarPanel';
-import { CorrelationMatrixRechartsPanel } from './CorrelationMatrixRechartsPanel';
 import { EarlyAlphaRadarPanel } from './EarlyAlphaRadarPanel';
-import { LongTermRegressionPanel } from './LongTermRegressionPanel';
-import { MacroInstitutionalPanel } from './MacroInstitutionalPanel';
-import { MarketSentimentAiPanel } from './MarketSentimentAiPanel';
 import { MarketTrendPredictionPanel } from './MarketTrendPredictionPanel';
-import { NewsSentimentDashboardPanel } from './NewsSentimentDashboardPanel';
-import { NexusCommandBriefingPanel } from './NexusCommandBriefingPanel';
-import { OnChainFlowPanel } from './OnChainFlowPanel';
 import { PriceFlashValue } from './PriceFlashValue';
 import { RealtimeCandlestickD3Chart } from './RealtimeCandlestickD3Chart';
-import { VolatilityAnalysisRechartsPanel } from './VolatilityAnalysisRechartsPanel';
-import { VolatilityForecastD3Chart } from './VolatilityForecastD3Chart';
+
+const NexusCommandBriefingPanel = lazy(() =>
+  import('./NexusCommandBriefingPanel').then((m) => ({ default: m.NexusCommandBriefingPanel }))
+);
+
+const AiNewsDigestPanel = lazy(() =>
+  import('./AiNewsDigestPanel').then((m) => ({ default: m.AiNewsDigestPanel }))
+);
+const AlgorithmicAlphaRadarPanel = lazy(() =>
+  import('./AlgorithmicAlphaRadarPanel').then((m) => ({ default: m.AlgorithmicAlphaRadarPanel }))
+);
+const CorrelationMatrixRechartsPanel = lazy(() =>
+  import('./CorrelationMatrixRechartsPanel').then((m) => ({ default: m.CorrelationMatrixRechartsPanel }))
+);
+const LongTermRegressionPanel = lazy(() =>
+  import('./LongTermRegressionPanel').then((m) => ({ default: m.LongTermRegressionPanel }))
+);
+const MacroInstitutionalPanel = lazy(() =>
+  import('./MacroInstitutionalPanel').then((m) => ({ default: m.MacroInstitutionalPanel }))
+);
+const MarketSentimentAiPanel = lazy(() =>
+  import('./MarketSentimentAiPanel').then((m) => ({ default: m.MarketSentimentAiPanel }))
+);
+const NewsSentimentDashboardPanel = lazy(() =>
+  import('./NewsSentimentDashboardPanel').then((m) => ({ default: m.NewsSentimentDashboardPanel }))
+);
+const OnChainFlowPanel = lazy(() =>
+  import('./OnChainFlowPanel').then((m) => ({ default: m.OnChainFlowPanel }))
+);
+const VolatilityAnalysisRechartsPanel = lazy(() =>
+  import('./VolatilityAnalysisRechartsPanel').then((m) => ({ default: m.VolatilityAnalysisRechartsPanel }))
+);
+const VolatilityForecastD3Chart = lazy(() =>
+  import('./VolatilityForecastD3Chart').then((m) => ({ default: m.VolatilityForecastD3Chart }))
+);
 
 type OverviewLens = 'ALL' | 'ALPHA' | 'MACRO' | 'QUANT';
 
@@ -364,16 +388,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Proprietary 6-Pillar NEXUS Alpha Command Briefing */}
       {showAlpha && (
-        <NexusCommandBriefingPanel
-          global={global}
-          regime={regime}
-          dataQuality={dataQuality ?? global?.dataQuality ?? null}
-          advancingPct={advancingPct}
-          scannerRows={scannerRows}
-          macro={macro}
-          onOpenCoin={onOpenCoin}
-          onQuickDebate={onQuickDebate}
-        />
+        <Suspense fallback={<div className="h-44 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+          <NexusCommandBriefingPanel
+            global={global}
+            regime={regime}
+            dataQuality={dataQuality ?? global?.dataQuality ?? null}
+            advancingPct={advancingPct}
+            scannerRows={scannerRows}
+            macro={macro}
+            onOpenCoin={onOpenCoin}
+            onQuickDebate={onQuickDebate}
+          />
+        </Suspense>
       )}
 
       {/* Market Regime & AI Intelligence Command Summary */}
@@ -491,68 +517,61 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {/* AI Market Sentiment & Fear & Greed Synthesis */}
-      {showMacro && (
-        <MarketSentimentAiPanel
-          global={global}
-          btcTicker={btcTicker}
-          ethTicker={ethTicker}
-          advancingPct={advancingPct}
-          scannerRows={scannerRows}
-          news={news}
-        />
-      )}
+      {/* Below-the-fold heavy AI, Quant, Macro, and Recharts modules loaded lazily */}
+      <Suspense fallback={<div className="h-48 rounded-xl border border-stone-800 bg-[#12100E] nexus-skeleton" />}>
+        {showMacro && (
+          <MarketSentimentAiPanel
+            global={global}
+            btcTicker={btcTicker}
+            ethTicker={ethTicker}
+            advancingPct={advancingPct}
+            scannerRows={scannerRows}
+            news={news}
+          />
+        )}
 
-      {/* AI Daily News Digest (Top 5 Bullet Points) */}
-      {showMacro && <AiNewsDigestPanel news={news} onNewsUpdated={onNewsUpdated} />}
+        {showMacro && <AiNewsDigestPanel news={news} onNewsUpdated={onNewsUpdated} />}
 
-      {/* Dedicated News Headline Sentiment Analysis (-1.00 to +1.00) */}
-      {showMacro && <NewsSentimentDashboardPanel news={news} onNewsUpdated={onNewsUpdated} />}
+        {showMacro && <NewsSentimentDashboardPanel news={news} onNewsUpdated={onNewsUpdated} />}
 
-      {/* D3.js 24h Volatility Index Forecast */}
-      {showQuant && (
-        <VolatilityForecastD3Chart
-          priceMap={priceMap}
-          btcTicker={btcTicker}
-          ethTicker={ethTicker}
-          scannerRows={scannerRows}
-          onSelectCoin={onOpenCoin}
-        />
-      )}
+        {showQuant && (
+          <VolatilityForecastD3Chart
+            priceMap={priceMap}
+            btcTicker={btcTicker}
+            ethTicker={ethTicker}
+            scannerRows={scannerRows}
+            onSelectCoin={onOpenCoin}
+          />
+        )}
 
-      {/* Long-Term Monthly / Yearly Linear Regression Forecast */}
-      {showQuant && (
-        <LongTermRegressionPanel
-          symbol="BTCUSDT"
-          allowSymbolSwitch
-          priceMap={priceMap}
-          btcTicker={btcTicker}
-          ethTicker={ethTicker}
-          scannerRows={scannerRows}
-          onOpenCoin={onOpenCoin}
-        />
-      )}
+        {showQuant && (
+          <LongTermRegressionPanel
+            symbol="BTCUSDT"
+            allowSymbolSwitch
+            priceMap={priceMap}
+            btcTicker={btcTicker}
+            ethTicker={ethTicker}
+            scannerRows={scannerRows}
+            onOpenCoin={onOpenCoin}
+          />
+        )}
 
-      {/* Recharts 24h Top Coins Price Standard Deviation Analysis */}
-      {showQuant && <VolatilityAnalysisRechartsPanel scannerRows={scannerRows} onOpenCoin={onOpenCoin} />}
+        {showQuant && <VolatilityAnalysisRechartsPanel scannerRows={scannerRows} onOpenCoin={onOpenCoin} />}
 
-      {/* Recharts Multi-Asset Correlation Matrix */}
-      {showQuant && <CorrelationMatrixRechartsPanel scannerRows={scannerRows} onOpenCoin={onOpenCoin} />}
+        {showQuant && <CorrelationMatrixRechartsPanel scannerRows={scannerRows} onOpenCoin={onOpenCoin} />}
 
-      {/* Live On-Chain Exchange Flow, Stablecoin Supply & Whale Transfers */}
-      {showMacro && <OnChainFlowPanel btcTicker={btcTicker} global={global} />}
+        {showMacro && <OnChainFlowPanel btcTicker={btcTicker} global={global} />}
 
-      {/* Institutional Macro (DXY / US10Y / S&P 500) & Spot ETF Flows */}
-      {showMacro && <MacroInstitutionalPanel initialMacro={macro} onMacroUpdated={onMacroUpdated} />}
+        {showMacro && <MacroInstitutionalPanel initialMacro={macro} onMacroUpdated={onMacroUpdated} />}
 
-      {/* Algorithmic Alpha Radar (Hurst, Kalman, Shannon Clarity, Half-Kelly) */}
-      {(showAlpha || showQuant) && (
-        <AlgorithmicAlphaRadarPanel
-          scannerRows={scannerRows}
-          onOpenCoin={onOpenCoin}
-          onQuickDebate={onQuickDebate}
-        />
-      )}
+        {(showAlpha || showQuant) && (
+          <AlgorithmicAlphaRadarPanel
+            scannerRows={scannerRows}
+            onOpenCoin={onOpenCoin}
+            onQuickDebate={onQuickDebate}
+          />
+        )}
+      </Suspense>
 
       {/* Top Scanner Opportunities & Latest Signals */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
