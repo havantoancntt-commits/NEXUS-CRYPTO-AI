@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/engine/engine.test.ts src/engine/earlyAlpha.test.ts src/engine/smartEarlyWarning.test.ts src/engine/quantumSignals.test.ts src/engine/coinDirectory.test.ts src/engine/chartLiveOverlay.test.ts src/engine/marketTrendPrediction.test.ts src/engine/liveStateSync.test.ts server/security.test.ts server/storageIntegrity.test.ts server/riskAndDailyLoss.test.ts server/productionHardening.test.ts src/utils/syncCore.test.ts src/utils/svgPointer.test.ts src/utils/offlineQueue.test.ts"
+    "test": "tsx --test src/engine/engine.test.ts src/engine/earlyAlpha.test.ts src/engine/smartEarlyWarning.test.ts src/engine/quantumSignals.test.ts src/engine/coinDirectory.test.ts src/engine/chartLiveOverlay.test.ts src/engine/marketTrendPrediction.test.ts src/engine/liveStateSync.test.ts server/security.test.ts server/storageIntegrity.test.ts server/riskAndDailyLoss.test.ts server/productionHardening.test.ts cloud/workers/edgeZeroVps.test.ts src/utils/syncCore.test.ts src/utils/svgPointer.test.ts src/utils/offlineQueue.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

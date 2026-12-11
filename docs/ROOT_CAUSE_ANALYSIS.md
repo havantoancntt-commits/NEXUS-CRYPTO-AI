@@ -1,36 +1,48 @@
-# Root Cause Analysis — NEXUS-CRYPTO-AI
+# ROOT CAUSE ANALYSIS — NEXUS-CRYPTO-AI (Round 2 Findings & Repairs)
 
-## 1. Purpose
-This report documents verified architectural and implementation defects uncovered during source-level inspection, their root causes, and permanent engineering fixes applied.
+This document catalogs the concrete root causes uncovered during deep source inspection and runtime verification, alongside the minimal, durable fixes implemented.
 
-## 2. Identified Root Causes & Resolutions
+---
 
-### RC-01: Undocumented `ORIGIN_BACKEND_URL` Dependency in Cloudflare Edge Gateway
-- **Symptom**: Deploying frontend + `functions/api/[[path]].ts` to Cloudflare Pages left most `/api/market/*`, `/api/signals`, `/api/debates`, `/api/alerts`, and `/api/bootstrap` endpoints returning `503 ORIGIN_BACKEND_REQUIRED` unless a permanently running Node.js origin VPS/container was provisioned.
-- **Root Cause**: `cloud/workers/apiGateway.ts` previously implemented only `/api/health`, `/api/market/overview` (basic), `/api/market/coins`, `/api/storage/status`, `/api/execution/status`, and `/api/auth/verify`, forwarding everything else to `ORIGIN_BACKEND_URL`. Furthermore, `src/engine/*` quantitative analytics already had zero Node runtime dependencies yet were never wired into Edge routes.
-- **Permanent Fix**: Refactored `cloud/workers/apiGateway.ts` and `cloud/workers/edgeDbClient.ts` around a strict 5-class route taxonomy (`A_EDGE_LOCAL`, `B_EDGE_DB_READ`, `C_MANAGED_ASYNC`, `D_STATEFUL_ORIGIN`, `E_NOT_IMPLEMENTED`), migrating public market consensus, klines failover, Top-50 heatmap, scanner, coin deep dive, forecasts, sentiment, live radar, RSS news, and Neon HTTP / Supabase REST read hydration directly into Cloudflare Workers.
+## RC-01: Incomplete Zero-VPS Routing Requiring Mandatory `ORIGIN_BACKEND_URL`
+- **Root Cause**: `cloud/workers/apiGateway.ts` handled market data and read-only DB hydration at the Edge, while returning `503 ORIGIN_BACKEND_REQUIRED` for authentication, portfolio CRUD, paper trading, risk settings, kill switch, alerts, backtesting, execution lifecycle, L2 microstructure, and 15-agent debates whenever `ORIGIN_BACKEND_URL` was absent.
+- **Impact**: Prevented true serverless Cloudflare Workers / Pages deployment without running an external Express VPS.
+- **Fix Applied**:
+  - Created `cloud/workers/edgeAuth.ts`, `cloud/workers/edgeTrading.ts`, and `cloud/workers/edgeAgentsAndMicrostructure.ts`.
+  - Updated `cloud/workers/apiGateway.ts` to dispatch all auth, trading, portfolio, risk, alert, backtest, security audit, L2 microstructure, CVD/liquidation, market SSE, and 15-agent SSE endpoints directly on Edge against Neon HTTP SQL / Supabase PostgREST + KV. Kept `ORIGIN_BACKEND_URL` strictly optional and removed `503 ORIGIN_BACKEND_REQUIRED`.
 
-### RC-02: Session Cookie Mismatch Between Node Backend and Edge Gateway
-- **Symptom**: Authenticated browser sessions holding cookies set by `server.ts` were unrecognized on Edge verification endpoints when no `Authorization: Bearer` header was present.
-- **Root Cause**: `server/securityCore.ts` issues the HttpOnly cookie `nexus_sid` (`SESSION_COOKIE_NAME = 'nexus_sid'`), whereas initial Edge gateway header parsing checked only `Authorization: Bearer` and overlooked `nexus_sid` cookies.
-- **Permanent Fix**: Added `extractEdgeSessionToken` in `cloud/workers/apiGateway.ts` supporting both `Bearer` tokens and `nexus_sid` cookies, verified with WebCrypto HMAC-SHA256 (`verifyEdgeSessionToken`) matching Node's `signSessionToken` byte-for-byte.
+## RC-02: Session Revocation Bypass Risk & Missing Edge Immediate DB Check
+- **Root Cause**: Stateless Edge verification relied primarily on HMAC token signature expiration without asserting live session state (`revoked = FALSE`, `expires_at > now`, and `is_active = TRUE` in `nexus_sessions` joined with `nexus_users`), and Edge passwords needed seamless interoperability with Node `scrypt` hashes during mixed deployments.
+- **Fix Applied**:
+  - Implemented `findActiveEdgeSessionWithUser` in `cloud/workers/edgeDbClient.ts` querying `nexus_sessions JOIN nexus_users` immediately on every authenticated request.
+  - Added dual `scrypt` (`nodejs_compat` / Web fallback) + WebCrypto `PBKDF2-SHA256` verification and constant-time MAC checks in `cloud/workers/edgeAuth.ts`.
+  - Enforced anti-CSRF (`X-Requested-With: XMLHttpRequest` + `Origin`/`Referer` host verification) on cookie-authenticated mutations.
 
-### RC-03: Missing SQL Migration `003` & Unindexed High-Frequency Tables
-- **Symptom**: `docs/DEPLOYMENT.md` referenced `/db/migrations/003_session_metadata_and_indexes.sql`, which did not exist on disk; `PostgresStorageAdapter.runMigrations()` stopped at `003_risk_settings_and_rate_limits` without covering indexes on active sessions, signals by symbol/status, audit actions, or workspace updates.
-- **Root Cause**: Runtime migrations in `server/postgresAdapter.ts` and versioned SQL files under `/db/migrations/` drifted over prior incremental patches.
-- **Permanent Fix**: Created `/db/migrations/003_session_metadata_and_indexes.sql` and appended `004_covering_indexes` to `RUNTIME_MIGRATIONS` in `server/postgresAdapter.ts`, ensuring schema parity across fresh SQL runs and Node auto-migrations.
+## RC-03: Concurrent Workspace Overwrite & Cross-Ledger False Drawdown
+- **Root Cause**:
+  1. Concurrent paper-trading or portfolio mutations on stateless Edge Worker isolates lacked atomic Compare-And-Swap (`_rev`) protection.
+  2. Both `computeUserDailyRiskSnapshot` (`server/storage.ts:1274`) and `computeEdgeDailyRiskSnapshot` (`cloud/workers/edgeTrading.ts:181`) initialized `peakEquity = Math.max(initialBal, ws.accountEquityUsd || initialBal)`. Increasing Portfolio Spot Equity to `$25,000` while Paper Simulator remained at `$10,000` fabricated a fake `60%` paper drawdown and caused `Portfolio Drawdown Guard` to reject all paper trades.
+- **Fix Applied**:
+  - Implemented `mutateEdgeUserWorkspaceAtomic` in `cloud/workers/edgeDbClient.ts` using optimistic CAS (`_rev`) checks with automatic retry (`maxAttempts = 6`) plus per-request `Idempotency-Key` response caching.
+  - Fixed `peakEquity = initialBal` in both `server/storage.ts` and `cloud/workers/edgeTrading.ts` so paper account drawdown compares strictly against paper balance peaks.
 
-### RC-04: Misleading Live Execution Status Label (`ARMED_SERVER_KEY`)
-- **Symptom**: Status payloads and governance panels could imply live real-money execution readiness (`ARMED_SERVER_KEY`) even though no signed live exchange connector exists.
-- **Root Cause**: Early execution scaffolding represented key presence as an "armed" enum state rather than separating key configuration (`CONFIGURED`), preflight validation (`PREFLIGHT_READY`), and unimplemented connector status (`liveConnectorImplemented: false`).
-- **Permanent Fix**: Eliminated `'ARMED_SERVER_KEY'` across `server/exchangeExecutionService.ts`, replaced it with explicit `LiveTradingReadinessState` (`LOCKED | CONFIGURED | PREFLIGHT_READY`), defaulted `LIVE_TRADING_ENABLED=false` everywhere, and added Class E `501 LIVE_EXECUTION_NOT_IMPLEMENTED` fail-closed responses on `/api/execution/live*`.
+## RC-04: Database Migration Drift Between `/db/migrations/` and Runtime Code
+- **Root Cause**: `/server/postgresAdapter.ts` maintained inline runtime SQL DDL that could diverge from `/db/migrations/*.sql` (`002` and `003` overlapped in naming without a manifest or rollback script).
+- **Fix Applied**:
+  - Created `/db/migrationsManifest.ts` as the Single Source of Truth exporting ordered `MIGRATIONS_MANIFEST` entries (`001_initial_core`, `002_session_metadata`, `003_risk_settings_and_rate_limits`, `004_covering_indexes`).
+  - Split and aligned `/db/migrations/001..004.sql`, added `/db/migrations/down/rollback_all.sql`, synchronized `/db/schema.sql`, and imported `RUNTIME_MIGRATIONS` directly in `/server/postgresAdapter.ts`.
 
-### RC-05: Concurrency, Durability, and Stale-Data Race Conditions
-- **Symptom**: Parallel requests for the same user could bypass exposure caps or double-refund cancelled paper orders; concurrent storage flushes could drop intermediate updates; revoked sessions could reappear after DB restarts; permissive DB TLS allowed unverified certificates.
-- **Root Cause**: Shared mutable state lacked per-user async serialization locks, PostgreSQL snapshot flushes tracked only a boolean flag instead of monotonic revisions, `nexus_sessions` cleanup skipped logged-out deletions, and SSL defaulted to `rejectUnauthorized: false`.
-- **Permanent Fix**: Added `withUserExecutionLock(userId, fn)`, monotonic `storeRevision` / `flushedRevision` flush loops with exponential retry backoff, atomic active-session pruning in `saveFullSnapshot`, strict `buildPgSslConfigFromEnv` (`rejectUnauthorized: true`), and `503 PERSISTENCE_UNAVAILABLE` production mutation guards.
+## RC-05: Stale Gemini Fallback Identifier & Missing Backtest Sample/Regime Breakdown
+- **Root Cause**:
+  1. `server/geminiHelper.ts` referenced `'gemini-3.0-flash'` as fallback rather than `'gemini-3.5-flash-lite'`.
+  2. `BacktestResult` lacked explicit `sampleSufficiency` warnings and per-regime performance telemetry (`Trending Bull`, `Trending Bear`, `Ranging`, `High Volatility`) across every entry/exit path, including intrabar hits and end-of-history closes.
+- **Fix Applied**:
+  - Updated `FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite'` in `server/geminiHelper.ts` and aligned Edge Gemini synthesis (`gemini-4-hydrogen` -> `gemini-3.5-flash-lite` -> `LOCAL_QUANT_FALLBACK`).
+  - Added `sampleSufficiency` and 4-regime `regimePerformance` tracking inside `src/engine/backtest.ts` (capturing `entryRegime` on every open position so intrabar SL/TP/Liquidation exits map accurately), rendered in `src/components/BacktestView.tsx`.
 
-### RC-06: Android/PWA Monolithic Entry Bundle & Blocking Dependency Vulnerabilities
-- **Symptom**: Initial bundle weighed `2,419.19 kB` (`639.89 kB` gzip), delaying Time-to-Interactive on Android devices; `workbox-build` pulled vulnerable transitive versions of `cross-spawn` / `glob` / `minimatch` while CI ignored audit exit codes (`|| true`).
-- **Root Cause**: Eager top-level imports of Three.js, Recharts, D3, and heavy sub-views inflated the initial chunk; CI masked `bun audit` failures.
-- **Permanent Fix**: Converted views/modals/charts to `React.lazy` + `<Suspense>`, tuned Rolldown `codeSplitting.groups` (`vendor-three`, `vendor-react`, `vendor-recharts`, `vendor-d3`, `vendor-motion`, `vendor-icons`) down to **`314.22 kB` (`78.89 kB` gzip)**, added `package.json` `overrides`, and enforced blocking `bun audit --audit-level=moderate` in `.github/workflows/ci.yml`.
+## RC-06: Test Simulator Parameter Misalignment & Residual Disk Email Collisions
+- **Root Cause**: During integration verification:
+  - `server/productionHardening.test.ts` reused `'double.close@nexus.io'` without isolating against persisted disk store runs (`409` duplicate email).
+  - `cloud/workers/apiGateway.ts` passed options objects to positional Edge handlers (`handleEdgeAuthRoutes`, `handleEdgeTradingRoutes`), checked legacy signal fields (`tp1Hit`, `'HIT SL'`, `maxRoiPct`), and passed mismatched `EdgeDeadLetterRecord` keys.
+  - `edgeTrading.ts` `mutateEdgeUserWorkspaceAtomic` multi-branch mutations hit TS `never` inference without explicit generic types.
+- **Fix Applied**: Resolved every signature, field contract, unique test email isolation, and explicit TS generic cleanly; verified with `tsc --noEmit` (`0` errors) and `npm test` (`168/168` passing).

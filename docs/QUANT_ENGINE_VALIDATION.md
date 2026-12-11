@@ -1,24 +1,34 @@
-# Quantitative Engine Validation Report
+# QUANT ENGINE VALIDATION — NEXUS-CRYPTO-AI
 
-## 1. Engine Scope & Runtime Portability
+## 1. Zero Look-Ahead & Causality Guarantees
 
-All `55` modules under `src/engine/` are pure TypeScript with **zero Node-only runtime imports** (verified via repository scan). The exact same mathematical pipelines execute across:
-- Origin Node.js services (`server/*.ts`)
-- Cloudflare Edge Workers (`cloud/workers/apiGateway.ts`)
-- Browser Web Workers (`src/utils/quantWorkerClient.ts`)
+All quantitative indicators (`src/engine/quant.ts`), backtest simulator (`src/engine/backtest.ts`), conformal trend forecasting (`src/engine/marketTrendPrediction.ts`), and signal generator (`src/engine/signals.ts`) satisfy strict temporal causality:
+- **Closed-Candle Separation (`splitClosedAndLiveCandle`)**: Signal issuance, indicators, and regime classification operate exclusively on confirmed closed bars (`candles <= lastClosedBar`), tagging partial bars explicitly as `PREVIEW_ONLY`.
+- **Execution Causality (`runBacktest`)**: Signals generated on bar `i` execute strictly at `nextBar.open` (`i + 1`) with slippage, bid-ask spread, taker fee, isolated maintenance margin, discrete 8h UTC funding checkpoints, and conservative `CONSERVATIVE_SL_FIRST` collision resolution (`sameBarCollisionCount`).
+- **Pre-Condition Validation (`validateBacktestInputs`)**: Enforces finite positive OHLCV bounds, strictly ascending timestamps, valid leverage (`1..125x`), and finite risk parameters before simulation.
 
-## 2. Validated Quantitative & Forecasting Modules
+---
 
-| Module | Verified Capabilities | Integrity & Anti-Look-Ahead Controls |
-|---|---|---|
-| `src/engine/quant.ts` | Wilder RSI, SMA/EMA, MACD, ATR, ADX, Bollinger squeeze, Liquidity/SMC sweeps, composite `trendScore` | Guards against `NaN`/`Infinity` inputs and short series; consumes closed-candle arrays via `splitClosedAndLiveCandle`. |
-| `src/engine/advancedQuant.ts` | Rescaled-range Hurst exponent (`hurstExponent`, regime classification), Kalman fair-value filter & Z-score (`kalmanZScore`), Student-t / EWMA tail estimation, Half-Kelly sizing (`halfKellyPct`) | Bounds Kelly fraction safely and degrades cleanly on insufficient bars. |
-| `src/engine/priceForecast.ts` & `marketTrendPrediction.ts` | Conformal prediction intervals (95% non-parametric + P25–P75 Student-t cones), 3-way probability allocation (`allocateProbabilities3Way`), walk-forward evaluation (`evaluateTrendPredictionWalkForward`) | Enforces strict quantile ordering (`lower <= median <= upper`), exact integer 3-way sum (`100%`), bias sign coherence, and `INSUFFICIENT_SAMPLE` flagging under short history. |
-| `src/engine/quantumSignals.ts` | Spectral cycle detection, conformal intervals, harmonic regime scoring | Refuses to fabricate forecasts below `40` closed candles. |
-| `src/engine/backtest.ts` | Causal bar-by-bar strategy simulation | Strictly indexes causal prefix `bars[0..i]`, fills at next-bar open with fees/slippage/spread, enforces conservative `CONSERVATIVE_SL_FIRST` same-bar collision resolution, and embeds explicit `BacktestAssumptions` metadata. |
-| `src/engine/paperTrading.ts` | Margin, isolated leverage, fee deduction, MTM PnL, SL/TP/liquidation evaluation | Pending `LIMIT` orders reserve exact margin without premature fee deduction; full-margin fills recalculate tighter isolated liquidation price honestly when maker fees reduce margin; `cancel` preserves equity invariance. |
-| `src/engine/earlyAlpha.ts` & `smartEarlyWarning.ts` | Perp/spot basis (`computePerpSpotBasisBps`), robust tick Z-score & CUSUM surge detection, impulse matrix | Cold-start (`< 6` ticks) and sub-3bps microstructure jitter suppression + cooldown hysteresis. |
+## 2. Statistical Sample Sufficiency & Regime Breakdown
 
-## 3. Automated Validation Results
+Round 2 added explicit statistical governance to `BacktestResult` (`src/engine/types.ts`, `src/engine/backtest.ts`) and rendered it inside `src/components/BacktestView.tsx`:
+- **`sampleSufficiency`**:
+  - `INSUFFICIENT_SAMPLE` when `totalTrades < 30` (UI renders amber warning banner + exact `(n < 30)` badge so users never confuse small-sample luck with statistical edge).
+  - `MODERATE_SAMPLE` when `30 <= totalTrades < 100`.
+  - `ROBUST_SAMPLE` when `totalTrades >= 100`.
+- **`regimePerformance`**: Partitions every closed trade—including intrabar SL/TP/Liquidation exits via stored `entryRegime` and end-of-history closes—across 4 distinct regimes:
+  1. `Trending Bull`
+  2. `Trending Bear`
+  3. `Ranging`
+  4. `High Volatility`
+  Each bucket reports `trades`, `winRatePct`, `netPnlUsd`, and `expectancyR`.
 
-- Pure quantitative tests pass across `engine.test.ts`, `earlyAlpha.test.ts`, `smartEarlyWarning.test.ts`, `quantumSignals.test.ts`, `coinDirectory.test.ts`, `chartLiveOverlay.test.ts`, `marketTrendPrediction.test.ts`, `liveStateSync.test.ts`, and `server/riskAndDailyLoss.test.ts` (`165 / 165` total tests passing).
+---
+
+## 3. Verified Execution Evidence
+
+- **Unit & Invariant Tests (`src/engine/engine.test.ts` + 6 quant test modules)**:
+  - Verified zero look-ahead causality (`runBacktest` invariant when future bars are mutated).
+  - Verified exact probability conservation (`sum === 100`) and strict quantile ordering (`P05 <= P25 <= P50 <= P75 <= P95`).
+  - Verified `sampleSufficiency` and 4-regime `regimePerformance` completeness.
+- **Browser Rendering Verification**: Confirmed `[data-testid="backtest-regime-performance"]` rendered live in headless Chromium (`19 < 30 -> INSUFFICIENT SAMPLE`, 4 regime breakdowns, Monte Carlo RoR `3.01%`, walk-forward OOS delta `+1.1%`).

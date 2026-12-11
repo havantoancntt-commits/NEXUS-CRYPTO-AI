@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import type { AuditLogEntry, KillSwitchState, StoredUserRecord } from './securityCore';
 import type { AlertEvent, DebateSession, TradingSignal } from '../src/engine/types';
+import { CANONICAL_MIGRATIONS, LEGACY_MIGRATION_ALIASES } from '../db/migrationsManifest';
 
 export interface PgClientLike {
   query<T extends QueryResultRow = Record<string, unknown>>(
@@ -71,121 +72,7 @@ export interface PostgresConnectionStatus {
   migrationsApplied: string[];
 }
 
-const RUNTIME_MIGRATIONS: Array<{ version: string; description: string; sql: string }> = [
-  {
-    version: '001_nexus_runtime_core',
-    description: 'Create schema_migrations, runtime users, sessions, workspaces, signals, debates, audit_logs, and global state tables',
-    sql: `
-      CREATE TABLE IF NOT EXISTS nexus_users (
-        id TEXT PRIMARY KEY,
-        email TEXT NOT NULL UNIQUE,
-        display_name TEXT NOT NULL,
-        password_hash TEXT NOT NULL,
-        role TEXT NOT NULL CHECK (role IN ('ADMIN', 'TRADER')) DEFAULT 'TRADER',
-        is_active BOOLEAN NOT NULL DEFAULT TRUE,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-
-      CREATE TABLE IF NOT EXISTS nexus_sessions (
-        session_id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL REFERENCES nexus_users(id) ON DELETE CASCADE,
-        created_at BIGINT NOT NULL,
-        expires_at BIGINT NOT NULL,
-        revoked BOOLEAN NOT NULL DEFAULT FALSE
-      );
-      CREATE INDEX IF NOT EXISTS idx_nexus_sessions_user ON nexus_sessions(user_id, expires_at);
-
-      CREATE TABLE IF NOT EXISTS nexus_user_workspaces (
-        user_id TEXT PRIMARY KEY,
-        workspace_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-
-      CREATE TABLE IF NOT EXISTS nexus_signals (
-        signal_id TEXT PRIMARY KEY,
-        symbol TEXT NOT NULL,
-        timeframe TEXT NOT NULL,
-        direction TEXT NOT NULL,
-        status TEXT NOT NULL,
-        detected_at BIGINT NOT NULL,
-        payload JSONB NOT NULL,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-      CREATE INDEX IF NOT EXISTS idx_nexus_signals_detected ON nexus_signals(detected_at DESC);
-
-      CREATE TABLE IF NOT EXISTS nexus_debates (
-        session_id TEXT PRIMARY KEY,
-        symbol TEXT NOT NULL,
-        created_at BIGINT NOT NULL,
-        payload JSONB NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_nexus_debates_created ON nexus_debates(created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS nexus_audit_logs (
-        id TEXT PRIMARY KEY,
-        actor_user_id TEXT,
-        action TEXT NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        payload JSONB NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_nexus_audit_created ON nexus_audit_logs(created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS nexus_global_state (
-        state_key TEXT PRIMARY KEY,
-        payload JSONB NOT NULL DEFAULT '{}'::jsonb,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-    `,
-  },
-  {
-    version: '002_session_metadata',
-    description: 'Persist last_active_at, ip_prefix, and user_agent_summary on nexus_sessions',
-    sql: `
-      ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS last_active_at BIGINT;
-      ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS ip_prefix TEXT;
-      ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS user_agent_summary TEXT;
-    `,
-  },
-  {
-    version: '003_risk_settings_and_rate_limits',
-    description: 'Create nexus_user_risk_settings and nexus_rate_limits tables for isolated risk caps and distributed throttling',
-    sql: `
-      CREATE TABLE IF NOT EXISTS nexus_user_risk_settings (
-        user_id TEXT PRIMARY KEY REFERENCES nexus_users(id) ON DELETE CASCADE,
-        max_risk_per_trade_pct NUMERIC(5, 2) NOT NULL DEFAULT 2.00,
-        max_daily_loss_pct NUMERIC(5, 2) NOT NULL DEFAULT 5.00,
-        max_portfolio_drawdown_pct NUMERIC(5, 2) NOT NULL DEFAULT 15.00,
-        max_total_exposure_ratio NUMERIC(6, 2) NOT NULL DEFAULT 3.00,
-        timezone TEXT NOT NULL DEFAULT 'UTC',
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-
-      CREATE TABLE IF NOT EXISTS nexus_rate_limits (
-        bucket_key TEXT PRIMARY KEY,
-        timestamps JSONB NOT NULL DEFAULT '[]'::jsonb,
-        locked_until BIGINT NOT NULL DEFAULT 0,
-        failures INTEGER NOT NULL DEFAULT 0,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-      CREATE INDEX IF NOT EXISTS idx_nexus_rate_limits_updated ON nexus_rate_limits(updated_at);
-    `,
-  },
-  {
-    version: '004_covering_indexes',
-    description: 'Create covering indexes for active sessions, signals by symbol/status, audit actions, and workspace updates',
-    sql: `
-      CREATE INDEX IF NOT EXISTS idx_nexus_sessions_active
-        ON nexus_sessions(revoked, expires_at DESC, user_id);
-      CREATE INDEX IF NOT EXISTS idx_nexus_signals_symbol_status
-        ON nexus_signals(symbol, status, detected_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_nexus_audit_action_created
-        ON nexus_audit_logs(action, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_nexus_workspaces_updated
-        ON nexus_user_workspaces(updated_at DESC);
-    `,
-  },
-];
+export const RUNTIME_MIGRATIONS = CANONICAL_MIGRATIONS;
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -272,19 +159,40 @@ export class PostgresStorageAdapter {
       const existingRes = await client.query<{ version: string }>(
         'SELECT version FROM schema_migrations ORDER BY version ASC'
       );
-      const appliedSet = new Set(existingRes.rows.map((r) => r.version));
+      const rawApplied = new Set(existingRes.rows.map((r) => r.version));
+      const canonicalSatisfied = new Set<string>();
 
-      for (const mig of RUNTIME_MIGRATIONS) {
-        if (appliedSet.has(mig.version)) continue;
+      for (const ver of rawApplied) {
+        if (CANONICAL_MIGRATIONS.some((m) => m.version === ver)) {
+          canonicalSatisfied.add(ver);
+        }
+        const mapped = LEGACY_MIGRATION_ALIASES[ver];
+        if (mapped) {
+          canonicalSatisfied.add(mapped);
+        }
+      }
+
+      for (const mig of CANONICAL_MIGRATIONS) {
+        if (canonicalSatisfied.has(mig.version)) {
+          if (!rawApplied.has(mig.version)) {
+            await client.query(
+              'INSERT INTO schema_migrations (version, description) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING',
+              [mig.version, `${mig.description} (reconciled from legacy migration id)`]
+            );
+            rawApplied.add(mig.version);
+          }
+          continue;
+        }
         await client.query(mig.sql);
         await client.query(
           'INSERT INTO schema_migrations (version, description) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING',
           [mig.version, mig.description]
         );
-        appliedSet.add(mig.version);
+        canonicalSatisfied.add(mig.version);
+        rawApplied.add(mig.version);
       }
 
-      const applied = Array.from(appliedSet);
+      const applied = CANONICAL_MIGRATIONS.map((m) => m.version).filter((v) => canonicalSatisfied.has(v));
       this.status.migrationsApplied = applied;
       this.status.dbConnected = true;
       this.status.lastVerifiedAt = Date.now();

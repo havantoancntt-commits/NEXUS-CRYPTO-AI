@@ -1,0 +1,44 @@
+# NEXUS-CRYPTO-AI — Cloudflare Workers & Assets Zero-VPS Production Configuration
+# Provision secrets with `npx wrangler secret put <NAME>` (never commit plain-text secrets)
+
+name = "nexus-crypto-ai"
+main = "cloud/workers/apiGateway.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+APP_URL = "https://nexus-crypto-ai.workers.dev"
+NEXUS_MAINTENANCE_MODE = "false"
+LIVE_TRADING_ENABLED = "false"
+ENABLE_LIVE_EXCHANGE_EXECUTION = "false"
+
+# Optional bindings — uncomment and insert real Cloudflare resource IDs after `wrangler kv namespace create` / `wrangler queues create`:
+# [[kv_namespaces]]
+# binding = "NEXUS_CACHE_KV"
+# id = "YOUR_KV_NAMESPACE_ID"
+#
+# [[queues.producers]]
+# queue = "nexus-events-queue"
+# binding = "NEXUS_EVENTS_QUEUE"
+#
+# [[queues.consumers]]
+# queue = "nexus-events-queue"
+# max_batch_size = 20
+# max_batch_timeout = 5
+# max_retries = 3
+#
+# Mandatory secrets via `npx wrangler secret put`:
+# - SESSION_SECRET          (>= 32 random chars)
+# - NEON_HTTP_SQL_ENDPOINT  (or SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)
+# - DATABASE_URL
+# - GEMINI_API_KEY
+# - ADMIN_CLAIM_PASSCODE    (optional, single-use admin claim)

@@ -420,16 +420,20 @@ export type LiveTradingReadinessState =
   | 'CONNECTOR_VERIFIED'
   | 'LIVE_ENABLED';
 
+function readRuntimeEnvVar(key: string): string {
+  return typeof process !== 'undefined' && process?.env ? String(process.env[key] || '') : '';
+}
+
 export function hasExchangeServerCredentials(): boolean {
   return Boolean(
-    process.env.EXCHANGE_API_KEY?.trim() && process.env.EXCHANGE_API_SECRET?.trim()
+    readRuntimeEnvVar('EXCHANGE_API_KEY').trim() && readRuntimeEnvVar('EXCHANGE_API_SECRET').trim()
   );
 }
 
 export function isLiveTradingFlagEnabled(): boolean {
-  const liveTradingFlag = process.env.LIVE_TRADING_ENABLED?.trim().toLowerCase();
+  const liveTradingFlag = readRuntimeEnvVar('LIVE_TRADING_ENABLED').trim().toLowerCase();
   if (liveTradingFlag === 'false') return false;
-  const legacyFlag = process.env.ENABLE_LIVE_EXCHANGE_EXECUTION?.trim().toLowerCase();
+  const legacyFlag = readRuntimeEnvVar('ENABLE_LIVE_EXCHANGE_EXECUTION').trim().toLowerCase();
   if (legacyFlag === 'false') return false;
   return liveTradingFlag === 'true' || legacyFlag === 'true';
 }

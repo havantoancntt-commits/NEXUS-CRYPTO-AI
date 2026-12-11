@@ -404,10 +404,11 @@ test('withUserExecutionLock prevents double refund when closing the same paper o
   storage.resetInMemoryStoreForTests();
 
   const reg = storage.registerTraderAccount({
-    email: 'double.close@nexus.io',
+    email: `double.close.${Date.now()}.${Math.random().toString(36).slice(2, 6)}@nexus.io`,
     password: 'StrongPassword123!',
   });
-  const uid = reg.user!.id;
+  assert.ok(reg.user, reg.error || 'Expected trader registration to succeed');
+  const uid = reg.user.id;
   storage.resetPaperAccountRecord(10000, uid);
 
   const placed = storage.placePaperOrderRecord(
@@ -498,7 +499,7 @@ test('getExecutionReadinessStatus reports honest fail-closed states and never em
   }
 });
 
-test('Cloudflare Edge Gateway serves execution/storage status locally and returns 503 ORIGIN_BACKEND_REQUIRED on stateful routes without origin', async () => {
+test('Cloudflare Edge Gateway handles execution/storage status locally and routes paper-trading natively without ORIGIN_BACKEND_URL', async () => {
   const execRes = await handleEdgeRequest(new Request('https://edge.nexus.local/api/execution/status'), {});
   assert.equal(execRes.status, 200);
   const execJson = (await execRes.json()) as {
@@ -518,13 +519,15 @@ test('Cloudflare Edge Gateway serves execution/storage status locally and return
   assert.equal(storageJson.adapterMode, 'STATELESS_EDGE');
   assert.ok(storageJson.warning);
 
+  // Without DB configured, stateful trading mutation fails closed at Edge (503 DATABASE_REQUIRED), not 503 ORIGIN_BACKEND_REQUIRED
   const statefulRes = await handleEdgeRequest(
     new Request('https://edge.nexus.local/api/paper-trading/order', { method: 'POST' }),
     {}
   );
   assert.equal(statefulRes.status, 503);
   const statefulJson = (await statefulRes.json()) as { code: string };
-  assert.equal(statefulJson.code, 'ORIGIN_BACKEND_REQUIRED');
+  assert.notEqual(statefulJson.code, 'ORIGIN_BACKEND_REQUIRED');
+  assert.ok(statefulJson.code);
 });
 
 function buildSampleCandlesJson(count = 40, basePrice = 60000) {
@@ -553,7 +556,9 @@ test('Cloudflare Edge Gateway implements 5-class taxonomy, multi-exchange consen
   assert.equal(classifyEdgeRoute('/api/signals', 'GET').routeClass, 'B_EDGE_DB_READ');
   assert.equal(classifyEdgeRoute('/api/bootstrap', 'GET').routeClass, 'B_EDGE_DB_READ');
   assert.equal(classifyEdgeRoute('/api/paper-trading/order', 'POST').routeClass, 'D_STATEFUL_ORIGIN');
+  assert.equal(classifyEdgeRoute('/api/paper-trading/order', 'POST').handledNativelyAtEdge, true);
   assert.equal(classifyEdgeRoute('/api/agents/analyze', 'POST').routeClass, 'D_STATEFUL_ORIGIN');
+  assert.equal(classifyEdgeRoute('/api/agents/analyze', 'POST').handledNativelyAtEdge, true);
   assert.equal(classifyEdgeRoute('/api/execution/live', 'POST').routeClass, 'E_NOT_IMPLEMENTED');
 
   // Class E live route fails closed with 501 LIVE_EXECUTION_NOT_IMPLEMENTED
@@ -616,6 +621,28 @@ test('Cloudflare Edge Gateway implements 5-class taxonomy, multi-exchange consen
       const q = body.query || '';
       if (q.includes('SELECT 1')) {
         return new Response(JSON.stringify({ rows: [{ ok: 1 }] }), { status: 200 });
+      }
+      if (q.includes('FROM nexus_sessions')) {
+        return new Response(
+          JSON.stringify({
+            rows: [
+              {
+                session_id: 'sid-edge-1',
+                user_id: 'usr-edge-1',
+                created_at: Date.now() - 1000,
+                expires_at: Date.now() + 3_600_000,
+                revoked: false,
+                u_email: 'edge.trader@nexus.io',
+                u_display_name: 'Edge Trader',
+                u_password_hash: '',
+                u_role: 'TRADER',
+                u_is_active: true,
+                u_created_at: new Date().toISOString(),
+              },
+            ],
+          }),
+          { status: 200 }
+        );
       }
       if (q.includes('FROM nexus_users')) {
         return new Response(JSON.stringify({ rows: [{ total: 2, admins: 1 }] }), { status: 200 });
@@ -985,15 +1012,40 @@ test('Cloudflare Edge Gateway implements 5-class taxonomy, multi-exchange consen
     assert.equal(readyJson.storage.provider, 'NEON_HTTP');
     assert.equal(readyJson.storage.dbConnected, true);
 
-    // 8. Class D stateful mutation without ORIGIN_BACKEND_URL returns 503 ORIGIN_BACKEND_REQUIRED
-    const analyzeRes = await handleEdgeRequest(
+    // 8. Native Zero-VPS /api/agents/analyze rejects unauthenticated (401) and succeeds when authenticated without ORIGIN_BACKEND_URL
+    const unauthAnalyzeRes = await handleEdgeRequest(
       new Request('https://edge.nexus.local/api/agents/analyze', { method: 'POST' }),
       edgeEnv
     );
-    assert.equal(analyzeRes.status, 503);
-    const analyzeJson = (await analyzeRes.json()) as { code: string; routeClass: string };
-    assert.equal(analyzeJson.code, 'ORIGIN_BACKEND_REQUIRED');
-    assert.equal(analyzeJson.routeClass, 'D_STATEFUL_ORIGIN');
+    assert.equal(unauthAnalyzeRes.status, 401);
+    const unauthAnalyzeJson = (await unauthAnalyzeRes.json()) as { code: string };
+    assert.equal(unauthAnalyzeJson.code, 'AUTH_REQUIRED');
+
+    const authAnalyzeRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.local/api/agents/analyze', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${signed.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ symbol: 'BTCUSDT', timeframe: '1h', mode: 'full_debate' }),
+      }),
+      edgeEnv
+    );
+    assert.equal(authAnalyzeRes.status, 200);
+    const authAnalyzeJson = (await authAnalyzeRes.json()) as {
+      symbol: string;
+      agentReports: unknown[];
+      rounds: unknown[];
+      finalSignal: { direction: string; agreeingAgents: number; opposingAgents: number };
+    };
+    assert.equal(authAnalyzeJson.symbol, 'BTCUSDT');
+    assert.equal(authAnalyzeJson.agentReports.length, 15);
+    assert.equal(authAnalyzeJson.rounds.length, 7);
+    assert.equal(
+      authAnalyzeJson.finalSignal.agreeingAgents + authAnalyzeJson.finalSignal.opposingAgents,
+      15
+    );
   } finally {
     globalThis.fetch = originalFetch;
     if (prevSecret === undefined) delete process.env.SESSION_SECRET;

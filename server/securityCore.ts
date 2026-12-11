@@ -131,6 +131,27 @@ export function hashPassword(plainPassword: string): string {
 export function verifyPassword(plainPassword: string, storedHash: string): boolean {
   if (typeof plainPassword !== 'string' || typeof storedHash !== 'string') return false;
   const parts = storedHash.split(':');
+
+  // Format 1: Edge WebCrypto PBKDF2-SHA256 (`pbkdf2_sha256:<iterations>:<saltHex>:<hashHex>`)
+  if (parts.length === 4 && parts[0] === 'pbkdf2_sha256') {
+    const iterations = Number(parts[1]);
+    const saltHex = parts[2];
+    const expectedHex = parts[3];
+    if (!Number.isInteger(iterations) || iterations < 10_000 || iterations > 500_000) return false;
+    if (!saltHex || !expectedHex) return false;
+    try {
+      const saltBytes = Buffer.from(saltHex, 'hex');
+      const expectedBuf = Buffer.from(expectedHex, 'hex');
+      if (saltBytes.length === 0 || expectedBuf.length === 0) return false;
+      const derivedBuf = crypto.pbkdf2Sync(plainPassword, saltBytes, iterations, expectedBuf.length, 'sha256');
+      if (derivedBuf.length !== expectedBuf.length) return false;
+      return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+    } catch {
+      return false;
+    }
+  }
+
+  // Format 2: Node scrypt (`<saltHex>:<scryptHex>`)
   if (parts.length !== 2) return false;
   const [salt, expectedHex] = parts;
   if (!salt || !expectedHex) return false;

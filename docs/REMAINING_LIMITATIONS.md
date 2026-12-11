@@ -1,27 +1,16 @@
-# Remaining Limitations & Operational Disclosures
+# REMAINING LIMITATIONS — NEXUS-CRYPTO-AI
 
-This document states known system boundaries, intentionally unimplemented capabilities, and environment-specific items not runnable inside the sandbox.
+In strict compliance with evidence-driven engineering honesty, the following capabilities remain unverified or intentionally disabled in this sandbox / current release:
 
-## 1. Intentionally Unimplemented Live Real-Money Trading
-
-- **Status**: `LIVE_TRADING_ENABLED=false`, `liveConnectorImplemented=false`, `liveReadinessState='LOCKED' | 'CONFIGURED' | 'PREFLIGHT_READY'`, Edge routes `/api/execution/live*` return `501 LIVE_EXECUTION_NOT_IMPLEMENTED`.
-- **Limitation**: Signed live order placement, exchange API credential vaulting, exchange-side OCO bracket management, and exchange execution WebSocket/polling reconciliation against real funds are intentionally disabled. Do not enable live execution flags without building dedicated exchange adapters, KMS secret custody, and live reconciliation tests.
-
-## 2. Features Requiring `ORIGIN_BACKEND_URL` in Hybrid Mode
-
-While all public market consensus, klines failover, charts, scanner, heatmap, forecasts, sentiment, news, health, and DB read hydration work purely on Cloudflare Workers + Neon/Supabase without a VPS, the following stateful/heavy capabilities require either `ORIGIN_BACKEND_URL` or future migration to Cloudflare Durable Objects / Workflows:
-- Private write mutations (`POST/PATCH/DELETE` auth sessions, user registration, password changes, portfolio positions, paper trading orders, risk settings persistence, price alert rules, signal lock/cancel).
-- Server-Sent Events multiplex stream (`/api/stream/market` — automatically superseded by browser-direct Binance/Bybit/OKX WebSockets when origin is absent).
-- Full L2 order-book depth & futures OI/funding microstructure (`/api/market/microstructure/:symbol`, `/api/market/cvd-liquidation/:symbol` — Edge provides spot-derived CVD baseline).
-- Gemini 15-agent interactive debate streaming (`/api/agents/analyze*`, `/api/ai/decision-gate`) and backtest history persistence (`/api/backtest`).
-- Live US Treasury / DXY / ETF institutional macro proxies (`/api/market/macro` honestly returns `dataAvailable: false` on Edge without `ORIGIN_BACKEND_URL`).
-
-## 3. Browser & Android PWA Constraints
-
-- **Background Execution**: Standard browser PWAs cannot run persistent background trading daemons when killed by Android OS battery management; offline mutations are strictly restricted to non-trading preferences (`ALERT_ACK`, `PRICE_ALERT_TOGGLE`, `RISK_SETTINGS_SAVE`).
-- **Rate Limits on Public Exchange APIs**: Direct browser WebSockets and unauthenticated Cloudflare Worker fetches share exchange edge IP pools; KV caching (`NEXUS_CACHE_KV`) must be bound in production to avoid upstream rate throttling (`HTTP 429`).
-
-## 4. Environment & Repository Disclosures (`NOT VERIFIED IN SANDBOX`)
-
-- **No Git Repository (`NO_GIT_REPO`)**: `/app/applet` has no `.git` directory; git history, branches, and remote pushes could not be inspected or created from this environment.
-- **Unverified Cloud Targets**: Live `wrangler deploy`, production Cloudflare KV/Cron/Queue bindings, live Neon/Supabase network queries, live Gemini API latency under `GEMINI_API_KEY`, and physical Android device WebAPK installation remain `NOT VERIFIED IN SANDBOX`.
+1. **Live Cloudflare Deployment & Managed Bindings (`NOT VERIFIED`)**:
+   - `wrangler.toml` and `cloud/workers/*` have been compiled (`tsc --noEmit`), bundled (`vite build`), and tested against an in-memory stateful Neon HTTP SQL + Exchange simulator (`cloud/workers/edgeZeroVps.test.ts`). Actual deployment via `wrangler deploy` against Cloudflare's network, live KV (`NEXUS_CACHE_KV`), and live Queues (`nexus-events-queue`) requires external Cloudflare credentials and was **not** executed here.
+2. **Live Neon / External PostgreSQL Connection (`NOT VERIFIED`)**:
+   - Running `db/migrations/001..004.sql` against a live hosted Neon/Supabase instance and verifying remote TLS certificate chains over the internet was **not** executed in this sandbox.
+3. **Live Exchange Real-Money Execution (`INTENTIONALLY DISABLED`)**:
+   - `LIVE_TRADING_ENABLED=false` and `/api/execution/live*` permanently return `HTTP 501 LIVE_EXECUTION_NOT_IMPLEMENTED`. No signed real-money exchange execution connector is enabled.
+4. **Live Gemini API Responses (`NOT VERIFIED`)**:
+   - Real external network calls to Google Gemini endpoints (`gemini-4-hydrogen`, `gemini-3.5-flash-lite`, `gemini-decision-1`) depend on provisioning a funded `GEMINI_API_KEY`; sandbox suites validated fallback behavior (`LOCAL_QUANT_FALLBACK` & Decision Gate fail-closed).
+5. **Lockfile Audit in Sandbox (`ENOLOCK`)**:
+   - `npm audit --omit=dev` reported `ENOLOCK` because no `package-lock.json` is committed in the repository directory; CI should commit/verify a lockfile (`package-lock.json` or `bun.lock`) so dependency audits gate builds cleanly.
+6. **Physical Android Hardware PWA Installation (`NOT VERIFIED`)**:
+   - Verified in headless Chromium at `390x844` mobile viewport and Workbox build (`67` entries); installing onto a physical Android Chrome browser over HTTPS and testing OS-level network sleep/wake cycles was not performed.

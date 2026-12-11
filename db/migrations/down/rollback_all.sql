@@ -1,0 +1,21 @@
+-- Down scripts for 004 -> 001 (manual disaster rollback reference; reverse application order)
+DROP INDEX IF EXISTS idx_nexus_workspaces_updated;
+DROP INDEX IF EXISTS idx_nexus_audit_action_created;
+DROP INDEX IF EXISTS idx_nexus_signals_symbol_status;
+DROP INDEX IF EXISTS idx_nexus_sessions_active;
+
+DROP INDEX IF EXISTS idx_nexus_rate_limits_updated;
+DROP TABLE IF EXISTS nexus_rate_limits;
+DROP TABLE IF EXISTS nexus_user_risk_settings;
+
+ALTER TABLE nexus_sessions DROP COLUMN IF EXISTS user_agent_summary;
+ALTER TABLE nexus_sessions DROP COLUMN IF EXISTS ip_prefix;
+ALTER TABLE nexus_sessions DROP COLUMN IF EXISTS last_active_at;
+
+DROP TABLE IF EXISTS nexus_global_state;
+DROP TABLE IF EXISTS nexus_audit_logs;
+DROP TABLE IF EXISTS nexus_debates;
+DROP TABLE IF EXISTS nexus_signals;
+DROP TABLE IF EXISTS nexus_user_workspaces;
+DROP TABLE IF EXISTS nexus_sessions;
+DROP TABLE IF EXISTS nexus_users;

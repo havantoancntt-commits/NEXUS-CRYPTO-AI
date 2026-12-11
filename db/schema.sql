@@ -1,5 +1,8 @@
--- NEXUS CRYPTO AI 2.0 — Institutional PostgreSQL / Supabase Migration Schema
--- Complete relational blueprint with user-level isolation, audit logging, and idempotency support.
+-- NEXUS CRYPTO AI 2.0 — Normalized Domain Reference Schema
+-- NOTE: For the active runtime `nexus_*` tables applied by Node and Cloudflare Edge (`nexus_users`, `nexus_sessions`,
+-- `nexus_user_workspaces`, `nexus_user_risk_settings`, `nexus_signals`, `nexus_debates`, `nexus_audit_logs`,
+-- `nexus_rate_limits`, `nexus_global_state`), run `/db/migrations/001_initial_core.sql` through `004_covering_indexes.sql`
+-- (canonical source of truth: `/db/migrationsManifest.ts`).
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 

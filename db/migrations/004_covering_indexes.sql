@@ -1,9 +1,5 @@
--- Migration 003: Session Activity Metadata & Covering Query Indexes
--- Idempotently aligns session metadata columns and adds covering indexes matching runtime migration 004_covering_indexes
-
-ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS last_active_at BIGINT;
-ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS ip_prefix TEXT;
-ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS user_agent_summary TEXT;
+-- Migration 004: Covering Query Indexes
+-- Single Source of Truth synced with db/migrationsManifest.ts (004_covering_indexes)
 
 CREATE INDEX IF NOT EXISTS idx_nexus_sessions_active
   ON nexus_sessions(revoked, expires_at DESC, user_id);

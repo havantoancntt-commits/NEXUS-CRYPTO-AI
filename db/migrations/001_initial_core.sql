@@ -1,5 +1,5 @@
--- Migration 001: NEXUS-CRYPTO-AI Initial Core Schema
--- Mirrors db/schema.sql core relational definitions for Supabase / Neon / PostgreSQL
+-- Migration 001: NEXUS-CRYPTO-AI Initial Core Runtime Schema
+-- Single Source of Truth synced with db/migrationsManifest.ts (001_initial_core)
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
@@ -25,10 +25,7 @@ CREATE TABLE IF NOT EXISTS nexus_sessions (
   user_id TEXT NOT NULL REFERENCES nexus_users(id) ON DELETE CASCADE,
   created_at BIGINT NOT NULL,
   expires_at BIGINT NOT NULL,
-  revoked BOOLEAN NOT NULL DEFAULT FALSE,
-  last_active_at BIGINT,
-  ip_prefix TEXT,
-  user_agent_summary TEXT
+  revoked BOOLEAN NOT NULL DEFAULT FALSE
 );
 CREATE INDEX IF NOT EXISTS idx_nexus_sessions_user ON nexus_sessions(user_id, expires_at);
 

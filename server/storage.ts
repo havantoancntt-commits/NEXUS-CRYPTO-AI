@@ -1271,7 +1271,7 @@ export function computeUserDailyRiskSnapshot(
 
   // Compute historical peak equity from sequential closed trades to measure portfolio drawdown accurately
   let runningEquity = initialBal;
-  let peakEquity = Math.max(initialBal, ws.accountEquityUsd || initialBal);
+  let peakEquity = initialBal;
   const chronologicalClosed = [...orders]
     .filter((o) => o.closedAt && Number.isFinite(o.realizedPnlUsd))
     .sort((a, b) => (a.closedAt ?? 0) - (b.closedAt ?? 0));

@@ -632,6 +632,16 @@ export interface BacktestAssumptions {
   lookAheadProtection: true;
 }
 
+export type BacktestRegimeType = 'TRENDING_BULL' | 'TRENDING_BEAR' | 'SIDEWAYS_RANGE' | 'HIGH_VOLATILITY';
+
+export interface BacktestRegimeStats {
+  regime: BacktestRegimeType;
+  trades: number;
+  winRatePct: number;
+  expectancyR: number;
+  totalPnlUsd: number;
+}
+
 export interface BacktestResult {
   config: BacktestConfig;
   candleCount: number;
@@ -661,6 +671,8 @@ export interface BacktestResult {
   fundingIntervalsCharged?: number;
   sameBarCollisionCount?: number;
   liquidationsCount?: number;
+  sampleSufficiency: 'SUFFICIENT' | 'INSUFFICIENT_SAMPLE';
+  regimePerformance: BacktestRegimeStats[];
   equityCurve: Array<{ time: number; equity: number; drawdownPct: number }>;
   trades: BacktestTrade[];
   auditWarnings: string[];

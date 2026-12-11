@@ -450,6 +450,56 @@ export const BacktestView: React.FC = () => {
             </div>
           )}
 
+          {(result.regimePerformance?.length || result.sampleSufficiency) && (
+            <div
+              data-testid="backtest-regime-performance"
+              className="rounded-xl border border-stone-800 bg-[#12100E] p-4 text-xs space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-2">
+                <span className="font-semibold text-stone-100">
+                  {t('Phân rã Hiệu suất theo Chế độ Thị trường (Regime Breakdown)', 'Performance by Market Regime')}
+                </span>
+                {result.sampleSufficiency && (
+                  <span
+                    className={`font-mono text-[11px] font-semibold ${
+                      result.sampleSufficiency === 'SUFFICIENT' ? 'text-emerald-400' : 'text-amber-300'
+                    }`}
+                  >
+                    {result.sampleSufficiency === 'SUFFICIENT'
+                      ? t(`SUFFICIENT SAMPLE (${result.totalTrades} ≥ 30)`, `SUFFICIENT SAMPLE (${result.totalTrades} ≥ 30)`)
+                      : t(`INSUFFICIENT SAMPLE (${result.totalTrades} < 30)`, `INSUFFICIENT SAMPLE (${result.totalTrades} < 30)`)}
+                  </span>
+                )}
+              </div>
+              {result.regimePerformance && result.regimePerformance.length > 0 && (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 font-mono tabular-nums">
+                  {result.regimePerformance.map((rp) => {
+                    const regimeLabel =
+                      rp.regime === 'TRENDING_BULL'
+                        ? t('Xu hướng Tăng', 'Trending Bull')
+                        : rp.regime === 'TRENDING_BEAR'
+                        ? t('Xu hướng Giảm', 'Trending Bear')
+                        : rp.regime === 'HIGH_VOLATILITY'
+                        ? t('Biến động Mạnh', 'High Volatility')
+                        : t('Đi ngang (Sideways)', 'Sideways Range');
+                    return (
+                      <div key={rp.regime} className="rounded-lg border border-stone-800 bg-[#0A0908] p-2.5 space-y-1">
+                        <div className="font-sans text-[11px] text-stone-400">{regimeLabel}</div>
+                        <div className="text-sm font-bold text-stone-100">
+                          {rp.trades} {t('lệnh', 'trades')} · {rp.winRatePct}% WR
+                        </div>
+                        <div className={`text-[11px] ${rp.totalPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {rp.expectancyR >= 0 ? '+' : ''}
+                          {rp.expectancyR}R ({rp.totalPnlUsd >= 0 ? '+' : '-'}${Math.abs(rp.totalPnlUsd)})
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {(result.parameterSensitivity?.length || result.strategyComparison?.length) && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
               {result.parameterSensitivity && result.parameterSensitivity.length > 0 && (

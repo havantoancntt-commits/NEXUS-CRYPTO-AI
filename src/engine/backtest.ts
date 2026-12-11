@@ -1,6 +1,8 @@
 import { calcATR, calcBollingerBands, calcEMA, calcRSI } from './quant';
 import {
   BacktestConfig,
+  BacktestRegimeStats,
+  BacktestRegimeType,
   BacktestResult,
   BacktestStrategyType,
   BacktestTrade,
@@ -287,6 +289,7 @@ function runBacktestCore(
   let closedBarsTotal = 0;
 
   const trades: BacktestTrade[] = [];
+  const tradeRegimes: BacktestRegimeType[] = [];
   const equityCurve: Array<{ time: number; equity: number; drawdownPct: number }> = [];
 
   interface OpenPos {
@@ -303,6 +306,7 @@ function runBacktestCore(
     entryFeeUsd: number;
     lastFundingCheckTime: number;
     accumulatedFundingUsd: number;
+    entryRegime: BacktestRegimeType;
   }
 
   let openPos: OpenPos | null = null;
@@ -398,6 +402,7 @@ function runBacktestCore(
         const pnlPct = notional > 0 ? (netPnl / notional) * 100 : 0;
         const rMultiple = openPos.riskUsd > 0 ? netPnl / openPos.riskUsd : 0;
 
+        tradeRegimes.push(openPos.entryRegime);
         trades.push({
           entryTime: openPos.entryTime,
           exitTime: bar.time,
@@ -493,6 +498,14 @@ function runBacktestCore(
           if (reservedMarginUsd + entryFee <= freeEquity + 1e-9) {
             freeEquity = Math.max(0, freeEquity - reservedMarginUsd - entryFee);
             totalFeesPaidUsd += entryFee;
+            const entryRegime: BacktestRegimeType =
+              c > 0 && atr / c >= 0.024
+                ? 'HIGH_VOLATILITY'
+                : e9 > e21 && e21 > e50 && c > e21
+                ? 'TRENDING_BULL'
+                : e9 < e21 && e21 < e50 && c < e21
+                ? 'TRENDING_BEAR'
+                : 'SIDEWAYS_RANGE';
             openPos = {
               side: signalSide,
               entryTime: nextBar.time,
@@ -507,6 +520,7 @@ function runBacktestCore(
               entryFeeUsd: entryFee,
               lastFundingCheckTime: nextBar.time,
               accumulatedFundingUsd: 0,
+              entryRegime,
             };
           }
         }
@@ -547,6 +561,7 @@ function runBacktestCore(
     freeEquity += openPos.reservedMarginUsd + postEntryCashDelta;
     closedBarsTotal += openPos.barsHeld;
     const notional = openPos.entryPrice * openPos.qty;
+    tradeRegimes.push(openPos.entryRegime);
     trades.push({
       entryTime: openPos.entryTime,
       exitTime: lastBar.time,
@@ -647,6 +662,36 @@ function runBacktestCore(
     );
   }
 
+  const regimeOrder: BacktestRegimeType[] = [
+    'TRENDING_BULL',
+    'TRENDING_BEAR',
+    'SIDEWAYS_RANGE',
+    'HIGH_VOLATILITY',
+  ];
+  const regimePerformance: BacktestRegimeStats[] = regimeOrder.map((regime) => {
+    const indices: number[] = [];
+    for (let idx = 0; idx < trades.length; idx++) {
+      if (tradeRegimes[idx] === regime) indices.push(idx);
+    }
+    const count = indices.length;
+    if (count === 0) {
+      return { regime, trades: 0, winRatePct: 0, expectancyR: 0, totalPnlUsd: 0 };
+    }
+    const rWins = indices.filter((idx) => trades[idx].pnlUsd > 0).length;
+    const totalR = indices.reduce((acc, idx) => acc + trades[idx].rMultiple, 0);
+    const totalPnl = indices.reduce((acc, idx) => acc + trades[idx].pnlUsd, 0);
+    return {
+      regime,
+      trades: count,
+      winRatePct: Number(((rWins / count) * 100).toFixed(1)),
+      expectancyR: Number((totalR / count).toFixed(2)),
+      totalPnlUsd: Number(totalPnl.toFixed(2)),
+    };
+  });
+
+  const sampleSufficiency: BacktestResult['sampleSufficiency'] =
+    trades.length >= 30 ? 'SUFFICIENT' : 'INSUFFICIENT_SAMPLE';
+
   return {
     config,
     candleCount: candles.length,
@@ -682,6 +727,8 @@ function runBacktestCore(
     fundingIntervalsCharged,
     sameBarCollisionCount,
     liquidationsCount,
+    sampleSufficiency,
+    regimePerformance,
     equityCurve,
     trades,
     auditWarnings,

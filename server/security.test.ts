@@ -20,11 +20,13 @@ import {
   verifySessionToken,
 } from './securityCore';
 import { evaluateExecutionPreview, getExecutionReadinessStatus } from './exchangeExecutionService';
+import crypto from 'node:crypto';
 import {
   PostgresStorageAdapter,
   type PgClientLike,
   type PgPoolLike,
 } from './postgresAdapter';
+import { CANONICAL_MIGRATIONS } from '../db/migrationsManifest';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-security-test-'));
 process.env.NEXUS_STORE_PATH = path.join(tempDir, 'nexus-test-store.json');
@@ -665,7 +667,7 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
 
   const applied1 = await adapter.runMigrations();
   assert.deepEqual(applied1, [
-    '001_nexus_runtime_core',
+    '001_initial_core',
     '002_session_metadata',
     '003_risk_settings_and_rate_limits',
     '004_covering_indexes',
@@ -673,7 +675,7 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
   const queriesAfterFirstMig = queries.length;
   const applied2 = await adapter.runMigrations();
   assert.deepEqual(applied2, [
-    '001_nexus_runtime_core',
+    '001_initial_core',
     '002_session_metadata',
     '003_risk_settings_and_rate_limits',
     '004_covering_indexes',
@@ -1021,6 +1023,131 @@ test('Production fail-closed SESSION_SECRET validation and session refresh rotat
   assert.ok(refreshed.token && refreshed.expiresAt);
   assert.ok(storage.resolveAuthenticatedSession(refreshed.token!));
 });
+
+test('Migration Parity & Rollback: /db/migrations/*.sql matches CANONICAL_MIGRATIONS 1:1, reconciles legacy DBs cleanly, and rolls back on failure', async () => {
+  // 1. Verify exact 1:1 SQL file normalization match
+  const migrationsDir = path.resolve(process.cwd(), 'db/migrations');
+  const diskFiles = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
+  assert.deepEqual(
+    diskFiles,
+    CANONICAL_MIGRATIONS.map((m) => m.filename)
+  );
+  const normalizeSql = (s: string) =>
+    s
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  for (const mig of CANONICAL_MIGRATIONS) {
+    const filePath = path.join(migrationsDir, mig.filename);
+    const diskSql = fs.readFileSync(filePath, 'utf-8');
+    assert.equal(
+      normalizeSql(diskSql),
+      normalizeSql(mig.sql),
+      `SQL parity mismatch for ${mig.filename}`
+    );
+  }
+  assert.ok(fs.existsSync(path.join(migrationsDir, 'down/rollback_all.sql')));
+
+  // 2. Legacy alias upgrade without re-running 001 DDL & preserving rows
+  const legacyMigrations = new Set<string>(['001_nexus_runtime_core', '002_session_metadata']);
+  const executedDdl: string[] = [];
+  const legacyTxEvents: string[] = [];
+  let failOnMigration004 = false;
+
+  const legacyPool: PgPoolLike = {
+    query: (async () => ({ rows: [], rowCount: 0 })) as never,
+    async connect(): Promise<PgClientLike> {
+      return {
+        query: (async (text: string, params?: unknown[]) => {
+          const norm = text.trim();
+          if (norm === 'BEGIN' || norm === 'COMMIT' || norm === 'ROLLBACK') {
+            legacyTxEvents.push(norm);
+            return { rows: [], rowCount: 0 } as never;
+          }
+          if (norm.includes('SELECT version FROM schema_migrations')) {
+            return {
+              rows: Array.from(legacyMigrations).map((version) => ({ version })),
+              rowCount: legacyMigrations.size,
+            } as never;
+          }
+          if (norm.includes('INSERT INTO schema_migrations')) {
+            legacyMigrations.add(String(params?.[0]));
+            return { rows: [], rowCount: 1 } as never;
+          }
+          if (failOnMigration004 && norm.includes('idx_nexus_sessions_active')) {
+            throw new Error('SIMULATED_DDL_INDEX_FAILURE');
+          }
+          if (!norm.includes('CREATE TABLE IF NOT EXISTS schema_migrations')) {
+            executedDdl.push(norm);
+          }
+          return { rows: [], rowCount: 0 } as never;
+        }) as never,
+      };
+    },
+    async end() {
+      return;
+    },
+  };
+
+  const upgradeAdapter = new PostgresStorageAdapter(legacyPool, true);
+  // First simulate DDL error on 004: transaction must ROLLBACK and NOT persist 003/004 or reconcile partially
+  failOnMigration004 = true;
+  await assert.rejects(() => upgradeAdapter.runMigrations(), /SIMULATED_DDL_INDEX_FAILURE/);
+  assert.deepEqual(legacyTxEvents, ['BEGIN', 'ROLLBACK']);
+
+  // Reset simulated failure -> clean upgrade from 001_nexus_runtime_core & 002_session_metadata
+  failOnMigration004 = false;
+  executedDdl.length = 0;
+  legacyTxEvents.length = 0;
+  // Reset migrations set back to pre-rolled-back state (in real PG transactional ROLLBACK undid previous inserts)
+  legacyMigrations.clear();
+  legacyMigrations.add('001_nexus_runtime_core');
+  legacyMigrations.add('002_session_metadata');
+
+  const upgraded = await upgradeAdapter.runMigrations();
+  assert.deepEqual(upgraded, [
+    '001_initial_core',
+    '002_session_metadata',
+    '003_risk_settings_and_rate_limits',
+    '004_covering_indexes',
+  ]);
+  // 001 and 002 DDL were skipped, only 003 and 004 DDL ran!
+  assert.equal(
+    executedDdl.some((q) => q.includes('CREATE TABLE IF NOT EXISTS nexus_users')),
+    false
+  );
+  assert.equal(
+    executedDdl.some((q) => q.includes('ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS last_active_at')),
+    false
+  );
+  assert.equal(
+    executedDdl.some((q) => q.includes('CREATE TABLE IF NOT EXISTS nexus_user_risk_settings')),
+    true
+  );
+  assert.equal(
+    executedDdl.some((q) => q.includes('idx_nexus_sessions_active')),
+    true
+  );
+  assert.deepEqual(legacyTxEvents, ['BEGIN', 'COMMIT']);
+});
+
+test('Security Parity: Edge PBKDF2-SHA256 hashes verify identically inside Node verifyPassword()', () => {
+  const saltHex = crypto.randomBytes(16).toString('hex');
+  const iterations = 120_000;
+  const derivedHex = crypto
+    .pbkdf2Sync('NexusZeroVps2026!', Buffer.from(saltHex, 'hex'), iterations, 32, 'sha256')
+    .toString('hex');
+  const encoded = `pbkdf2_sha256:${iterations}:${saltHex}:${derivedHex}`;
+  assert.equal(verifyPassword('NexusZeroVps2026!', encoded), true);
+  assert.equal(verifyPassword('WrongPassword2026!', encoded), false);
+});
+
 
 
 

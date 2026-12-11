@@ -1,16 +1,16 @@
 /**
  * NEXUS-CRYPTO-AI — Cloudflare Workers & Pages Functions Serverless API Gateway
  *
- * Zero-VPS Architecture:
+ * Full Zero-VPS Edge Architecture (No mandatory ORIGIN_BACKEND_URL):
  * - Class A (Edge Local): Public market consensus, klines failover, Top 50 heatmap, scanner,
- *   coin directory, deep-dive quant, forecasts, trend prediction, sentiment, live radar, RSS news,
- *   fail-closed execution status, and WebCrypto HMAC-SHA256 verification.
+ *   coin directory, deep-dive quant & L2 microstructure, forecasts, trend prediction, sentiment,
+ *   live radar, RSS news, and fail-closed execution status.
  * - Class B (Edge DB Read): Neon HTTP SQL / Supabase PostgREST reads for health/readiness,
- *   kill-switch state, auth bootstrap summary, signals, debates, alerts, and bootstrap hydration.
- * - Class C (Managed Async): Cloudflare Cron (`scheduled`) & Queue consumer (`queue`).
- * - Class D (Origin / Stateful Mutations): Optional `ORIGIN_BACKEND_URL` hybrid forwarding for
- *   private user writes, SSE multi-venue streaming, L2 order-book microstructure, and Gemini AI orchestration.
- * - Class E (Not Implemented): Live exchange order execution (`LIVE EXECUTION NOT IMPLEMENTED`).
+ *   kill-switch state, auth status/verify, signals, debates, alerts, and bootstrap hydration.
+ * - Class C (Managed Async): Cloudflare Cron (`scheduled`) signal/alert evaluation & Queue DLQ consumer (`queue`).
+ * - Class D (Edge Stateful DB, AI & SSE): Native Zero-VPS Auth/Sessions, Portfolio, Paper Trading (CAS + Idempotency),
+ *   Risk/Execution Preview/Submit, Signals Lock/Scan/Cancel, Backtest, 15-Agent Debate + Gemini Decision Gate, and SSE.
+ * - Class E (Not Implemented): Live exchange real-money order execution (`LIVE EXECUTION NOT IMPLEMENTED`).
  */
 
 import { applyLiveTickToCandles } from '../../src/engine/candlestick';
@@ -23,6 +23,7 @@ import {
 } from '../../src/engine/coinDirectory';
 import { buildCorrelationMatrix } from '../../src/engine/correlationMatrix';
 import { computeCvdAndLiquidationMap } from '../../src/engine/cvdLiquidation';
+import { evaluateSymbolMicrostructure } from '../../server/microstructureService';
 import {
   deduplicateNews,
   fuseExchangePrices,
@@ -84,15 +85,26 @@ import {
 import { buildQuantVolatilityForecast } from '../../src/engine/volatilityForecast';
 import {
   EdgeDbEnv,
+  appendEdgeDeadLetterEvent,
+  isEdgeDbConfigured,
   pingEdgeDatabase,
-  readEdgeAuthBootstrapSummary,
   readEdgeDebates,
   readEdgeGlobalAlerts,
   readEdgeKillSwitch,
   readEdgeSignals,
   readEdgeUserWorkspace,
+  upsertEdgeGlobalAlerts,
   upsertEdgeGlobalState,
+  upsertEdgeSignalsBatch,
 } from './edgeDbClient';
+import { authenticateEdgeRequest, handleEdgeAuthRoutes } from './edgeAuth';
+import { EdgeTradingMarketBridge, handleEdgeTradingRoutes } from './edgeTrading';
+import {
+  EdgeAgentsMarketBridge,
+  fetchEdgeOrderBookAndDerivatives,
+  fetchEdgePerpKlines,
+  handleEdgeAgentsAndMicrostructureRoutes,
+} from './edgeAgentsAndMicrostructure';
 
 export interface EdgeKvNamespace {
   get(key: string, type?: 'text' | 'json'): Promise<unknown>;
@@ -104,6 +116,7 @@ export interface EdgeQueueBatch<T = unknown> {
   messages: Array<{
     id: string;
     timestamp: Date;
+    attempts?: number;
     body: T;
     ack(): void;
     retry(): void;
@@ -118,9 +131,14 @@ export interface EdgeExecutionContext {
 export interface EdgeGatewayEnv extends EdgeDbEnv {
   SESSION_SECRET?: string;
   APP_URL?: string;
+  ADMIN_CLAIM_PASSCODE?: string;
+  GEMINI_API_KEY?: string;
   NEXUS_MAINTENANCE_MODE?: string;
   ORIGIN_BACKEND_URL?: string;
   NEXUS_CACHE_KV?: EdgeKvNamespace;
+  NEXUS_EVENTS_QUEUE?: {
+    send(message: Record<string, unknown>): Promise<void>;
+  };
 }
 
 export type EdgeRouteClass =
@@ -186,7 +204,6 @@ export function classifyEdgeRoute(path: string, method = 'GET'): EdgeRouteClassi
     if (
       path === '/api/health/live' ||
       path === '/api/execution/status' ||
-      path === '/api/auth/verify' ||
       path === '/api/market/overview' ||
       path === '/api/market/coins' ||
       path === '/api/market/scanner' ||
@@ -203,6 +220,8 @@ export function classifyEdgeRoute(path: string, method = 'GET'): EdgeRouteClassi
       path === '/api/news/digest' ||
       path.startsWith('/api/market/klines/') ||
       path.startsWith('/api/market/coin/') ||
+      path.startsWith('/api/market/microstructure/') ||
+      path.startsWith('/api/market/cvd-liquidation/') ||
       path.startsWith('/api/market/volatility-forecast/') ||
       path.startsWith('/api/market/long-term-forecast/') ||
       path.startsWith('/api/market/price-forecast/')
@@ -210,7 +229,7 @@ export function classifyEdgeRoute(path: string, method = 'GET'): EdgeRouteClassi
       return {
         routeClass: 'A_EDGE_LOCAL',
         handledNativelyAtEdge: true,
-        description: 'Stateless market consensus, technical/quant analytics, or public status computed natively at Edge.',
+        description: 'Stateless market consensus, technical/quant analytics, L2 microstructure, or public status computed natively at Edge.',
       };
     }
 
@@ -219,7 +238,10 @@ export function classifyEdgeRoute(path: string, method = 'GET'): EdgeRouteClassi
       path === '/api/health/ready' ||
       path === '/api/storage/status' ||
       path === '/api/risk/kill-switch' ||
+      path === '/api/auth/verify' ||
       path === '/api/auth/status' ||
+      path === '/api/auth/me' ||
+      path === '/api/auth/sessions' ||
       path === '/api/signals' ||
       path === '/api/debates' ||
       path === '/api/alerts' ||
@@ -242,11 +264,33 @@ export function classifyEdgeRoute(path: string, method = 'GET'): EdgeRouteClassi
     };
   }
 
+  if (
+    path.startsWith('/api/auth/') ||
+    path.startsWith('/api/paper-trading') ||
+    path.startsWith('/api/portfolio') ||
+    path.startsWith('/api/risk/') ||
+    path.startsWith('/api/execution/') ||
+    path.startsWith('/api/signals') ||
+    path.startsWith('/api/price-alerts') ||
+    path.startsWith('/api/alerts') ||
+    path.startsWith('/api/backtest') ||
+    path.startsWith('/api/agents/') ||
+    path.startsWith('/api/ai/') ||
+    path.startsWith('/api/security/') ||
+    path === '/api/stream/market'
+  ) {
+    return {
+      routeClass: 'D_STATEFUL_ORIGIN',
+      handledNativelyAtEdge: true,
+      description:
+        'Zero-VPS Edge stateful mutation, CAS trading ledger, 15-agent AI debate, or SSE stream executed natively on Cloudflare Workers + Neon/Supabase HTTP.',
+    };
+  }
+
   return {
     routeClass: 'D_STATEFUL_ORIGIN',
     handledNativelyAtEdge: false,
-    description:
-      'Stateful user workspace mutation, SSE stream, Gemini AI orchestration, or L2 order-book route requiring ORIGIN_BACKEND_URL.',
+    description: 'Unhandled path eligible only for optional ORIGIN_BACKEND_URL forwarding.',
   };
 }
 
@@ -1556,54 +1600,15 @@ export async function handleEdgeRequest(
     );
   }
 
-  if (path === '/api/execution/status' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
-    return jsonResponse(
-      {
-        stages: [
-          {
-            stage: 'PAPER_SIMULATION',
-            status: maintenanceMode ? 'HALTED_BY_KILL_SWITCH' : 'ACTIVE',
-            description: 'Client/Origin paper simulation mode.',
-          },
-          {
-            stage: 'EXCHANGE_TESTNET_DRY_RUN',
-            status: 'LOCKED',
-            description: 'Requires ORIGIN_BACKEND_URL for server-side pre-trade execution preview.',
-          },
-          {
-            stage: 'LIVE_EXECUTION_LOCKED',
-            status: 'LOCKED',
-            description: 'LIVE EXECUTION NOT IMPLEMENTED — Fail-closed at Edge gateway.',
-          },
-        ],
-        fillConfirmationPolicy: 'STRICT_EXCHANGE_POLL_REQUIRED',
-        liveTradingEnabled: false,
-        liveExecutionEnabled: false,
-        liveReadinessState: 'LOCKED',
-        liveConnectorImplemented: false,
-        liveStatusNotice: 'LIVE EXECUTION NOT IMPLEMENTED',
-        supportedExchanges: ['BINANCE', 'BYBIT', 'OKX'],
-      },
-      200,
+  if (path.startsWith('/api/auth/')) {
+    const authResponse = await handleEdgeAuthRoutes(
+      request,
+      path,
+      env,
+      jsonResponse,
       corsHeaders
     );
-  }
-
-  if (path === '/api/auth/verify' && request.method === 'GET') {
-    const { token, transport } = extractEdgeSessionToken(request);
-    const verified =
-      token && env.SESSION_SECRET ? await verifyEdgeSessionToken(token, env.SESSION_SECRET) : null;
-    return jsonResponse(
-      {
-        authenticated: Boolean(verified),
-        userId: verified?.uid ?? null,
-        role: verified?.role ?? null,
-        expiresAt: verified?.exp ?? null,
-        authTransport: verified ? transport : null,
-      },
-      verified ? 200 : 401,
-      corsHeaders
-    );
+    if (authResponse) return authResponse;
   }
 
   if ((path === '/api/market/overview' || path === '/api/market/scanner') && request.method === 'GET') {
@@ -1793,6 +1798,10 @@ export async function handleEdgeRequest(
     const foundTicker = tickerPayload?.tickers.find((tk) => tk.symbol === symbol);
     const lastCandle = kRes.candles[kRes.candles.length - 1];
     const price = foundTicker?.price || lastCandle?.close || 0;
+    const [deriv, perpRes] = await Promise.all([
+      fetchEdgeOrderBookAndDerivatives(symbol, price),
+      fetchEdgePerpKlines(symbol, tf, 48),
+    ]);
     const syncedCandles =
       price > 0 && kRes.candles.length > 0
         ? applyLiveTickToCandles(kRes.candles, price, tf, Date.now(), 260)
@@ -1816,6 +1825,8 @@ export async function handleEdgeRequest(
       volume24hQuote: (lastCandle?.volume || 0) * price,
       volume24hBase: lastCandle?.volume || 0,
     };
+    if (deriv.openInterestUsd && !ticker.openInterestUsd) ticker.openInterestUsd = deriv.openInterestUsd;
+    if (deriv.longShortRatio && !ticker.longShortRatio) ticker.longShortRatio = deriv.longShortRatio;
 
     const primaryTech = analyzeTechnicals(analysisCandles, tf);
     const higherTech = higherSplit ? analyzeTechnicals(higherSplit.analysisCandles, higherTf) : undefined;
@@ -1831,17 +1842,28 @@ export async function handleEdgeRequest(
     const liquidity = analyzeLiquidityAndSMC(analysisCandles);
     const cvdLiquidation = computeCvdAndLiquidationMap({
       spotCandles: analysisCandles,
-      perpCandles: [],
+      perpCandles: perpRes.candles,
       liquidity,
       currentPrice: price,
+      openInterestUsd: ticker.openInterestUsd,
+      longShortRatio: ticker.longShortRatio,
+      fundingRate: ticker.fundingRate,
       spotSource: kRes.quality.source,
-      perpSource: 'Edge stateless mode (no derivatives stream)',
+      perpSource: perpRes.source,
+    });
+    const evaluatedMicro = evaluateSymbolMicrostructure({
+      symbol,
+      orderBook: deriv.orderBook,
+      currentPrice: price,
+      candles: syncedCandles,
+      liquidity,
+      cvdLiquidation,
     });
     const coinQuality = evaluateCoinQuality({
       ticker,
       marketCapDirAvailable: false,
       candles: analysisCandles,
-      futuresFeedOnline: false,
+      futuresFeedOnline: perpRes.candles.length >= 12 || Boolean(deriv.openInterestUsd),
     });
 
     const coinSpreadBps =
@@ -1891,8 +1913,8 @@ export async function handleEdgeRequest(
         timeframe: tf,
         higherTimeframe: higherTf,
         candles: syncedCandles,
-        orderBook: null,
-        microstructure: null,
+        orderBook: deriv.orderBook,
+        microstructure: evaluatedMicro.microstructure,
         primaryTech,
         higherTech,
         quant,
@@ -2148,7 +2170,7 @@ export async function handleEdgeRequest(
     return jsonResponse(buildFallbackOnChainSummary(btc, global), 200, corsHeaders);
   }
 
-  if (path === '/api/market/macro' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+  if (path === '/api/market/macro' && request.method === 'GET') {
     return jsonResponse(unavailableMacroContext(), 200, corsHeaders);
   }
 
@@ -2273,7 +2295,7 @@ export async function handleEdgeRequest(
     );
   }
 
-  if (path === '/api/storage/status' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+  if (path === '/api/storage/status' && request.method === 'GET') {
     const db = await pingEdgeDatabase(env);
     return jsonResponse(
       {
@@ -2286,56 +2308,19 @@ export async function handleEdgeRequest(
         schemaFile: 'db/schema.sql',
         warning: db.connected
           ? null
-          : 'Running in Edge stateless mode without ORIGIN_BACKEND_URL or managed PostgreSQL HTTP persistence.',
+          : 'Zero-VPS Edge stateless mode: configure NEON_HTTP_SQL_ENDPOINT or SUPABASE_URL to persist user accounts and paper ledger.',
       },
       200,
       corsHeaders
     );
   }
 
-  if (path === '/api/risk/kill-switch' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+  if (path === '/api/risk/kill-switch' && request.method === 'GET') {
     const killSwitch = await readEdgeKillSwitch(env, maintenanceMode);
     return jsonResponse({ killSwitch, runtime: 'CLOUDFLARE_EDGE_WORKER' }, 200, corsHeaders);
   }
 
-  if (path === '/api/auth/status' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
-    const { token, transport } = extractEdgeSessionToken(request);
-    const verified =
-      token && env.SESSION_SECRET ? await verifyEdgeSessionToken(token, env.SESSION_SECRET) : null;
-    const [bootstrapSummary, killSwitch] = await Promise.all([
-      readEdgeAuthBootstrapSummary(env),
-      readEdgeKillSwitch(env, maintenanceMode),
-    ]);
-
-    return jsonResponse(
-      {
-        authenticated: Boolean(verified),
-        user: verified
-          ? {
-              id: verified.uid,
-              role: verified.role,
-              displayName: verified.role === 'ADMIN' ? 'Administrator' : 'Trader',
-            }
-          : null,
-        authTransport: verified ? transport : null,
-        activeSessionsCount: verified ? 1 : 0,
-        ...bootstrapSummary,
-        killSwitch,
-        execution: {
-          liveTradingEnabled: false,
-          liveExecutionEnabled: false,
-          liveReadinessState: 'LOCKED',
-          liveConnectorImplemented: false,
-          liveStatusNotice: 'LIVE EXECUTION NOT IMPLEMENTED',
-        },
-        runtime: 'CLOUDFLARE_EDGE_WORKER',
-      },
-      200,
-      corsHeaders
-    );
-  }
-
-  if (path === '/api/signals' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+  if (path === '/api/signals' && request.method === 'GET') {
     const [storedSignals, tickerPayload] = await Promise.all([
       readEdgeSignals(env, 100),
       fetchEdgeMultiExchangeTickers(env, ctx),
@@ -2356,21 +2341,20 @@ export async function handleEdgeRequest(
     );
   }
 
-  if (path === '/api/debates' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
+  if (path === '/api/debates' && request.method === 'GET') {
     const debates = await readEdgeDebates(env, 25);
     return jsonResponse({ debates, runtime: 'CLOUDFLARE_EDGE_WORKER' }, 200, corsHeaders);
   }
 
-  if (path === '/api/alerts' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
-    const { token } = extractEdgeSessionToken(request);
-    const verified =
-      token && env.SESSION_SECRET ? await verifyEdgeSessionToken(token, env.SESSION_SECRET) : null;
+  if (path === '/api/alerts' && request.method === 'GET') {
+    const authCtx = await authenticateEdgeRequest(request, env);
+    const verifiedUserId = authCtx.authenticated && authCtx.user ? authCtx.user.id : null;
     const [globalAlerts, userWs] = await Promise.all([
       readEdgeGlobalAlerts(env),
-      verified ? readEdgeUserWorkspace(env, verified.uid) : Promise.resolve(null),
+      verifiedUserId ? readEdgeUserWorkspace(env, verifiedUserId) : Promise.resolve(null),
     ]);
     const privateAlerts = Array.isArray(userWs?.alerts) ? userWs.alerts : [];
-    const rules = verified && Array.isArray(userWs?.priceAlertRules) ? userWs.priceAlertRules : [];
+    const rules = verifiedUserId && Array.isArray(userWs?.priceAlertRules) ? userWs.priceAlertRules : [];
     return jsonResponse(
       {
         alerts: [...privateAlerts, ...globalAlerts].slice(0, 80),
@@ -2382,12 +2366,11 @@ export async function handleEdgeRequest(
     );
   }
 
-  if (path === '/api/bootstrap' && request.method === 'GET' && !env.ORIGIN_BACKEND_URL?.trim()) {
-    const { token, transport } = extractEdgeSessionToken(request);
-    const verified =
-      token && env.SESSION_SECRET ? await verifyEdgeSessionToken(token, env.SESSION_SECRET) : null;
+  if (path === '/api/bootstrap' && request.method === 'GET') {
+    const authCtx = await authenticateEdgeRequest(request, env);
+    const verifiedUser = authCtx.authenticated && authCtx.user ? authCtx.user : null;
 
-    const [builtOverview, news, storedSignals, debates, globalAlerts, killSwitch, authSummary, userWs] =
+    const [builtOverview, news, storedSignals, debates, globalAlerts, killSwitch, userWs] =
       await Promise.all([
         buildEdgeScannerAndOverview(env, ctx),
         fetchEdgeCryptoNews(env, ctx),
@@ -2395,8 +2378,7 @@ export async function handleEdgeRequest(
         readEdgeDebates(env, 25),
         readEdgeGlobalAlerts(env),
         readEdgeKillSwitch(env, maintenanceMode),
-        readEdgeAuthBootstrapSummary(env),
-        verified ? readEdgeUserWorkspace(env, verified.uid) : Promise.resolve(null),
+        verifiedUser ? readEdgeUserWorkspace(env, verifiedUser.id) : Promise.resolve(null),
       ]);
 
     if (!builtOverview) {
@@ -2454,17 +2436,16 @@ export async function handleEdgeRequest(
         alerts: [...privateAlerts, ...globalAlerts].slice(0, 80),
         sourcesHealth,
         authStatus: {
-          authenticated: Boolean(verified),
-          user: verified
+          authenticated: Boolean(verifiedUser),
+          user: verifiedUser
             ? {
-                id: verified.uid,
-                role: verified.role,
-                displayName: verified.role === 'ADMIN' ? 'Administrator' : 'Trader',
+                id: verifiedUser.id,
+                role: verifiedUser.role,
+                displayName: verifiedUser.displayName,
               }
             : null,
-          authTransport: verified ? transport : null,
-          activeSessionsCount: verified ? 1 : 0,
-          ...authSummary,
+          authTransport: verifiedUser ? authCtx.transport : null,
+          activeSessionsCount: verifiedUser ? 1 : 0,
           killSwitch,
         },
         runtime: 'CLOUDFLARE_EDGE_WORKER',
@@ -2478,7 +2459,58 @@ export async function handleEdgeRequest(
     );
   }
 
-  // ==================== CLASS D: STATEFUL / EXTERNAL ORIGIN FORWARDING ====================
+  // ==================== CLASS D: FULL ZERO-VPS EDGE HANDLERS (AGENTS, L2, SSE, TRADING, PORTFOLIO, RISK, SECURITY) ====================
+
+  const agentsBridge: EdgeAgentsMarketBridge = {
+    fetchAllTickers: (force = false) => fetchEdgeMultiExchangeTickers(env, ctx, force),
+    fetchKlines: (symbol, interval, limit) => fetchEdgeKlines(symbol, interval, limit, env, ctx),
+    fetchGlobalOverview: () => fetchEdgeGlobalOverview(env, ctx),
+    fetchNews: (force = false) => fetchEdgeCryptoNews(env, ctx, force),
+    sanitizeSymbol: (raw) => sanitizeEdgeSymbol(typeof raw === 'string' ? raw : ''),
+    normalizeTimeframe: (raw, fallback = '1h') =>
+      normalizeEdgeTimeframe(typeof raw === 'string' ? raw : undefined, fallback),
+  };
+
+  const agentsOrMicroRes = await handleEdgeAgentsAndMicrostructureRoutes({
+    request,
+    env,
+    path,
+    corsHeaders,
+    bridge: agentsBridge,
+    json: jsonResponse,
+  });
+  if (agentsOrMicroRes) return agentsOrMicroRes;
+
+  const tradingBridge: EdgeTradingMarketBridge = {
+    fetchAllTickers: () => fetchEdgeMultiExchangeTickers(env, ctx, false),
+    fetchKlines: (symbol, interval, limit) => fetchEdgeKlines(symbol, interval, limit, env, ctx),
+    fetchOrderBookBestBidAsk: async (symbol) => {
+      const deriv = await fetchEdgeOrderBookAndDerivatives(symbol, 0);
+      return {
+        bestBid: deriv.orderBook?.bestBid,
+        bestAsk: deriv.orderBook?.bestAsk,
+      };
+    },
+    fetchGlobalFearGreed: async () => {
+      const g = await fetchEdgeGlobalOverview(env, ctx);
+      return g.fearGreedValue;
+    },
+    sanitizeSymbol: (raw) => sanitizeEdgeSymbol(typeof raw === 'string' ? raw : ''),
+    normalizeTimeframe: (raw, fallback = '1h') =>
+      normalizeEdgeTimeframe(typeof raw === 'string' ? raw : undefined, fallback),
+  };
+
+  const tradingRes = await handleEdgeTradingRoutes(
+    request,
+    path,
+    env,
+    tradingBridge,
+    jsonResponse,
+    corsHeaders
+  );
+  if (tradingRes) return tradingRes;
+
+  // ==================== OPTIONAL CUSTOM ORIGIN FORWARDING ====================
 
   if (env.ORIGIN_BACKEND_URL?.trim()) {
     try {
@@ -2523,40 +2555,10 @@ export async function handleEdgeRequest(
     }
   }
 
-  const isStatefulApi =
-    path.startsWith('/api/auth') ||
-    path.startsWith('/api/paper-trading') ||
-    path.startsWith('/api/portfolio') ||
-    path.startsWith('/api/risk') ||
-    path.startsWith('/api/execution') ||
-    path.startsWith('/api/signals') ||
-    path.startsWith('/api/price-alerts') ||
-    path.startsWith('/api/alerts') ||
-    path.startsWith('/api/backtest') ||
-    path.startsWith('/api/agents') ||
-    path.startsWith('/api/ai') ||
-    path.startsWith('/api/security') ||
-    path.startsWith('/api/stream') ||
-    path.startsWith('/api/market/microstructure/') ||
-    path.startsWith('/api/market/cvd-liquidation/');
-
-  if (isStatefulApi) {
-    return jsonResponse(
-      {
-        error:
-          'Stateful API route requires ORIGIN_BACKEND_URL (managed serverless container / origin runtime) configured on Cloudflare Edge.',
-        code: 'ORIGIN_BACKEND_REQUIRED',
-        routeClass: 'D_STATEFUL_ORIGIN',
-      },
-      503,
-      corsHeaders
-    );
-  }
-
   return jsonResponse(
     {
-      error: `Edge gateway route not handled locally: ${path}.`,
-      code: 'EDGE_ROUTE_NOT_CONFIGURED',
+      error: `Edge gateway route not found: ${path}.`,
+      code: 'EDGE_ROUTE_NOT_FOUND',
     },
     404,
     corsHeaders
@@ -2567,10 +2569,48 @@ export async function handleEdgeCronScheduled(env: EdgeGatewayEnv): Promise<void
   const tickerPayload = await fetchEdgeMultiExchangeTickers(env, undefined, true);
   if (!tickerPayload) return;
 
+  const priceMap: Record<string, number> = {};
+  for (const tk of tickerPayload.tickers) {
+    priceMap[tk.symbol] = tk.price;
+  }
+
+  let updatedSignalsCount = 0;
+  if (isEdgeDbConfigured(env)) {
+    const storedSignals = await readEdgeSignals(env, 120);
+    if (storedSignals.length > 0) {
+      const evaluated = evaluateSignalsWithPrices(storedSignals, priceMap);
+      if (evaluated.changed) {
+        const changedList = evaluated.signals.filter((sig, idx) => {
+          const prev = storedSignals[idx];
+          return !prev || prev.status !== sig.status;
+        });
+        if (changedList.length > 0) {
+          await upsertEdgeSignalsBatch(env, changedList);
+          updatedSignalsCount = changedList.length;
+
+          const existingAlerts = await readEdgeGlobalAlerts(env);
+          const newAlerts: AlertEvent[] = changedList.map((sig) => ({
+            id: `ALT-CRON-${sig.signalId}-${sig.status}`,
+            type: 'SIGNAL_CONFIRMATION',
+            priority: sig.status === 'SL đạt' ? 'CAO' : 'TRUNG BÌNH',
+            symbol: sig.symbol,
+            title: `Cron Monitor: ${sig.symbol} ${sig.direction} -> ${sig.status}`,
+            message: `Tín hiệu ${sig.timeframe.toUpperCase()} cập nhật trạng thái ${sig.status} (MFE ${sig.mfePct ?? 0}%).`,
+            timestamp: Date.now(),
+            acknowledged: false,
+            suggestedSide: sig.direction === 'SHORT' ? 'SHORT' : 'LONG',
+          }));
+          await upsertEdgeGlobalAlerts(env, [...newAlerts, ...existingAlerts].slice(0, 80));
+        }
+      }
+    }
+  }
+
   const snapshot = {
     source: tickerPayload.quality.source,
     fetchedAt: tickerPayload.quality.fetchedAt,
     count: tickerPayload.tickers.length,
+    updatedSignalsCount,
     crossExchangeSpreadBps: tickerPayload.quality.crossExchangeSpreadBps,
     consensusExchanges: tickerPayload.quality.consensusExchanges,
     topSymbols: tickerPayload.tickers.slice(0, 15).map((t) => ({
@@ -2594,20 +2634,47 @@ export async function handleEdgeQueueBatch(
   env: EdgeGatewayEnv
 ): Promise<void> {
   for (const msg of batch.messages) {
+    const attempts = typeof msg.attempts === 'number' ? msg.attempts : 1;
     try {
       const key = `edge_queue_event:${msg.id}`;
       const res = await upsertEdgeGlobalState(env, key, {
         queue: batch.queue,
         receivedAt: Date.now(),
+        attempts,
         payload: msg.body,
       });
-      if (res.ok || (!env.NEON_HTTP_SQL_ENDPOINT && !env.SUPABASE_URL)) {
+      if (res.ok || !isEdgeDbConfigured(env)) {
+        msg.ack();
+        continue;
+      }
+
+      if (attempts >= 3) {
+        await appendEdgeDeadLetterEvent(env, {
+          id: msg.id,
+          queue: batch.queue,
+          attempts,
+          error: res.error || 'Persistent DB write failure after max retries',
+          payload: msg.body,
+          failedAt: Date.now(),
+        });
         msg.ack();
       } else {
         msg.retry();
       }
-    } catch {
-      msg.retry();
+    } catch (err) {
+      if (attempts >= 3) {
+        await appendEdgeDeadLetterEvent(env, {
+          id: msg.id,
+          queue: batch.queue,
+          attempts,
+          error: err instanceof Error ? err.message : 'Queue consumer exception',
+          payload: msg.body,
+          failedAt: Date.now(),
+        }).catch(() => undefined);
+        msg.ack();
+      } else {
+        msg.retry();
+      }
     }
   }
 }

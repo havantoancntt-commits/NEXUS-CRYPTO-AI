@@ -1,5 +1,5 @@
--- Migration 002: Per-User Risk Settings & Distributed Rate-Limit / Recovery Metadata
--- Enables isolated per-user trading risk guardrails, UTC daily PnL tracking, and serverless rate-limit parity
+-- Migration 003: Per-User Risk Settings & Distributed Rate Limits
+-- Single Source of Truth synced with db/migrationsManifest.ts (003_risk_settings_and_rate_limits)
 
 CREATE TABLE IF NOT EXISTS nexus_user_risk_settings (
   user_id TEXT PRIMARY KEY REFERENCES nexus_users(id) ON DELETE CASCADE,

@@ -1,7 +1,7 @@
 # NEXUS-CRYPTO-AI — Cloudflare Workers & Pages Serverless Configuration Example
-# Copy to wrangler.toml (never commit secrets in plain text; use `wrangler secret put <NAME>`)
+# Production config lives at root `/wrangler.toml`. Never commit secrets in plain text; use `wrangler secret put <NAME>`.
 
-name = "nexus-crypto-ai-edge"
+name = "nexus-crypto-ai"
 main = "cloud/workers/apiGateway.ts"
 compatibility_date = "2026-06-01"
 compatibility_flags = ["nodejs_compat"]
@@ -21,7 +21,7 @@ crons = ["*/5 * * * *"]
 # binding = "NEXUS_CACHE_KV"
 # id = "YOUR_KV_NAMESPACE_ID"
 
-# Cloudflare Queue for asynchronous signal/alert/audit persistence
+# Cloudflare Queue for asynchronous signal/alert/audit persistence with Dead-Letter handling
 # [[queues.producers]]
 # queue = "nexus-events-queue"
 # binding = "NEXUS_EVENTS_QUEUE"
@@ -29,18 +29,20 @@ crons = ["*/5 * * * *"]
 # queue = "nexus-events-queue"
 # max_batch_size = 20
 # max_batch_timeout = 5
+# max_retries = 3
 
 [vars]
-APP_URL = "https://nexus-crypto-ai.pages.dev"
+APP_URL = "https://nexus-crypto-ai.workers.dev"
 NEXUS_MAINTENANCE_MODE = "false"
 LIVE_TRADING_ENABLED = "false"
 ENABLE_LIVE_EXCHANGE_EXECUTION = "false"
 
 # Secrets to provision via `npx wrangler secret put <NAME>`:
 # - SESSION_SECRET          (>= 32 random chars; mandatory in production)
-# - GEMINI_API_KEY          (server-side only; never exposed to browser)
-# - DATABASE_URL            (Neon / Supabase pooled PostgreSQL connection string)
 # - NEON_HTTP_SQL_ENDPOINT  (Neon Serverless HTTP SQL endpoint for zero-socket edge queries)
-# - SUPABASE_URL            (Optional if using Supabase REST instead of Neon HTTP)
+# - DATABASE_URL            (Neon / Supabase pooled PostgreSQL connection string)
+# - SUPABASE_URL            (Optional if using Supabase PostgREST instead of Neon HTTP)
 # - SUPABASE_SERVICE_ROLE_KEY
-# - ADMIN_EMAIL / ADMIN_PASSWORD / ADMIN_PASSCODE
+# - GEMINI_API_KEY          (server-side only; never exposed to browser)
+# - ADMIN_CLAIM_PASSCODE    (single-use admin bootstrap claim passcode)
+# - ORIGIN_BACKEND_URL      (strictly optional custom origin bridge; not required for Zero-VPS)

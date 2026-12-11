@@ -7,7 +7,7 @@ import {
 import { GroundingCitation } from '../src/engine/types';
 
 export const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
-export const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+export const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 const GEMINI_CIRCUIT_FAILURE_THRESHOLD = 4;
 const GEMINI_CIRCUIT_COOLDOWN_MS = 60_000;

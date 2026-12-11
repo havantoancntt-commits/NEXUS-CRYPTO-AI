@@ -5560,6 +5560,14 @@ test('Backtest Sortino ratio uses MAR=0 downside semi-deviation across all trade
   assert.equal(res.assumptions.sameBarCollisionRule, 'CONSERVATIVE_SL_FIRST');
   assert.equal(res.assumptions.executionFillRule, 'NEXT_BAR_OPEN_WITH_COST');
   assert.equal(res.assumptions.lookAheadProtection, true);
+  assert.equal(
+    res.sampleSufficiency,
+    res.totalTrades >= 30 ? 'SUFFICIENT' : 'INSUFFICIENT_SAMPLE'
+  );
+  assert.ok(Array.isArray(res.regimePerformance));
+  assert.equal(res.regimePerformance!.length, 4);
+  const regimeSumTrades = res.regimePerformance!.reduce((acc, r) => acc + r.trades, 0);
+  assert.equal(regimeSumTrades, res.totalTrades);
 });
 
 
