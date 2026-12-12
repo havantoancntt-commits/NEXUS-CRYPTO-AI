@@ -1,4 +1,7 @@
--- Down scripts for 004 -> 001 (manual disaster rollback reference; reverse application order)
+-- Down scripts for 006 -> 001 (manual disaster rollback reference; reverse application order)
+DROP FUNCTION IF EXISTS nexus_consume_rate_limit(TEXT, BIGINT, BIGINT, INTEGER);
+DROP INDEX IF EXISTS idx_nexus_users_single_active_admin;
+
 DROP INDEX IF EXISTS idx_nexus_workspaces_updated;
 DROP INDEX IF EXISTS idx_nexus_audit_action_created;
 DROP INDEX IF EXISTS idx_nexus_signals_symbol_status;

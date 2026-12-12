@@ -40,10 +40,8 @@ import { computeEarlyAlphaSnapshot } from '../../src/engine/earlyAlpha';
 import { normalizeTop50HeatmapCoins, RawMarketCapCoin } from '../../src/engine/heatmap';
 import { evaluateCoinQuality } from '../../src/engine/junkFilter';
 import { computeSignalPerformanceStats } from '../../src/engine/liveStateSync';
-import {
-  buildLongTermRegressionForecast,
-  LongTermHorizonMode,
-} from '../../src/engine/longTermRegression';
+import { buildLongTermRegressionForecast, LongTermHorizonMode } from '../../src/engine/longTermRegression';
+import { computeMacroContextSummary } from '../../src/engine/macroIntelligence';
 import { buildQuantMarketSentimentBaseline } from '../../src/engine/marketSentiment';
 import { buildMarketTrendPrediction, HORIZON_SPEC } from '../../src/engine/marketTrendPrediction';
 import { buildDeterministicNewsDigest } from '../../src/engine/newsDigest';
@@ -66,6 +64,8 @@ import {
   DataQualityReport,
   DataSourceHealth,
   GlobalMarketOverview,
+  MacroAssetCategory,
+  MacroAssetQuote,
   MacroContextSummary,
   MarketHeatmapResponse,
   MarketRegimeResult,
@@ -97,7 +97,8 @@ import {
   upsertEdgeGlobalState,
   upsertEdgeSignalsBatch,
 } from './edgeDbClient';
-import { authenticateEdgeRequest, handleEdgeAuthRoutes } from './edgeAuth';
+import { authenticateEdgeRequest, handleEdgeAuthRoutes, verifyEdgeSessionToken } from './edgeAuth';
+export { verifyEdgeSessionToken };
 import { EdgeTradingMarketBridge, handleEdgeTradingRoutes } from './edgeTrading';
 import {
   EdgeAgentsMarketBridge,
@@ -294,98 +295,6 @@ export function classifyEdgeRoute(path: string, method = 'GET'): EdgeRouteClassi
   };
 }
 
-function base64UrlToBytes(input: string): Uint8Array {
-  const padded =
-    input.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (input.length % 4)) % 4);
-  const bin = atob(padded);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes;
-}
-
-export async function verifyEdgeSessionToken(
-  token: string,
-  secret: string
-): Promise<{ uid: string; sid: string; role: 'ADMIN' | 'TRADER'; exp: number } | null> {
-  if (!token || !secret || secret.length < 16) return null;
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [encoded, sig] = parts;
-  if (!encoded || !sig) return null;
-
-  try {
-    const key = await crypto.subtle.importKey(
-      'raw',
-      new TextEncoder().encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['verify']
-    );
-    const sigBytes = base64UrlToBytes(sig);
-    const valid = await crypto.subtle.verify(
-      'HMAC',
-      key,
-      sigBytes.buffer as ArrayBuffer,
-      new TextEncoder().encode(encoded)
-    );
-    if (!valid) return null;
-
-    const payloadJson = new TextDecoder().decode(base64UrlToBytes(encoded));
-    const parsed = JSON.parse(payloadJson) as {
-      uid?: string;
-      sid?: string;
-      role?: string;
-      exp?: number;
-    };
-    if (
-      !parsed.uid ||
-      !parsed.sid ||
-      (parsed.role !== 'ADMIN' && parsed.role !== 'TRADER') ||
-      !parsed.exp ||
-      Date.now() > parsed.exp
-    ) {
-      return null;
-    }
-    return {
-      uid: parsed.uid,
-      sid: parsed.sid,
-      role: parsed.role,
-      exp: parsed.exp,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function extractEdgeSessionToken(request: Request): {
-  token: string | null;
-  transport: 'bearer' | 'cookie' | null;
-} {
-  const authHeader = request.headers.get('Authorization') || '';
-  const bearerMatch = /^Bearer\s+([A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)$/.exec(authHeader.trim());
-  if (bearerMatch) {
-    return { token: bearerMatch[1], transport: 'bearer' };
-  }
-  const cookieHeader = request.headers.get('Cookie') || '';
-  if (!cookieHeader.trim()) return { token: null, transport: null };
-  for (const part of cookieHeader.split(';')) {
-    const eqIdx = part.indexOf('=');
-    if (eqIdx <= 0) continue;
-    const name = part.slice(0, eqIdx).trim();
-    if (name !== 'nexus_sid') continue;
-    try {
-      const val = decodeURIComponent(part.slice(eqIdx + 1).trim());
-      if (/^[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+$/.test(val)) {
-        return { token: val, transport: 'cookie' };
-      }
-    } catch {
-      return { token: null, transport: null };
-    }
-  }
-  return { token: null, transport: null };
-}
 
 function jsonResponse(
   data: unknown,
@@ -1521,34 +1430,258 @@ async function fetchEdgeHeatmap(
   return resp;
 }
 
-function unavailableMacroContext(): MacroContextSummary {
-  return {
-    dataAvailable: false,
-    sourcesAvailableCount: 0,
-    macroRegime: 'CHƯA ĐỦ DỮ LIỆU VĨ MÔ',
-    macroScore: 50,
-    dxy: null,
-    us10y: null,
-    sp500: null,
-    treasuryAvgBillRatePct: null,
-    etfProxies: [],
-    etfTotalDollarVolumeUsd: 0,
-    etfWeightedChange1dPct: 0,
-    etfFlowVerdictVi: 'CHƯA KẾT NỐI ETF',
-    liquidityHeadwindVi: 'Live US Treasury / DXY / ETF institutional feeds require ORIGIN_BACKEND_URL.',
-    agentStance: 'WAIT',
-    agentConfidence: 0,
-    agentThesisVi:
-      'Edge serverless mode preserves honest availability flags and never fabricates macro or ETF flows.',
-    generatedAt: Date.now(),
-    source: 'Edge Honest Availability Flag (No Synthetic Macro)',
+interface EdgeYahooChartResponse {
+  chart?: {
+    result?: Array<{
+      meta?: {
+        regularMarketPrice?: number;
+        previousClose?: number;
+        chartPreviousClose?: number;
+        regularMarketVolume?: number;
+      };
+      indicators?: {
+        quote?: Array<{
+          close?: Array<number | null>;
+          volume?: Array<number | null>;
+        }>;
+      };
+    }>;
   };
+}
+
+interface EdgeTreasuryRatesResponse {
+  data?: Array<{
+    security_desc?: string;
+    avg_interest_rate_amt?: string;
+  }>;
+}
+
+async function fetchEdgeYahooQuote(params: {
+  yahooSymbol: string;
+  displaySymbol: string;
+  nameVi: string;
+  category: MacroAssetCategory;
+}): Promise<MacroAssetQuote> {
+  const now = Date.now();
+  const encoded = encodeURIComponent(params.yahooSymbol);
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1mo&interval=1d`;
+  let payload: EdgeYahooChartResponse | null = null;
+  try {
+    const res = await fetchEdgeJson<EdgeYahooChartResponse>(url, 3800);
+    payload = res.data;
+  } catch {
+    payload = null;
+  }
+
+  if (!payload) {
+    return {
+      symbol: params.displaySymbol,
+      nameVi: params.nameVi,
+      category: params.category,
+      price: null,
+      change1dPct: null,
+      change5dPct: null,
+      volume: null,
+      dollarVolumeUsd: null,
+      available: false,
+      source: 'Yahoo Finance (Unavailable)',
+      updatedAt: now,
+    };
+  }
+
+  const result = payload.chart?.result?.[0];
+  const meta = result?.meta;
+  const quote = result?.indicators?.quote?.[0];
+  const rawCloses = (quote?.close ?? []).filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+  );
+  const rawVolumes = (quote?.volume ?? []).filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+  );
+
+  const latestPrice =
+    typeof meta?.regularMarketPrice === 'number' &&
+    Number.isFinite(meta.regularMarketPrice) &&
+    meta.regularMarketPrice > 0
+      ? meta.regularMarketPrice
+      : rawCloses[rawCloses.length - 1] ?? null;
+
+  if (latestPrice === null) {
+    return {
+      symbol: params.displaySymbol,
+      nameVi: params.nameVi,
+      category: params.category,
+      price: null,
+      change1dPct: null,
+      change5dPct: null,
+      volume: null,
+      dollarVolumeUsd: null,
+      available: false,
+      source: 'Yahoo Finance (No Quote)',
+      updatedAt: now,
+    };
+  }
+
+  const prev1d =
+    rawCloses.length >= 2
+      ? rawCloses[rawCloses.length - 2]
+      : typeof meta?.previousClose === 'number' && meta.previousClose > 0
+      ? meta.previousClose
+      : typeof meta?.chartPreviousClose === 'number' && meta.chartPreviousClose > 0
+      ? meta.chartPreviousClose
+      : null;
+
+  const prev5d =
+    rawCloses.length >= 6 ? rawCloses[rawCloses.length - 6] : rawCloses.length >= 2 ? rawCloses[0] : null;
+
+  const change1dPct =
+    prev1d && prev1d > 0 ? Number((((latestPrice - prev1d) / prev1d) * 100).toFixed(2)) : null;
+  const change5dPct =
+    prev5d && prev5d > 0 ? Number((((latestPrice - prev5d) / prev5d) * 100).toFixed(2)) : null;
+
+  const latestVol =
+    rawVolumes.length > 0 && rawVolumes[rawVolumes.length - 1] > 0
+      ? rawVolumes[rawVolumes.length - 1]
+      : typeof meta?.regularMarketVolume === 'number' && meta.regularMarketVolume > 0
+      ? meta.regularMarketVolume
+      : null;
+
+  const dollarVolumeUsd =
+    latestVol !== null && params.category === 'SPOT_ETF' ? Math.round(latestPrice * latestVol) : null;
+
+  return {
+    symbol: params.displaySymbol,
+    nameVi: params.nameVi,
+    category: params.category,
+    price: Number(latestPrice.toFixed(latestPrice >= 100 ? 2 : 3)),
+    change1dPct,
+    change5dPct,
+    volume: latestVol,
+    dollarVolumeUsd,
+    available: true,
+    source: 'Yahoo Finance · Edge Direct',
+    updatedAt: now,
+  };
+}
+
+async function fetchEdgeTreasuryBillRate(): Promise<number | null> {
+  const url =
+    'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?sort=-record_date&page[size]=6';
+  try {
+    const res = await fetchEdgeJson<EdgeTreasuryRatesResponse>(url, 3800);
+    const rows = res.data?.data ?? [];
+    const bill =
+      rows.find((r) => (r.security_desc ?? '').toLowerCase().includes('treasury bills')) ?? rows[0];
+    const parsed = bill?.avg_interest_rate_amt ? Number(bill.avg_interest_rate_amt) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? Number(parsed.toFixed(3)) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchEdgeMacroContext(
+  env: EdgeGatewayEnv,
+  ctx?: EdgeExecutionContext,
+  forceRefresh = false
+): Promise<MacroContextSummary> {
+  const kvKey = 'edge:market:macro:v1';
+  if (!forceRefresh) {
+    const cached = await readKvJson<MacroContextSummary>(env, kvKey);
+    if (cached && cached.dataAvailable && Date.now() - cached.generatedAt <= 120_000) {
+      return cached;
+    }
+  }
+
+  const [dxy, us10y, sp500, ibit, fbtc, etha, treasuryAvgBillRatePct] = await Promise.all([
+    fetchEdgeYahooQuote({
+      yahooSymbol: 'DX-Y.NYB',
+      displaySymbol: 'DXY',
+      nameVi: 'Chỉ số USD (DXY)',
+      category: 'FX_INDEX',
+    }),
+    fetchEdgeYahooQuote({
+      yahooSymbol: '^TNX',
+      displaySymbol: 'US10Y',
+      nameVi: 'Lợi suất Trái phiếu Mỹ 10Y',
+      category: 'YIELD',
+    }),
+    fetchEdgeYahooQuote({
+      yahooSymbol: '^GSPC',
+      displaySymbol: 'SP500',
+      nameVi: 'Chỉ số S&P 500',
+      category: 'EQUITY',
+    }),
+    fetchEdgeYahooQuote({
+      yahooSymbol: 'IBIT',
+      displaySymbol: 'IBIT',
+      nameVi: 'BlackRock iShares Bitcoin Trust',
+      category: 'SPOT_ETF',
+    }),
+    fetchEdgeYahooQuote({
+      yahooSymbol: 'FBTC',
+      displaySymbol: 'FBTC',
+      nameVi: 'Fidelity Wise Origin Bitcoin',
+      category: 'SPOT_ETF',
+    }),
+    fetchEdgeYahooQuote({
+      yahooSymbol: 'ETHA',
+      displaySymbol: 'ETHA',
+      nameVi: 'BlackRock iShares Ethereum Trust',
+      category: 'SPOT_ETF',
+    }),
+    fetchEdgeTreasuryBillRate(),
+  ]);
+
+  const summary = computeMacroContextSummary({
+    dxy,
+    us10y,
+    sp500,
+    etfProxies: [ibit, fbtc, etha],
+    treasuryAvgBillRatePct,
+    now: Date.now(),
+  });
+
+  if (summary.dataAvailable) {
+    writeKvJson(env, ctx, kvKey, summary, 120);
+  }
+  return summary;
+}
+
+function resolveEdgeRequestId(request: Request): string {
+  const incoming = request.headers.get('X-Request-Id')?.trim();
+  if (incoming && /^[A-Za-z0-9._-]{8,64}$/.test(incoming)) {
+    return incoming;
+  }
+  return crypto.randomUUID();
+}
+
+function attachRequestId(response: Response, requestId: string): Response {
+  const headers = new Headers(response.headers);
+  if (!headers.has('X-Request-Id')) {
+    headers.set('X-Request-Id', requestId);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 export async function handleEdgeRequest(
   request: Request,
   env: EdgeGatewayEnv,
   ctx?: EdgeExecutionContext
+): Promise<Response> {
+  const requestId = resolveEdgeRequestId(request);
+  const res = await handleEdgeRequestInternal(request, env, ctx, requestId);
+  return attachRequestId(res, requestId);
+}
+
+async function handleEdgeRequestInternal(
+  request: Request,
+  env: EdgeGatewayEnv,
+  ctx: EdgeExecutionContext | undefined,
+  requestId: string
 ): Promise<Response> {
   const corsHeaders = buildCorsHeaders(request, env);
   if (corsHeaders === null) {
@@ -1920,7 +2053,7 @@ export async function handleEdgeRequest(
         quant,
         liquidity,
         global,
-        macroContext: null,
+        macroContext: await fetchEdgeMacroContext(env, ctx),
         cvdLiquidation,
         coinQuality,
         preliminarySignal,
@@ -2171,16 +2304,22 @@ export async function handleEdgeRequest(
   }
 
   if (path === '/api/market/macro' && request.method === 'GET') {
-    return jsonResponse(unavailableMacroContext(), 200, corsHeaders);
+    const forceRefresh = url.searchParams.get('refresh') === '1';
+    const macro = await fetchEdgeMacroContext(env, ctx, forceRefresh);
+    return jsonResponse(macro, 200, {
+      ...corsHeaders,
+      'Cache-Control': 'public, max-age=30, stale-while-revalidate=60',
+    });
   }
 
   if (path === '/api/signals/live-radar' && request.method === 'GET') {
     const tf = normalizeEdgeTimeframe(url.searchParams.get('timeframe'), '1h');
     const higherTf: Timeframe =
       tf === '1m' || tf === '5m' ? '15m' : tf === '15m' || tf === '30m' ? '1h' : tf === '1h' ? '4h' : '1d';
-    const [tickerPayload, global] = await Promise.all([
+    const [tickerPayload, global, macro] = await Promise.all([
       fetchEdgeMultiExchangeTickers(env, ctx),
       fetchEdgeGlobalOverview(env, ctx),
+      fetchEdgeMacroContext(env, ctx),
     ]);
     if (!tickerPayload) {
       return jsonResponse({ error: 'Market feeds unavailable.' }, 503, corsHeaders);
@@ -2231,10 +2370,10 @@ export async function handleEdgeRequest(
           fearGreedValue: global.fearGreedValue,
           candleCloseTime: split.lastClosedCandleTime,
         });
-        return scoreAndRankRadarCandidate(sig, { macro: null });
+        return scoreAndRankRadarCandidate(sig, { macro });
       });
 
-    return jsonResponse(buildLiveRadarSummary(tf, candidates, 120, null), 200, corsHeaders);
+    return jsonResponse(buildLiveRadarSummary(tf, candidates, 120, macro), 200, corsHeaders);
   }
 
   if (path === '/api/news' && request.method === 'GET') {
@@ -2271,14 +2410,20 @@ export async function handleEdgeRequest(
   if (path === '/api/health' || path === '/api/health/ready') {
     const db = await pingEdgeDatabase(env);
     const dbDown = db.configured && !db.connected;
-    const state = dbDown ? 'DEGRADED' : 'HEALTHY';
-    const ready = !dbDown;
+    const sessionSecretValid = Boolean(env.SESSION_SECRET && env.SESSION_SECRET.trim().length >= 16);
+    const sessionMissingWithDb = db.configured && !sessionSecretValid;
+    const geminiKey = env.GEMINI_API_KEY?.trim() || '';
+    const geminiConfigured =
+      Boolean(geminiKey) && geminiKey.length >= 20 && !geminiKey.includes('MY_GEMINI_API_KEY');
+    const state = dbDown || sessionMissingWithDb ? 'DEGRADED' : 'HEALTHY';
+    const ready = !dbDown && !sessionMissingWithDb;
     const statusCode = path === '/api/health/ready' && !ready ? 503 : 200;
     return jsonResponse(
       {
         status: ready ? 'ok' : 'degraded',
         operationalState: state,
         ready,
+        requestId,
         runtime: 'CLOUDFLARE_EDGE_WORKER',
         timestamp: Date.now(),
         storage: {
@@ -2288,6 +2433,13 @@ export async function handleEdgeRequest(
           provider: db.provider,
           dbError: db.error,
           latencyMs: db.latencyMs,
+        },
+        diagnostics: {
+          sessionSecretValid,
+          adminClaimPasscodeConfigured: Boolean(env.ADMIN_CLAIM_PASSCODE?.trim()),
+          geminiConfigured,
+          kvBound: Boolean(env.NEXUS_CACHE_KV),
+          queueBound: Boolean(env.NEXUS_EVENTS_QUEUE),
         },
       },
       statusCode,
@@ -2370,10 +2522,11 @@ export async function handleEdgeRequest(
     const authCtx = await authenticateEdgeRequest(request, env);
     const verifiedUser = authCtx.authenticated && authCtx.user ? authCtx.user : null;
 
-    const [builtOverview, news, storedSignals, debates, globalAlerts, killSwitch, userWs] =
+    const [builtOverview, news, macro, storedSignals, debates, globalAlerts, killSwitch, userWs] =
       await Promise.all([
         buildEdgeScannerAndOverview(env, ctx),
         fetchEdgeCryptoNews(env, ctx),
+        fetchEdgeMacroContext(env, ctx),
         readEdgeSignals(env, 100),
         readEdgeDebates(env, 25),
         readEdgeGlobalAlerts(env),
@@ -2421,7 +2574,7 @@ export async function handleEdgeRequest(
         stats,
         debates,
         news,
-        macro: unavailableMacroContext(),
+        macro,
         portfolio: {
           positions,
           accountEquityUsd,
@@ -2466,6 +2619,7 @@ export async function handleEdgeRequest(
     fetchKlines: (symbol, interval, limit) => fetchEdgeKlines(symbol, interval, limit, env, ctx),
     fetchGlobalOverview: () => fetchEdgeGlobalOverview(env, ctx),
     fetchNews: (force = false) => fetchEdgeCryptoNews(env, ctx, force),
+    fetchMacroContext: () => fetchEdgeMacroContext(env, ctx),
     sanitizeSymbol: (raw) => sanitizeEdgeSymbol(typeof raw === 'string' ? raw : ''),
     normalizeTimeframe: (raw, fallback = '1h') =>
       normalizeEdgeTimeframe(typeof raw === 'string' ? raw : undefined, fallback),

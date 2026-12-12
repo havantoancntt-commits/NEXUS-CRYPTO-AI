@@ -303,6 +303,13 @@ export async function handleEdgeTradingRoutes(
 
   const checkMutRateLimit = async (bucket: string): Promise<Response | null> => {
     const rl = await consumeEdgeRateLimit(env, `rl:mut:${bucket}:${clientIp}`, 60, 60_000);
+    if (rl.dbError) {
+      return jsonRes(
+        { error: 'Rate limit persistence unavailable.', code: 'PERSISTENCE_UNAVAILABLE' },
+        503,
+        corsHeaders
+      );
+    }
     if (!rl.allowed) {
       return jsonRes(
         { error: 'Too many requests; rate limit active.', code: 'RATE_LIMITED', retryAfterSec: rl.retryAfterSec },

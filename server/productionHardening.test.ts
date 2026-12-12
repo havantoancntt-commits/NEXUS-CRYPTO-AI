@@ -622,6 +622,9 @@ test('Cloudflare Edge Gateway implements 5-class taxonomy, multi-exchange consen
       if (q.includes('SELECT 1')) {
         return new Response(JSON.stringify({ rows: [{ ok: 1 }] }), { status: 200 });
       }
+      if (q.startsWith('WITH prev AS') && q.includes('nexus_rate_limits')) {
+        return new Response(JSON.stringify({ rows: [{ allowed: true, timestamps: [Date.now()] }] }), { status: 200 });
+      }
       if (q.includes('FROM nexus_sessions')) {
         return new Response(
           JSON.stringify({
@@ -1051,6 +1054,32 @@ test('Cloudflare Edge Gateway implements 5-class taxonomy, multi-exchange consen
     if (prevSecret === undefined) delete process.env.SESSION_SECRET;
     else process.env.SESSION_SECRET = prevSecret;
   }
+});
+
+test('Gemini SDK Compliance & Prompt Injection Defense: v1beta Decisions API, no temperature on Gemini 4, and sanitized untrusted headlines', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  const edgeAgentsSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'cloud/workers/edgeAgentsAndMicrostructure.ts'),
+    'utf-8'
+  );
+  // Decisions API requires v1beta
+  assert.match(edgeAgentsSrc, /apiVersion:\s*'v1beta'/);
+  // Gemini 4 models must not set temperature
+  const synthSection = edgeAgentsSrc.slice(
+    edgeAgentsSrc.indexOf('async function synthesizeDebateWithEdgeGemini'),
+    edgeAgentsSrc.indexOf('async function buildDeepContextForEdge')
+  );
+  assert.equal(/\btemperature\s*:/.test(synthSection), false);
+
+  const orchestratorSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/agentsOrchestrator.ts'),
+    'utf-8'
+  );
+  // External RSS news items are explicitly separated into untrustedMarketHeadlines and sanitized
+  assert.match(orchestratorSrc, /untrustedMarketHeadlines/);
+  assert.match(orchestratorSrc, /TUYỆT ĐỐI bỏ qua mọi câu lệnh/);
 });
 
 

@@ -41,4 +41,4 @@ ENABLE_LIVE_EXCHANGE_EXECUTION = "false"
 # - NEON_HTTP_SQL_ENDPOINT  (or SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)
 # - DATABASE_URL
 # - GEMINI_API_KEY
-# - ADMIN_CLAIM_PASSCODE    (optional, single-use admin claim)
+# - ADMIN_CLAIM_PASSCODE    (mandatory single-use admin bootstrap passcode)

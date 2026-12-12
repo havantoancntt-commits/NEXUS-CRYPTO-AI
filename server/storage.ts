@@ -789,6 +789,9 @@ export function claimAdminAccount(input: {
   }
 
   const configuredPasscode = getAdminEnvPasscode();
+  if (!configuredPasscode && process.env.NODE_ENV === 'production') {
+    return { error: 'ADMIN_PASSCODE environment variable is required in production.', statusCode: 403 };
+  }
   if (configuredPasscode) {
     const provided = typeof input.passcode === 'string' ? input.passcode.trim() : '';
     if (!provided || !constantTimeCompare(provided, configuredPasscode)) {

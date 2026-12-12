@@ -11,6 +11,7 @@ import type { AuthUser, AuditLogEntry, KillSwitchState, StoredUserRecord, UserRo
 import type { EdgeDbEnv } from './edgeDbClient';
 import {
   checkEdgeLoginLockout,
+  claimEdgeAdminUser,
   clearEdgeLoginFailures,
   consumeEdgeRateLimit,
   createEdgeSession,
@@ -325,10 +326,16 @@ export function verifyEdgeCookieCsrf(request: Request, env: EdgeAuthEnv): { ok: 
   return { ok: true };
 }
 
+function constantTimeEqualStrings(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  return constantTimeEqualBytes(enc.encode(a), enc.encode(b));
+}
+
 export function buildEdgeSessionCookieHeader(request: Request, token: string): string {
   let secure = false;
   try {
-    secure = new URL(request.url).protocol === 'https:';
+    const parsed = new URL(request.url);
+    secure = parsed.protocol === 'https:' && parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1';
   } catch {
     secure = true;
   }
@@ -336,22 +343,33 @@ export function buildEdgeSessionCookieHeader(request: Request, token: string): s
     `${EDGE_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
     `Max-Age=${Math.floor(TOKEN_TTL_MS / 1000)}`,
   ];
-  if (secure) parts.push('Secure');
+  if (secure) {
+    parts.push('Secure', 'Partitioned');
+  }
   return parts.join('; ');
 }
 
 export function buildEdgeClearCookieHeader(request: Request): string {
   let secure = false;
   try {
-    secure = new URL(request.url).protocol === 'https:';
+    const parsed = new URL(request.url);
+    secure = parsed.protocol === 'https:' && parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1';
   } catch {
     secure = true;
   }
-  const parts = [`${EDGE_SESSION_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
-  if (secure) parts.push('Secure');
+  const parts = [
+    `${EDGE_SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (secure) {
+    parts.push('Secure', 'Partitioned');
+  }
   return parts.join('; ');
 }
 
@@ -761,6 +779,13 @@ export async function handleEdgeAuthRoutes(
     }
 
     const rl = await consumeEdgeRateLimit(env, `rl:auth:${clientIp}`, 25, 15 * 60_000);
+    if (rl.dbError) {
+      return jsonRes(
+        { error: 'Rate limit persistence unavailable.', code: 'PERSISTENCE_UNAVAILABLE' },
+        503,
+        corsHeaders
+      );
+    }
     if (!rl.allowed) {
       return jsonRes(
         { error: 'Too many authentication requests.', code: 'RATE_LIMITED', retryAfterSec: rl.retryAfterSec },
@@ -777,10 +802,34 @@ export async function handleEdgeAuthRoutes(
     }
 
     if (path === '/api/auth/claim-admin') {
-      const email = sanitizeEmailEdge(body.email);
-      const pwCheck = validateStrongPasswordEdge(body.password);
-      if (!email || !pwCheck.valid || typeof body.password !== 'string') {
-        return jsonRes({ error: !email ? 'Invalid email format.' : pwCheck.error }, 400, corsHeaders);
+      const requiredPasscode = env.ADMIN_CLAIM_PASSCODE?.trim() || '';
+      if (!requiredPasscode) {
+        return jsonRes(
+          {
+            error: 'ADMIN_CLAIM_PASSCODE secret must be configured before claiming administrator access.',
+            code: 'ADMIN_PASSCODE_REQUIRED',
+          },
+          403,
+          corsHeaders
+        );
+      }
+
+      const providedPasscode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+      if (!providedPasscode || !constantTimeEqualStrings(providedPasscode, requiredPasscode)) {
+        await insertEdgeAuditLog(
+          env,
+          buildAuditRecord({
+            actorUserId: null,
+            actorEmail: null,
+            actorRole: 'ANONYMOUS',
+            action: 'AUTH_CLAIM_ADMIN_DENIED',
+            resourceType: 'AUTH',
+            outcome: 'DENIED',
+            ipAddress: clientIp,
+            details: 'Invalid or empty administrator setup passcode rejected',
+          })
+        );
+        return jsonRes({ error: 'Invalid administrator setup passcode.' }, 403, corsHeaders);
       }
 
       const bootstrap = await readEdgeAuthBootstrapSummary(env);
@@ -788,16 +837,29 @@ export async function handleEdgeAuthRoutes(
         return jsonRes({ error: 'Database unavailable.', code: 'PERSISTENCE_UNAVAILABLE' }, 503, corsHeaders);
       }
       if (!bootstrap.adminClaimAvailable) {
-        return jsonRes({ error: 'An administrator account already exists.' }, 409, corsHeaders);
+        return jsonRes(
+          { error: 'Administrator bootstrap is unavailable or already completed.' },
+          409,
+          corsHeaders
+        );
       }
-      const requiredPasscode = env.ADMIN_CLAIM_PASSCODE?.trim();
-      if (requiredPasscode && body.passcode !== requiredPasscode) {
-        return jsonRes({ error: 'Invalid administrator setup passcode.' }, 403, corsHeaders);
+
+      const email = sanitizeEmailEdge(body.email);
+      const pwCheck = validateStrongPasswordEdge(body.password);
+      if (!email || !pwCheck.valid || typeof body.password !== 'string') {
+        return jsonRes({ error: !email ? 'Invalid email format.' : pwCheck.error }, 400, corsHeaders);
       }
 
       const existing = await findEdgeUserByEmail(env, email);
+      if (!existing.ok) {
+        return jsonRes({ error: 'Database unavailable.', code: 'PERSISTENCE_UNAVAILABLE' }, 503, corsHeaders);
+      }
       if (existing.user) {
-        return jsonRes({ error: 'An account with this email already exists.' }, 409, corsHeaders);
+        return jsonRes(
+          { error: 'Administrator bootstrap cannot be completed for the supplied credentials.' },
+          409,
+          corsHeaders
+        );
       }
 
       const nowIso = new Date().toISOString();
@@ -810,9 +872,17 @@ export async function handleEdgeAuthRoutes(
         isActive: true,
         createdAt: nowIso,
       };
-      const created = await createEdgeUser(env, userRecord);
+      const created = await claimEdgeAdminUser(env, userRecord);
       if (!created.ok) {
-        return jsonRes({ error: created.error || 'Could not provision admin account.' }, created.conflict ? 409 : 503, corsHeaders);
+        return jsonRes(
+          {
+            error: created.conflict
+              ? 'Administrator bootstrap is unavailable or already completed.'
+              : created.error || 'Could not provision admin account.',
+          },
+          created.conflict ? 409 : 503,
+          corsHeaders
+        );
       }
 
       const sessionId = `ses-${crypto.randomUUID()}`;
@@ -926,6 +996,9 @@ export async function handleEdgeAuthRoutes(
         : [`ip_invalid:${clientIp}`];
 
       const lockCheck = await checkEdgeLoginLockout(env, guardKeys);
+      if (lockCheck.dbError) {
+        return jsonRes({ error: 'Security lockout service unavailable.', code: 'PERSISTENCE_UNAVAILABLE' }, 503, corsHeaders);
+      }
       if (lockCheck.locked) {
         await insertEdgeAuditLog(
           env,
@@ -953,7 +1026,10 @@ export async function handleEdgeAuthRoutes(
 
       if (!normalizedEmail || !rawPassword) {
         await verifyPasswordEdge(rawPassword || 'invalid', DUMMY_EDGE_HASH);
-        await recordEdgeLoginFailure(env, guardKeys);
+        const failState = await recordEdgeLoginFailure(env, guardKeys);
+        if (failState.dbError) {
+          return jsonRes({ error: 'Security lockout service unavailable.', code: 'PERSISTENCE_UNAVAILABLE' }, 503, corsHeaders);
+        }
         return jsonRes({ error: 'Invalid email or password.' }, 401, corsHeaders);
       }
 
@@ -964,6 +1040,9 @@ export async function handleEdgeAuthRoutes(
       if (!found.user) {
         await verifyPasswordEdge(rawPassword, DUMMY_EDGE_HASH);
         const failState = await recordEdgeLoginFailure(env, guardKeys);
+        if (failState.dbError) {
+          return jsonRes({ error: 'Security lockout service unavailable.', code: 'PERSISTENCE_UNAVAILABLE' }, 503, corsHeaders);
+        }
         if (failState.locked) {
           return jsonRes(
             {
@@ -985,6 +1064,9 @@ export async function handleEdgeAuthRoutes(
       const validPw = await verifyPasswordEdge(rawPassword, found.user.passwordHash);
       if (!validPw) {
         const failState = await recordEdgeLoginFailure(env, guardKeys);
+        if (failState.dbError) {
+          return jsonRes({ error: 'Security lockout service unavailable.', code: 'PERSISTENCE_UNAVAILABLE' }, 503, corsHeaders);
+        }
         await insertEdgeAuditLog(
           env,
           buildAuditRecord({
@@ -1058,6 +1140,9 @@ export async function handleEdgeAuthRoutes(
       }
       const guardKeys = [`pw:${auth.user.email}`, `ip_pw:${clientIp}:${auth.user.email}`];
       const lockCheck = await checkEdgeLoginLockout(env, guardKeys);
+      if (lockCheck.dbError) {
+        return jsonRes({ error: 'Security lockout service unavailable.', code: 'PERSISTENCE_UNAVAILABLE' }, 503, corsHeaders);
+      }
       if (lockCheck.locked) {
         return jsonRes(
           { error: `Quá nhiều lần xác minh mật khẩu sai. Thử lại sau ${lockCheck.retryAfterSec} giây.`, retryAfterSec: lockCheck.retryAfterSec },
@@ -1072,7 +1157,10 @@ export async function handleEdgeAuthRoutes(
       }
       const matchesCurrent = await verifyPasswordEdge(body.currentPassword, found.user.passwordHash);
       if (!matchesCurrent) {
-        await recordEdgeLoginFailure(env, guardKeys);
+        const failState = await recordEdgeLoginFailure(env, guardKeys);
+        if (failState.dbError) {
+          return jsonRes({ error: 'Security lockout service unavailable.', code: 'PERSISTENCE_UNAVAILABLE' }, 503, corsHeaders);
+        }
         return jsonRes({ error: 'Current password is incorrect.' }, 401, corsHeaders);
       }
       const pwCheck = validateStrongPasswordEdge(body.newPassword);

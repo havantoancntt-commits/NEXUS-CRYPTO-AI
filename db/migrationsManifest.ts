@@ -160,4 +160,68 @@ DROP INDEX IF EXISTS idx_nexus_audit_action_created;
 DROP INDEX IF EXISTS idx_nexus_signals_symbol_status;
 DROP INDEX IF EXISTS idx_nexus_sessions_active;`,
   },
+  {
+    version: '005_single_active_admin_and_atomic_guards',
+    filename: '005_single_active_admin_and_atomic_guards.sql',
+    downFilename: 'down/005_single_active_admin_and_atomic_guards.down.sql',
+    description:
+      'Enforce database-level partial unique index guaranteeing at most one active ADMIN user against concurrent claim races',
+    sql: `CREATE UNIQUE INDEX IF NOT EXISTS idx_nexus_users_single_active_admin
+  ON nexus_users ((1))
+  WHERE role = 'ADMIN' AND is_active = TRUE;`,
+    downSql: `DROP INDEX IF EXISTS idx_nexus_users_single_active_admin;`,
+  },
+  {
+    version: '006_atomic_rate_limit_and_bootstrap_lock',
+    filename: '006_atomic_rate_limit_and_bootstrap_lock.sql',
+    downFilename: 'down/006_atomic_rate_limit_and_bootstrap_lock.down.sql',
+    description:
+      'Add atomic PL/pgSQL nexus_consume_rate_limit RPC function for race-free Supabase PostgREST and Neon HTTP rate limiting',
+    sql: `CREATE OR REPLACE FUNCTION nexus_consume_rate_limit(
+  p_bucket_key TEXT,
+  p_now BIGINT,
+  p_window_ms BIGINT,
+  p_max_requests INTEGER
+)
+RETURNS TABLE (allowed BOOLEAN, timestamps JSONB)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_cutoff BIGINT := p_now - p_window_ms;
+  v_recent JSONB;
+  v_allowed BOOLEAN;
+  v_next JSONB;
+BEGIN
+  INSERT INTO nexus_rate_limits (bucket_key, timestamps, locked_until, failures, updated_at)
+  VALUES (p_bucket_key, '[]'::jsonb, 0, 0, NOW())
+  ON CONFLICT (bucket_key) DO NOTHING;
+
+  SELECT COALESCE(
+    (
+      SELECT jsonb_agg(elem::bigint)
+      FROM jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(rl.timestamps) = 'array' THEN rl.timestamps ELSE '[]'::jsonb END
+      ) AS elem
+      WHERE elem::bigint > v_cutoff
+    ),
+    '[]'::jsonb
+  )
+  INTO v_recent
+  FROM nexus_rate_limits rl
+  WHERE rl.bucket_key = p_bucket_key
+  FOR UPDATE;
+
+  v_allowed := jsonb_array_length(v_recent) < p_max_requests;
+  v_next := CASE WHEN v_allowed THEN (v_recent || jsonb_build_array(p_now)) ELSE v_recent END;
+
+  UPDATE nexus_rate_limits
+  SET timestamps = v_next,
+      updated_at = NOW()
+  WHERE bucket_key = p_bucket_key;
+
+  RETURN QUERY SELECT v_allowed, v_next;
+END;
+$$;`,
+    downSql: `DROP FUNCTION IF EXISTS nexus_consume_rate_limit(TEXT, BIGINT, BIGINT, INTEGER);`,
+  },
 ];

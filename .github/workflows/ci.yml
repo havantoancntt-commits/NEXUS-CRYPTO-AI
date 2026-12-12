@@ -37,3 +37,12 @@ jobs:
 
       - name: Production Vite + PWA build
         run: bun run build
+
+      - name: Verify PWA service worker, manifest, and database migration artifacts
+        run: |
+          test -f dist/index.html
+          test -f dist/sw.js
+          test -f dist/manifest.webmanifest
+          test -f db/migrations/006_atomic_rate_limit_and_bootstrap_lock.sql
+          test -f db/migrations/down/rollback_all.sql
+          ! grep -rnE "AIza[0-9A-Za-z_-]{30,}" src/ server/ cloud/ docs/ .env.example

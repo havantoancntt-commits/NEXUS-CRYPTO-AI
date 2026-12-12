@@ -671,6 +671,8 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
     '002_session_metadata',
     '003_risk_settings_and_rate_limits',
     '004_covering_indexes',
+    '005_single_active_admin_and_atomic_guards',
+    '006_atomic_rate_limit_and_bootstrap_lock',
   ]);
   const queriesAfterFirstMig = queries.length;
   const applied2 = await adapter.runMigrations();
@@ -679,6 +681,8 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
     '002_session_metadata',
     '003_risk_settings_and_rate_limits',
     '004_covering_indexes',
+    '005_single_active_admin_and_atomic_guards',
+    '006_atomic_rate_limit_and_bootstrap_lock',
   ]);
   // Second migration run must be idempotent (BEGIN + schema_migrations check + SELECT + COMMIT, no app-table DDL re-run)
   assert.equal(queries.length - queriesAfterFirstMig, 4);
@@ -1116,6 +1120,8 @@ test('Migration Parity & Rollback: /db/migrations/*.sql matches CANONICAL_MIGRAT
     '002_session_metadata',
     '003_risk_settings_and_rate_limits',
     '004_covering_indexes',
+    '005_single_active_admin_and_atomic_guards',
+    '006_atomic_rate_limit_and_bootstrap_lock',
   ]);
   // 001 and 002 DDL were skipped, only 003 and 004 DDL ran!
   assert.equal(

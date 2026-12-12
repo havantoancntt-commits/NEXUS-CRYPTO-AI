@@ -1691,7 +1691,7 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="mx-auto max-w-7xl px-4 pt-5 pb-20 space-y-4">
-        {(!isOnline || syncTelemetry.mode === 'OFFLINE' || (syncTelemetry.mode === 'CACHE_HYDRATED' && Boolean(dataQuality?.isStale))) && (
+        {(!isOnline || syncTelemetry.mode === 'OFFLINE' || syncTelemetry.mode === 'CACHE_HYDRATED' || Boolean(dataQuality?.isStale)) && (
           <div
             role="status"
             data-testid="stale-data-banner"
