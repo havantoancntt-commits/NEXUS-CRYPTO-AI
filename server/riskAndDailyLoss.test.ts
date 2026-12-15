@@ -265,3 +265,87 @@ test('evaluateSystemHealthState transitions cleanly across HEALTHY, DEGRADED, OF
   assert.equal(maintenance.ready, false);
   assert.equal(maintenance.httpStatus, 503);
 });
+
+test('Part 9 Risk Controls reject leverage excess, max open positions, weekly drawdown, correlated exposure, consecutive losses, and NaN/malformed orders', () => {
+  const killSwitch: KillSwitchState = {
+    enabled: false,
+    reason: '',
+    updatedBy: null,
+    updatedAt: null,
+    maxDailyLossPct: 5,
+    maxPortfolioDrawdownPct: 15,
+    maxTotalExposureRatio: 3,
+  };
+
+  const baseSettings = {
+    maxRiskPerTradePct: 5.0,
+    maxDailyLossPct: 5.0,
+    maxPortfolioDrawdownPct: 15.0,
+    maxTotalExposureRatio: 3.0,
+    maxWeeklyDrawdownPct: 8.0,
+    maxLeverage: 10,
+    maxOpenPositions: 3,
+    maxCorrelatedExposureRatio: 1.5,
+    maxConsecutiveLosses: 3,
+    timezone: 'UTC' as const,
+  };
+
+  const baseReq = {
+    userId: 'u-part9',
+    exchange: 'BINANCE' as const,
+    symbol: 'ETHUSDT',
+    side: 'LONG' as const,
+    orderType: 'MARKET' as const,
+    entryPrice: 3000,
+    stopLoss: 2940,
+    takeProfit: 3180,
+    marginUsd: 1000,
+    leverage: 2,
+    accountEquityUsd: 10000,
+    currentOpenExposureUsd: 0,
+    dailyRealizedLossPct: 0,
+    portfolioDrawdownPct: 0,
+    weeklyDrawdownPct: 0,
+    openPositionsCount: 1,
+    correlatedExposureUsd: 0,
+    consecutiveLosses: 0,
+    dataQualityStatus: 'LIVE' as const,
+    userRiskSettings: baseSettings,
+    requestedStage: 'EXCHANGE_TESTNET_DRY_RUN' as const,
+  };
+
+  assert.equal(evaluateExecutionPreview(baseReq, killSwitch).approved, true);
+
+  // 1. Leverage cap > 10x
+  const levFail = evaluateExecutionPreview({ ...baseReq, leverage: 15, marginUsd: 200 }, killSwitch);
+  assert.equal(levFail.approved, false);
+  assert.equal(levFail.checks.find((c) => c.name === 'Leverage Cap Guard')?.passed, false);
+
+  // 2. Max open positions reached (3 >= 3)
+  const posFail = evaluateExecutionPreview({ ...baseReq, openPositionsCount: 3 }, killSwitch);
+  assert.equal(posFail.approved, false);
+  assert.equal(posFail.checks.find((c) => c.name === 'Max Open Positions Guard')?.passed, false);
+
+  // 3. Weekly drawdown limit exceeded (9.5% > 8.0%)
+  const weekFail = evaluateExecutionPreview({ ...baseReq, weeklyDrawdownPct: 9.5 }, killSwitch);
+  assert.equal(weekFail.approved, false);
+  assert.equal(weekFail.checks.find((c) => c.name === 'Weekly Drawdown Guard')?.passed, false);
+
+  // 4. Same-symbol correlated exposure exceeds 1.5x ($14,000 + $2,000 = $16,000 / $10,000 = 1.6x)
+  const corrFail = evaluateExecutionPreview({ ...baseReq, correlatedExposureUsd: 14000 }, killSwitch);
+  assert.equal(corrFail.approved, false);
+  assert.equal(corrFail.checks.find((c) => c.name === 'Correlated Exposure Guard')?.passed, false);
+
+  // 5. Consecutive loss cooldown triggered (3 >= 3)
+  const streakFail = evaluateExecutionPreview({ ...baseReq, consecutiveLosses: 3 }, killSwitch);
+  assert.equal(streakFail.approved, false);
+  assert.equal(streakFail.checks.find((c) => c.name === 'Consecutive Loss Cooldown Guard')?.passed, false);
+
+  // 6. Malformed NaN / negative inputs rejected cleanly without NaN receipts
+  const nanFail = evaluateExecutionPreview({ ...baseReq, entryPrice: Number.NaN, marginUsd: -50 }, killSwitch);
+  assert.equal(nanFail.approved, false);
+  assert.equal(nanFail.checks.find((c) => c.name === 'Order Parameter Validity')?.passed, false);
+  assert.equal(nanFail.simulatedOrderReceipt, null);
+  assert.equal(Number.isFinite(nanFail.notionalUsd), true);
+});
+

@@ -9,8 +9,9 @@ Institutional multi-exchange cryptocurrency intelligence, quantitative analytics
   - `cloud/workers/edgeAuth.ts` & `edgeDbClient.ts` — Dual `scrypt` + WebCrypto `PBKDF2-SHA256` auth, DB-backed immediate session revocation (`nexus_sessions`), anti-CSRF cookie guards, and distributed rate limits/lockouts (`nexus_rate_limits`).
   - `cloud/workers/edgeTrading.ts` — Atomic CAS (`_rev`) workspace mutations + `Idempotency-Key` protection for Portfolio, Paper Trading, Risk Settings, Kill Switch, Backtest history, Price Alerts, and fail-closed Execution (`HTTP 501 LIVE_EXECUTION_NOT_IMPLEMENTED`).
   - `cloud/workers/edgeAgentsAndMicrostructure.ts` — 15 AI Agents + 7-Round Debate + SSE stream, Gemini REST (`gemini-4-hydrogen` -> `gemini-3.5-flash-lite` -> `LOCAL_QUANT_FALLBACK`), `gemini-decision-1` Gate, L2 Orderbook Microstructure, CVD/Liquidation, and Market SSE Stream.
-- **Database Single Source of Truth (`db/migrationsManifest.ts`, `db/migrations/001..006.sql`, `db/migrations/down/rollback_all.sql`)**: Unified schema, covering indexes, single-admin unique index, atomic rate-limit RPC, and rollback scripts shared across SQL deployments and `server/postgresAdapter.ts`.
-- **Android-First PWA (`src/`, `vite.config.ts`)**: React 19 + Tailwind CSS v4 + Workbox (`67` precached assets, strict `NetworkOnly` on private/trading APIs).
+- **Database Single Source of Truth (`db/migrationsManifest.ts`, `db/migrations/001..007.sql`, `db/migrations/down/rollback_all.sql`)**: Unified schema, covering indexes, single-admin unique index, SHA-256 migration checksum verification (`schema_migrations.checksum`), atomic PL/pgSQL RPCs (`nexus_consume_rate_limit`, `nexus_record_login_failure`, `nexus_claim_admin_bootstrap`), and rollback scripts shared across SQL deployments, `server/postgresAdapter.ts`, Neon HTTP, and Supabase PostgREST.
+- **Macro & ETF Integrity (`src/engine/macroIntelligence.ts`, `server/macroService.ts`, `cloud/workers/apiGateway.ts`)**: Normalizes `^TNX` 10× index-tenths quotes into exact `%` yields (`change1dBps` delta, anomaly rejection, `regularMarketTime` staleness), and strictly separates secondary ETF price/share/dollar volume from primary Creation/Redemption & Net Inflow metrics (`UNAVAILABLE` unless an issuer flow feed is connected).
+- **Android-First PWA (`src/`, `vite.config.ts`)**: React 19 + Tailwind CSS v4 + Workbox (strict `NetworkOnly` on private/trading/auth APIs).
 - **Local / VPS Express Compatibility (`server.ts`, `server/`)**: Full Node.js Express runtime parity with per-user mutex locking (`withUserExecutionLock`) and TLS-verified PostgreSQL persistence.
 
 ## Quick Start
@@ -39,22 +40,26 @@ npm run dev
 ## Operator & Audit Documentation
 
 - **Operator Guides**:
+  - [API Documentation](docs/API_DOCUMENTATION.md)
+  - [Security Documentation](docs/SECURITY_DOCUMENTATION.md)
   - [Environment Variables](docs/ENVIRONMENT_VARIABLES.md)
   - [Cloudflare Zero-VPS Deployment](docs/CLOUDFLARE_DEPLOYMENT.md)
   - [Database Setup & Migrations](docs/DATABASE_SETUP.md)
   - [Production Operations Runbook](docs/PRODUCTION_RUNBOOK.md)
   - [Rollback Guide](docs/ROLLBACK_GUIDE.md)
-- **Audit & Architecture Reports**:
-  - [Master System Audit](docs/MASTER_SYSTEM_AUDIT.md)
+- **Audit, Architecture & Validation Reports (15 Core Deliverables)**:
+  - [System Inventory](docs/SYSTEM_INVENTORY.md)
+  - [Full System Audit](docs/FULL_SYSTEM_AUDIT.md)
   - [Root Cause Analysis](docs/ROOT_CAUSE_ANALYSIS.md)
-  - [Zero-VPS Final Architecture](docs/ZERO_VPS_FINAL_ARCHITECTURE.md)
-  - [Database Migration Parity](docs/DATABASE_MIGRATION_PARITY.md)
-  - [Security Final Audit](docs/SECURITY_FINAL_AUDIT.md)
-  - [Market Data Validation](docs/MARKET_DATA_VALIDATION.md)
-  - [Quant Engine Validation](docs/QUANT_ENGINE_VALIDATION.md)
+  - [Security Repair Report](docs/SECURITY_REPAIR_REPORT.md)
+  - [Market Data Integrity Report](docs/MARKET_DATA_INTEGRITY_REPORT.md)
+  - [Quant Validation Report](docs/QUANT_VALIDATION_REPORT.md)
   - [AI Agents Validation](docs/AI_AGENTS_VALIDATION.md)
-  - [Risk Management Audit](docs/RISK_MANAGEMENT_AUDIT.md)
-  - [PWA & Android Final Audit](docs/PWA_ANDROID_FINAL_AUDIT.md)
+  - [Trading Execution Report](docs/TRADING_EXECUTION_REPORT.md)
+  - [Zero-VPS Deployment Report](docs/ZERO_VPS_DEPLOYMENT_REPORT.md)
+  - [PWA & Android Report](docs/PWA_ANDROID_REPORT.md)
   - [Test Evidence](docs/TEST_EVIDENCE.md)
-  - [Remaining Limitations](docs/REMAINING_LIMITATIONS.md)
   - [Production Readiness](docs/PRODUCTION_READINESS.md)
+  - [Remaining Limitations](docs/REMAINING_LIMITATIONS.md)
+  - [Production Operations Runbook](docs/PRODUCTION_RUNBOOK.md)
+  - [Changelog](docs/CHANGELOG.md)

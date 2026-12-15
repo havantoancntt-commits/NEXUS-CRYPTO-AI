@@ -6,6 +6,7 @@ import {
 import { AGENTS_CATALOG } from '../src/engine/agentsCatalog';
 import { computePerpSpotBasisBps } from '../src/engine/earlyAlpha';
 import { analyzeNewsHeadlinesSentiment } from '../src/engine/newsSentiment';
+import { synthesizeAdversarialDebateRounds } from '../src/engine/debateEngine';
 import { OrderBookMicrostructureAnalysis } from '../src/engine/orderbookDepth';
 import { buildDeterministicSignal } from '../src/engine/signals';
 import { getLiveTick } from './liveStream';
@@ -45,6 +46,7 @@ import {
   generateContentStreamWithRetryFallback,
   generateContentWithRetryFallback,
   getGeminiClient,
+  getServerGeminiRegistrySnapshot,
   safeParseAiJson,
   sanitizeAiString,
   sanitizeAiStringArray,
@@ -420,7 +422,11 @@ function buildDeterministicAgentReports(params: {
         }
         if (macroContext.us10y?.available && macroContext.us10y.price !== null) {
           macroEvidence.push(
-            `US10Y: ${macroContext.us10y.price.toFixed(2)}% (${(macroContext.us10y.change1dPct ?? 0) >= 0 ? '+' : ''}${(macroContext.us10y.change1dPct ?? 0).toFixed(2)}% 1D)`
+            `US10Y: ${macroContext.us10y.price.toFixed(2)}% (${
+              macroContext.us10y.change1dBps !== null && macroContext.us10y.change1dBps !== undefined
+                ? `${macroContext.us10y.change1dBps >= 0 ? '+' : ''}${macroContext.us10y.change1dBps.toFixed(1)} bps`
+                : `${(macroContext.us10y.change1dPct ?? 0) >= 0 ? '+' : ''}${(macroContext.us10y.change1dPct ?? 0).toFixed(2)}%`
+            } 1D)`
           );
         }
         if (macroContext.sp500?.available && macroContext.sp500.price !== null) {
@@ -430,7 +436,7 @@ function buildDeterministicAgentReports(params: {
         }
         if (macroContext.etfProxies.some((e) => e.available)) {
           macroEvidence.push(
-            `${macroContext.etfFlowVerdictVi} (${macroContext.etfWeightedChange1dPct >= 0 ? '+' : ''}${macroContext.etfWeightedChange1dPct.toFixed(2)}% · $${(macroContext.etfTotalDollarVolumeUsd / 1e9).toFixed(2)}B GTGD)`
+            `${macroContext.etfFlowVerdictVi} (${macroContext.etfWeightedChange1dPct >= 0 ? '+' : ''}${macroContext.etfWeightedChange1dPct.toFixed(2)}% · $${(macroContext.etfTotalDollarVolumeUsd / 1e9).toFixed(2)}B GTGD thứ cấp · Net Inflow sơ cấp: ${macroContext.etfNetInflowOutflow?.status ?? 'UNAVAILABLE'})`
           );
         }
         return {
@@ -816,9 +822,12 @@ export async function runMultiAgentAnalysis(params: {
           macroScore: macroContext.macroScore,
           dxy: macroContext.dxy?.price ?? null,
           us10yPct: macroContext.us10y?.price ?? null,
+          us10yChange1dBps: macroContext.us10y?.change1dBps ?? null,
           sp500Change1dPct: macroContext.sp500?.change1dPct ?? null,
-          etfFlowVerdict: macroContext.etfFlowVerdictVi,
+          etfSecondaryVerdict: macroContext.etfFlowVerdictVi,
           etfWeightedChange1dPct: macroContext.etfWeightedChange1dPct,
+          etfTotalDollarVolumeUsd: macroContext.etfTotalDollarVolumeUsd,
+          etfPrimaryNetInflowStatus: macroContext.etfNetInflowOutflow?.status ?? 'UNAVAILABLE',
         }
       : null,
     cvdDivergenceAndLiquidation: cvdLiquidation
@@ -1143,128 +1152,19 @@ QUY TẮC BẮT BUỘC:
     opposingAgents: syncedVotes.opposingAgents,
   };
 
-  // Ensure full 7-round debate structure is populated from reconciled deterministic agent outputs if fallback or abbreviated
-  if (rounds.length === 0) {
-    const now = Date.now();
-    rounds = [
-      {
-        roundNumber: 1,
-        titleVi: 'Vòng 1 — Phân tích Độc lập',
-        timestamp: now,
-        participants: ['AG-01', 'AG-02', 'AG-03', 'AG-04', 'AG-05', 'AG-07'],
-        summary: 'Các Agent đánh giá độc lập theo nguồn dữ liệu riêng để tránh thiên kiến bầy đàn.',
-        conflicts: [],
-        entries: reconciledReports.slice(0, 5).map((r) => ({
-          agentCode: r.agentCode,
-          agentName: r.agentName,
-          action: r.stance,
-          argument: r.thesis,
-        })),
-      },
-      {
-        roundNumber: 2,
-        titleVi: 'Vòng 2 — Trình bày Luận điểm & Xác suất',
-        timestamp: now,
-        participants: ['AG-02', 'AG-03', 'AG-09'],
-        summary: `Technical đạt ${primaryTech.trendScore} điểm xu hướng; Quant ghi nhận xác suất lịch sử ${finalSignal.estimatedProbabilityPct}% (cỡ mẫu n=${quant.sampleSize}).`,
-        conflicts: [],
-        entries: [reconciledReports[1], reconciledReports[2], reconciledReports[8]].map((r) => ({
-          agentCode: r.agentCode,
-          agentName: r.agentName,
-          action: r.stance,
-          argument: `${r.thesis} Điều kiện vô hiệu: ${r.invalidationCondition}`,
-        })),
-      },
-      {
-        roundNumber: 3,
-        titleVi: 'Vòng 3 — Phản biện Chéo',
-        timestamp: now,
-        participants: ['AG-03', 'AG-04', 'AG-05', 'AG-12'],
-        summary: 'Quant đối chất Technical; Derivatives kiểm tra đòn bẩy; Contrarian tìm bẫy thanh khoản.',
-        conflicts: [
-          {
-            topic: 'Xu hướng kỹ thuật vs Rủi ro thanh khoản & Định lượng',
-            sideA: `AG-02 Technical (${reconciledReports[1].stance}): ${primaryTech.structure}`,
-            sideB: `AG-12 Contrarian: ${reconciledReports[10].thesis}`,
-            severity: liquidity.trapRisk !== 'THẤP' ? 'CAO' : 'TRUNG BÌNH',
-          },
-        ],
-        entries: [reconciledReports[10], reconciledReports[4], reconciledReports[3]].map((r) => ({
-          agentCode: r.agentCode,
-          agentName: r.agentName,
-          action: r.stance,
-          argument: r.thesis,
-        })),
-      },
-      {
-        roundNumber: 4,
-        titleVi: 'Vòng 4 — Đối chất Mâu thuẫn',
-        timestamp: now,
-        participants: ['AG-02', 'AG-06', 'AG-08', 'AG-12'],
-        summary: 'Xác định các điểm mâu thuẫn chưa được giải quyết giữa các khung thời gian và dữ liệu thiếu hụt.',
-        conflicts: [
-          {
-            topic: 'Độ đầy đủ dữ liệu On-chain & Vĩ mô',
-            sideA: `On-chain (${global.onChainConnected ? 'Kết nối BTC cơ bản' : 'Thiếu'})`,
-            sideB: 'AG-13 Kiểm toán yêu cầu không suy diễn thiếu nguồn',
-            severity: 'TRUNG BÌNH',
-          },
-        ],
-        entries: [reconciledReports[5], reconciledReports[9]].map((r) => ({
-          agentCode: r.agentCode,
-          agentName: r.agentName,
-          action: r.stance,
-          argument: r.thesis,
-        })),
-      },
-      {
-        roundNumber: 5,
-        titleVi: 'Vòng 5 — Tái đánh giá & Kiểm toán Chiến lược',
-        timestamp: now,
-        participants: ['AG-13', 'AG-14'],
-        summary: 'Strategy Auditor rà soát cỡ mẫu và chi phí trượt giá; Execution tối ưu Entry Zone.',
-        conflicts: [],
-        entries: [reconciledReports[11], reconciledReports[12]].map((r) => ({
-          agentCode: r.agentCode,
-          agentName: r.agentName,
-          action: r.stance,
-          argument: r.thesis,
-        })),
-      },
-      {
-        roundNumber: 6,
-        titleVi: 'Vòng 6 — Cổng Kiểm soát Rủi ro (Risk Gate)',
-        timestamp: now,
-        participants: ['AG-11'],
-        summary: `Risk Management Agent ra phán quyết: ${finalSignal.riskGateVerdict}.`,
-        conflicts: [],
-        entries: [
-          {
-            agentCode: 'AG-11',
-            agentName: reconciledReports[13].agentName,
-            action: finalSignal.riskGateVerdict,
-            argument: finalSignal.riskGateNotes,
-          },
-        ],
-      },
-      {
-        roundNumber: 7,
-        titleVi: 'Vòng 7 — Kết luận Tổng chỉ huy (Final Synthesis)',
-        timestamp: now,
-        participants: ['AG-15'],
-        summary: `Quyết định cuối cùng: ${finalSignal.direction} | Độ tin cậy: ${finalSignal.confidenceScore}/100 (${finalSignal.qualityTier}) | R:R = ${finalSignal.riskReward}.`,
-        conflicts: [],
-        entries: [
-          {
-            agentCode: 'AG-15',
-            agentName: reconciledReports[14].agentName,
-            action: finalSignal.direction,
-            argument: finalSignal.mainThesis,
-          },
-        ],
-      },
-    ];
-  }
+  // Always synthesize adversarial 7-round debate structure, pairwise conflicts, and Risk Gate override evolution
+  rounds = synthesizeAdversarialDebateRounds({
+    reports: reconciledReports,
+    finalSignal,
+    primaryTech,
+    quant,
+    liquidity,
+    macroContext,
+    onChainConnected: global.onChainConnected,
+    onChainNote: global.onChainNote,
+    mode: params.mode,
+    existingAiRounds: rounds,
+  });
 
   if (unresolvedRisks.length === 0) {
     unresolvedRisks = [
@@ -1287,6 +1187,7 @@ QUY TẮC BẮT BUỘC:
     thinkingLevelUsed,
     groundingSources: groundingSources.length > 0 ? groundingSources : undefined,
     decisionGate,
+    modelCapabilityRegistry: getServerGeminiRegistrySnapshot(),
     agentReports: reconciledReports,
     rounds,
     unresolvedRisks,

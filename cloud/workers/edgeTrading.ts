@@ -91,6 +91,11 @@ const DEFAULT_RISK_SETTINGS: UserRiskSettings = {
   maxDailyLossPct: 5,
   maxPortfolioDrawdownPct: 15,
   maxTotalExposureRatio: 3,
+  maxWeeklyDrawdownPct: 12,
+  maxLeverage: 25,
+  maxOpenPositions: 25,
+  maxCorrelatedExposureRatio: 3.0,
+  maxConsecutiveLosses: 5,
   timezone: 'UTC',
 };
 
@@ -119,6 +124,26 @@ function sanitizeRiskSettings(
       typeof raw?.maxTotalExposureRatio === 'number' && Number.isFinite(raw.maxTotalExposureRatio)
         ? Number(clamp(raw.maxTotalExposureRatio, 0.5, 10).toFixed(2))
         : fallback.maxTotalExposureRatio,
+    maxWeeklyDrawdownPct:
+      typeof raw?.maxWeeklyDrawdownPct === 'number' && Number.isFinite(raw.maxWeeklyDrawdownPct)
+        ? Number(clamp(raw.maxWeeklyDrawdownPct, 1, 50).toFixed(2))
+        : fallback.maxWeeklyDrawdownPct ?? 12,
+    maxLeverage:
+      typeof raw?.maxLeverage === 'number' && Number.isFinite(raw.maxLeverage)
+        ? Math.round(clamp(raw.maxLeverage, 1, 50))
+        : fallback.maxLeverage ?? 25,
+    maxOpenPositions:
+      typeof raw?.maxOpenPositions === 'number' && Number.isFinite(raw.maxOpenPositions)
+        ? Math.round(clamp(raw.maxOpenPositions, 1, 50))
+        : fallback.maxOpenPositions ?? 25,
+    maxCorrelatedExposureRatio:
+      typeof raw?.maxCorrelatedExposureRatio === 'number' && Number.isFinite(raw.maxCorrelatedExposureRatio)
+        ? Number(clamp(raw.maxCorrelatedExposureRatio, 0.25, 10).toFixed(2))
+        : fallback.maxCorrelatedExposureRatio ?? 3.0,
+    maxConsecutiveLosses:
+      typeof raw?.maxConsecutiveLosses === 'number' && Number.isFinite(raw.maxConsecutiveLosses)
+        ? Math.round(clamp(raw.maxConsecutiveLosses, 1, 20))
+        : fallback.maxConsecutiveLosses ?? 5,
     timezone: 'UTC',
     updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : fallback.updatedAt,
   };
@@ -177,16 +202,62 @@ export function computeEdgeDailyRiskSnapshot(ws: EdgeWorkspaceInternal, nowMs = 
   const initialBal = Math.max(100, paper.initialBalanceUsd || 10000);
   const totalEquity = Math.max(100, (paper.balanceUsd || 0) + openMarginUsd + openUnrealizedPnlUsd);
 
+  const openExposureBySymbolUsd: Record<string, number> = {};
+  for (const o of openOrders) {
+    const sym = String(o.symbol || '').toUpperCase();
+    if (!sym) continue;
+    openExposureBySymbolUsd[sym] = Number(
+      ((openExposureBySymbolUsd[sym] || 0) + o.remainingQuantity * (o.markPrice || o.entryPrice)).toFixed(2)
+    );
+  }
+  const portfolioPositions = Array.isArray(ws.portfolio) ? (ws.portfolio as PortfolioPosition[]) : [];
+  for (const pos of portfolioPositions) {
+    const sym = String(pos.symbol || '').toUpperCase();
+    if (!sym || !Number.isFinite(pos.quantity) || !Number.isFinite(pos.entryPrice)) continue;
+    openExposureBySymbolUsd[sym] = Number(
+      ((openExposureBySymbolUsd[sym] || 0) + pos.quantity * pos.entryPrice).toFixed(2)
+    );
+  }
+
   let runningEquity = initialBal;
   let peakEquity = initialBal;
-  const chronologicalClosed = [...orders]
-    .filter((o) => o.closedAt && Number.isFinite(o.realizedPnlUsd))
-    .sort((a, b) => (a.closedAt ?? 0) - (b.closedAt ?? 0));
-  for (const ord of chronologicalClosed) {
-    runningEquity += ord.realizedPnlUsd;
-    if (runningEquity > peakEquity) peakEquity = runningEquity;
+  const weekStart = nowMs - 7 * 86_400_000;
+  let weeklyRealizedPnlUsd = 0;
+  let consecutiveLosses = 0;
+
+  let hasClosed = false;
+  for (let i = 0; i < orders.length; i++) {
+    const o = orders[i];
+    if (o.closedAt && Number.isFinite(o.realizedPnlUsd)) {
+      hasClosed = true;
+      break;
+    }
+  }
+
+  if (hasClosed) {
+    const chronologicalClosed = orders
+      .filter((o) => o.closedAt && Number.isFinite(o.realizedPnlUsd))
+      .sort((a, b) => (a.closedAt ?? 0) - (b.closedAt ?? 0));
+    for (const ord of chronologicalClosed) {
+      runningEquity += ord.realizedPnlUsd;
+      if (runningEquity > peakEquity) peakEquity = runningEquity;
+      if ((ord.closedAt ?? 0) >= weekStart) {
+        weeklyRealizedPnlUsd += ord.realizedPnlUsd;
+      }
+    }
+    for (let i = chronologicalClosed.length - 1; i >= 0; i--) {
+      if (chronologicalClosed[i].realizedPnlUsd < 0) {
+        consecutiveLosses += 1;
+      } else {
+        break;
+      }
+    }
   }
   peakEquity = Math.max(peakEquity, totalEquity);
+
+  const weeklyNetPnlUsd = weeklyRealizedPnlUsd + openUnrealizedPnlUsd;
+  const weeklyDrawdownPct =
+    weeklyNetPnlUsd < 0 ? (Math.abs(weeklyNetPnlUsd) / Math.max(100, totalEquity)) * 100 : 0;
 
   const dailyNetPnlUsd = dailyRealizedPnlUsd + openUnrealizedPnlUsd;
   const dailyLossPct =
@@ -204,6 +275,10 @@ export function computeEdgeDailyRiskSnapshot(ws: EdgeWorkspaceInternal, nowMs = 
     dailyNetPnlUsd: Number(dailyNetPnlUsd.toFixed(2)),
     dailyLossPct: Number(dailyLossPct.toFixed(2)),
     portfolioDrawdownPct: Number(portfolioDrawdownPct.toFixed(2)),
+    weeklyDrawdownPct: Number(weeklyDrawdownPct.toFixed(2)),
+    openPositionsCount: openOrders.length + portfolioPositions.length,
+    consecutiveLosses,
+    openExposureBySymbolUsd,
   };
 }
 
@@ -421,6 +496,10 @@ export async function handleEdgeTradingRoutes(
         currentOpenExposureUsd: dailyRisk.openExposureUsd,
         dailyRealizedLossPct: dailyRisk.dailyLossPct,
         portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+        weeklyDrawdownPct: dailyRisk.weeklyDrawdownPct,
+        openPositionsCount: dailyRisk.openPositionsCount,
+        correlatedExposureUsd: dailyRisk.openExposureBySymbolUsd[symbol] ?? 0,
+        consecutiveLosses: dailyRisk.consecutiveLosses,
         userRiskSettings: riskSettings,
         dataQualityStatus: quality.status,
         isIntegrityVerified: quality.isIntegrityVerified,
@@ -527,6 +606,10 @@ export async function handleEdgeTradingRoutes(
             currentOpenExposureUsd: dailyRisk.openExposureUsd,
             dailyRealizedLossPct: dailyRisk.dailyLossPct,
             portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+            weeklyDrawdownPct: dailyRisk.weeklyDrawdownPct,
+            openPositionsCount: dailyRisk.openPositionsCount,
+            correlatedExposureUsd: dailyRisk.openExposureBySymbolUsd[symbol] ?? 0,
+            consecutiveLosses: dailyRisk.consecutiveLosses,
             userRiskSettings: riskSettings,
             dataQualityStatus: marketQuality.status,
             isIntegrityVerified: marketQuality.isIntegrityVerified,
@@ -556,6 +639,10 @@ export async function handleEdgeTradingRoutes(
           currentOpenExposureUsd: dailyRisk.openExposureUsd,
           dailyRealizedLossPct: dailyRisk.dailyLossPct,
           portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+          weeklyDrawdownPct: dailyRisk.weeklyDrawdownPct,
+          openPositionsCount: dailyRisk.openPositionsCount,
+          correlatedExposureUsd: dailyRisk.openExposureBySymbolUsd[symbol] ?? 0,
+          consecutiveLosses: dailyRisk.consecutiveLosses,
           userRiskSettings: riskSettings,
           dataQualityStatus: marketQuality.status,
           isIntegrityVerified: marketQuality.isIntegrityVerified,
@@ -594,7 +681,16 @@ export async function handleEdgeTradingRoutes(
       })
     );
 
-    const httpStatus = record.state === 'REJECTED' ? 403 : record.state === 'FAILED' ? 423 : 200;
+    const isNotImplemented =
+      record.state === 'REJECTED' &&
+      Boolean(record.failureReason?.includes('LIVE EXECUTION NOT IMPLEMENTED'));
+    const httpStatus = isNotImplemented
+      ? 501
+      : record.state === 'REJECTED'
+      ? 403
+      : record.state === 'FAILED'
+      ? 423
+      : 200;
     return jsonRes({ record, preview }, httpStatus, corsHeaders);
   }
 
@@ -653,6 +749,14 @@ export async function handleEdgeTradingRoutes(
             body.maxPortfolioDrawdownPct !== undefined ? Number(body.maxPortfolioDrawdownPct) : undefined,
           maxTotalExposureRatio:
             body.maxTotalExposureRatio !== undefined ? Number(body.maxTotalExposureRatio) : undefined,
+          maxWeeklyDrawdownPct:
+            body.maxWeeklyDrawdownPct !== undefined ? Number(body.maxWeeklyDrawdownPct) : undefined,
+          maxLeverage: body.maxLeverage !== undefined ? Number(body.maxLeverage) : undefined,
+          maxOpenPositions: body.maxOpenPositions !== undefined ? Number(body.maxOpenPositions) : undefined,
+          maxCorrelatedExposureRatio:
+            body.maxCorrelatedExposureRatio !== undefined ? Number(body.maxCorrelatedExposureRatio) : undefined,
+          maxConsecutiveLosses:
+            body.maxConsecutiveLosses !== undefined ? Number(body.maxConsecutiveLosses) : undefined,
           updatedAt: new Date().toISOString(),
         },
         current
@@ -1279,6 +1383,10 @@ export async function handleEdgeTradingRoutes(
           currentOpenExposureUsd: dailyRisk.openExposureUsd,
           dailyRealizedLossPct: dailyRisk.dailyLossPct,
           portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+          weeklyDrawdownPct: dailyRisk.weeklyDrawdownPct,
+          openPositionsCount: dailyRisk.openPositionsCount,
+          correlatedExposureUsd: dailyRisk.openExposureBySymbolUsd[symbol] ?? 0,
+          consecutiveLosses: dailyRisk.consecutiveLosses,
           userRiskSettings: riskSettings,
           dataQualityStatus: tickerQuality.status,
           isIntegrityVerified: tickerQuality.isIntegrityVerified,

@@ -73,6 +73,19 @@ async function fetchWithTimeout(
   }
 }
 
+export function sanitizeDbError(raw: unknown): string {
+  const msg = raw instanceof Error ? raw.message : typeof raw === 'string' ? raw : 'Database error';
+  return msg
+    .replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, '[REDACTED_DSN]')
+    .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\b(apikey|password|secret|token)=([^\s&"']+)/gi, '$1=[REDACTED]')
+    .slice(0, 200);
+}
+
+function isTransientHttpStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
 export function isEdgeDbConfigured(env: EdgeDbEnv): boolean {
   return Boolean(
     (env.NEON_HTTP_SQL_ENDPOINT?.trim() && env.DATABASE_URL?.trim()) ||
@@ -89,7 +102,8 @@ function getEdgeDbProvider(env: EdgeDbEnv): 'NEON_HTTP' | 'SUPABASE_REST' | 'UNC
 export async function queryNeonHttpSql<T = Record<string, unknown>>(
   env: EdgeDbEnv,
   queryText: string,
-  params: unknown[] = []
+  params: unknown[] = [],
+  options: { idempotentRead?: boolean } = {}
 ): Promise<EdgeDbQueryResult<T>> {
   const endpoint = env.NEON_HTTP_SQL_ENDPOINT?.trim();
   const connectionString = env.DATABASE_URL?.trim();
@@ -105,47 +119,63 @@ export async function queryNeonHttpSql<T = Record<string, unknown>>(
     };
   }
 
-  try {
-    const res = await fetchWithTimeout(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Neon-Connection-String': connectionString,
-      },
-      body: JSON.stringify({ query: queryText, params }),
-    });
-    if (!res.ok) {
-      const txt = await res.text().catch(() => '');
+  const maxAttempts = options.idempotentRead ? 2 : 1;
+  let lastError = 'Neon HTTP SQL request failed';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetchWithTimeout(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Neon-Connection-String': connectionString,
+        },
+        body: JSON.stringify({ query: queryText, params }),
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        lastError = `Neon HTTP SQL returned HTTP ${res.status}: ${sanitizeDbError(txt.slice(0, 140))}`;
+        if (attempt < maxAttempts && isTransientHttpStatus(res.status)) {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          continue;
+        }
+        return {
+          ok: false,
+          provider: 'NEON_HTTP',
+          rows: [],
+          error: lastError,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
+      const payload = (await res.json()) as { rows?: T[] };
       return {
-        ok: false,
+        ok: true,
         provider: 'NEON_HTTP',
-        rows: [],
-        error: `Neon HTTP SQL returned HTTP ${res.status}: ${txt.slice(0, 140)}`,
+        rows: Array.isArray(payload.rows) ? payload.rows : [],
         latencyMs: Date.now() - startedAt,
       };
+    } catch (err) {
+      lastError = sanitizeDbError(err);
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        continue;
+      }
     }
-    const payload = (await res.json()) as { rows?: T[] };
-    return {
-      ok: true,
-      provider: 'NEON_HTTP',
-      rows: Array.isArray(payload.rows) ? payload.rows : [],
-      latencyMs: Date.now() - startedAt,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      provider: 'NEON_HTTP',
-      rows: [],
-      error: err instanceof Error ? err.message : 'Neon HTTP SQL request failed',
-      latencyMs: Date.now() - startedAt,
-    };
   }
+
+  return {
+    ok: false,
+    provider: 'NEON_HTTP',
+    rows: [],
+    error: lastError,
+    latencyMs: Date.now() - startedAt,
+  };
 }
 
 async function querySupabaseRest<T = Record<string, unknown>>(
   env: EdgeDbEnv,
   pathWithQuery: string,
-  init: { method?: string; body?: unknown; prefer?: string } = {}
+  init: { method?: string; body?: unknown; prefer?: string; idempotentRead?: boolean } = {}
 ): Promise<EdgeDbQueryResult<T>> {
   const baseUrl = env.SUPABASE_URL?.trim().replace(/\/+$/, '');
   const key = env.SUPABASE_SERVICE_ROLE_KEY?.trim();
@@ -159,87 +189,105 @@ async function querySupabaseRest<T = Record<string, unknown>>(
       latencyMs: 0,
     };
   }
-  try {
-    const headers: Record<string, string> = {
-      apikey: key,
-      Authorization: `Bearer ${key}`,
-    };
-    if (init.body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-    }
-    if (init.prefer) {
-      headers.Prefer = init.prefer;
-    }
-    const res = await fetchWithTimeout(`${baseUrl}/rest/v1/${pathWithQuery}`, {
-      method: init.method || 'GET',
-      headers,
-      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-    });
-    if (!res.ok) {
-      const txt = await res.text().catch(() => '');
-      return {
-        ok: false,
-        provider: 'SUPABASE_REST',
-        rows: [],
-        error: `Supabase REST HTTP ${res.status}: ${txt.slice(0, 140)}`,
-        latencyMs: Date.now() - startedAt,
+  const method = init.method || 'GET';
+  const maxAttempts = init.idempotentRead || method === 'GET' ? 2 : 1;
+  let lastError = 'Supabase REST query failed';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const headers: Record<string, string> = {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
       };
-    }
-    const text = await res.text().catch(() => '');
-    const parsed = text ? (JSON.parse(text) as T | T[]) : [];
-    const rows = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
-    let totalCount: number | undefined;
-    const contentRange = res.headers?.get?.('content-range');
-    if (contentRange) {
-      const slashIdx = contentRange.lastIndexOf('/');
-      if (slashIdx >= 0) {
-        const rawTotal = contentRange.slice(slashIdx + 1).trim();
-        if (/^\d+$/.test(rawTotal)) {
-          totalCount = Number(rawTotal);
+      if (init.body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
+      if (init.prefer) {
+        headers.Prefer = init.prefer;
+      }
+      const res = await fetchWithTimeout(`${baseUrl}/rest/v1/${pathWithQuery}`, {
+        method,
+        headers,
+        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        lastError = `Supabase REST HTTP ${res.status}: ${sanitizeDbError(txt.slice(0, 140))}`;
+        if (attempt < maxAttempts && isTransientHttpStatus(res.status)) {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          continue;
+        }
+        return {
+          ok: false,
+          provider: 'SUPABASE_REST',
+          rows: [],
+          error: lastError,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
+      const text = await res.text().catch(() => '');
+      const parsed = text ? (JSON.parse(text) as T | T[]) : [];
+      const rows = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+      let totalCount: number | undefined;
+      const contentRange = res.headers?.get?.('content-range');
+      if (contentRange) {
+        const slashIdx = contentRange.lastIndexOf('/');
+        if (slashIdx >= 0) {
+          const rawTotal = contentRange.slice(slashIdx + 1).trim();
+          if (/^\d+$/.test(rawTotal)) {
+            totalCount = Number(rawTotal);
+          }
         }
       }
+      return {
+        ok: true,
+        provider: 'SUPABASE_REST',
+        rows,
+        totalCount,
+        latencyMs: Date.now() - startedAt,
+      };
+    } catch (err) {
+      lastError = sanitizeDbError(err);
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        continue;
+      }
     }
-    return {
-      ok: true,
-      provider: 'SUPABASE_REST',
-      rows,
-      totalCount,
-      latencyMs: Date.now() - startedAt,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      provider: 'SUPABASE_REST',
-      rows: [],
-      error: err instanceof Error ? err.message : 'Supabase REST query failed',
-      latencyMs: Date.now() - startedAt,
-    };
   }
+
+  return {
+    ok: false,
+    provider: 'SUPABASE_REST',
+    rows: [],
+    error: lastError,
+    latencyMs: Date.now() - startedAt,
+  };
 }
 
 export async function pingEdgeDatabase(env: EdgeDbEnv): Promise<EdgeDbHealthStatus> {
   if (env.NEON_HTTP_SQL_ENDPOINT?.trim() && env.DATABASE_URL?.trim()) {
-    const res = await queryNeonHttpSql<{ ok: number }>(env, 'SELECT 1 AS ok');
+    const res = await queryNeonHttpSql<{ ok: number }>(env, 'SELECT 1 AS ok', [], { idempotentRead: true });
     return {
       configured: true,
       connected: res.ok,
       provider: 'NEON_HTTP',
       latencyMs: res.latencyMs,
-      error: res.ok ? null : res.error || 'Neon SELECT 1 failed',
+      error: res.ok ? null : sanitizeDbError(res.error || 'Neon SELECT 1 failed'),
     };
   }
 
   if (env.SUPABASE_URL?.trim() && env.SUPABASE_SERVICE_ROLE_KEY?.trim()) {
     const res = await querySupabaseRest<{ state_key?: string }>(
       env,
-      'nexus_global_state?select=state_key&limit=1'
+      'nexus_global_state?select=state_key&limit=1',
+      { idempotentRead: true }
     );
     return {
       configured: true,
       connected: res.ok,
       provider: 'SUPABASE_REST',
       latencyMs: res.latencyMs,
-      error: res.ok ? null : res.error || 'Supabase REST ping failed',
+      error: res.ok ? null : sanitizeDbError(res.error || 'Supabase REST ping failed'),
     };
   }
 
@@ -624,33 +672,21 @@ export async function claimEdgeAdminUser(
     return { ok: false, error: 'Database unconfigured.' };
   }
 
-  const existingLock = await readEdgeGlobalState<{ locked?: boolean }>(env, 'admin_bootstrap_lock');
-  if (existingLock?.locked) {
-    return {
-      ok: false,
-      error: 'Administrator bootstrap is unavailable or already completed.',
-      conflict: true,
-      adminAlreadyExists: true,
-    };
-  }
-
   const cleanEmail = user.email.toLowerCase();
+  const nowTs = Date.now();
   if (provider === 'NEON_HTTP') {
-    const res = await queryNeonHttpSql<{ id: string }>(
+    const res = await queryNeonHttpSql<{
+      claimed: boolean;
+      conflict: boolean;
+      admin_already_exists: boolean;
+      reason: string;
+    }>(
       env,
-      `INSERT INTO nexus_users (id, email, display_name, password_hash, role, is_active, created_at, updated_at)
-       SELECT $1, $2, $3, $4, 'ADMIN', TRUE, $5, NOW()
-       WHERE NOT EXISTS (
-         SELECT 1 FROM nexus_users WHERE role = 'ADMIN' AND is_active = TRUE
-       )
-       AND NOT EXISTS (
-         SELECT 1 FROM nexus_global_state
-         WHERE state_key = 'admin_bootstrap_lock' AND COALESCE((payload->>'locked')::boolean, FALSE) = TRUE
-       )
-       RETURNING id`,
-      [user.id, cleanEmail, user.displayName, user.passwordHash, user.createdAt]
+      `SELECT claimed, conflict, admin_already_exists, reason
+       FROM nexus_claim_admin_bootstrap($1::text, $2::text, $3::text, $4::text, $5::timestamptz, $6::bigint)`,
+      [user.id, cleanEmail, user.displayName, user.passwordHash, user.createdAt, nowTs]
     );
-    if (!res.ok) {
+    if (!res.ok || !res.rows[0]) {
       const err = res.error || '';
       const adminConflict = err.includes('idx_nexus_users_single_active_admin');
       const dupConflict =
@@ -659,54 +695,55 @@ export async function claimEdgeAdminUser(
         ok: false,
         error: adminConflict
           ? 'Administrator bootstrap is unavailable or already completed.'
-          : res.error,
+          : sanitizeDbError(res.error || 'Could not execute atomic admin bootstrap.'),
         conflict: dupConflict,
         adminAlreadyExists: adminConflict,
       };
     }
-    if (res.rows.length === 0) {
+    const row = res.rows[0];
+    if (!row.claimed) {
       return {
         ok: false,
-        error: 'Administrator bootstrap is unavailable or already completed.',
-        conflict: true,
-        adminAlreadyExists: true,
+        error: row.reason || 'Administrator bootstrap is unavailable or already completed.',
+        conflict: Boolean(row.conflict),
+        adminAlreadyExists: Boolean(row.admin_already_exists),
       };
     }
-    await upsertEdgeGlobalState(env, 'admin_bootstrap_lock', {
-      locked: true,
-      claimedAt: Date.now(),
-      adminUserId: user.id,
-    });
     return { ok: true };
   }
 
-  // SUPABASE_REST
-  const created = await createEdgeUser(env, { ...user, role: 'ADMIN', isActive: true });
-  if (!created.ok) {
-    return { ok: false, error: created.error, conflict: created.conflict };
-  }
-  const adminsRes = await querySupabaseRest<{ id: string }>(
-    env,
-    'nexus_users?role=eq.ADMIN&is_active=eq.true&select=id&order=created_at.asc,id.asc&limit=5'
-  );
-  if (!adminsRes.ok) {
-    await querySupabaseRest(env, `nexus_users?id=eq.${encodeURIComponent(user.id)}`, { method: 'DELETE' });
-    return { ok: false, error: adminsRes.error || 'Could not verify single-admin uniqueness.' };
-  }
-  if (adminsRes.rows.length > 1 && adminsRes.rows[0]?.id !== user.id) {
-    await querySupabaseRest(env, `nexus_users?id=eq.${encodeURIComponent(user.id)}`, { method: 'DELETE' });
+  // SUPABASE_REST: Single-transaction PL/pgSQL RPC (007_atomic_claim_admin_login_lock_and_checksums.sql)
+  const rpcRes = await querySupabaseRest<{
+    claimed: boolean;
+    conflict: boolean;
+    admin_already_exists: boolean;
+    reason: string;
+  }>(env, 'rpc/nexus_claim_admin_bootstrap', {
+    method: 'POST',
+    body: {
+      p_user_id: user.id,
+      p_email: cleanEmail,
+      p_display_name: user.displayName,
+      p_password_hash: user.passwordHash,
+      p_created_at: user.createdAt,
+      p_now: nowTs,
+    },
+  });
+  if (!rpcRes.ok || !rpcRes.rows[0]) {
     return {
       ok: false,
-      error: 'Administrator bootstrap is unavailable or already completed.',
-      conflict: true,
-      adminAlreadyExists: true,
+      error: sanitizeDbError(rpcRes.error || 'Could not execute atomic admin bootstrap.'),
     };
   }
-  await upsertEdgeGlobalState(env, 'admin_bootstrap_lock', {
-    locked: true,
-    claimedAt: Date.now(),
-    adminUserId: user.id,
-  });
+  const rpcRow = rpcRes.rows[0];
+  if (!rpcRow.claimed) {
+    return {
+      ok: false,
+      error: rpcRow.reason || 'Administrator bootstrap is unavailable or already completed.',
+      conflict: Boolean(rpcRow.conflict),
+      adminAlreadyExists: Boolean(rpcRow.admin_already_exists),
+    };
+  }
   return { ok: true };
 }
 
@@ -1420,62 +1457,9 @@ export async function consumeEdgeRateLimit(
   if (provider === 'NEON_HTTP') {
     const res = await queryNeonHttpSql<{ allowed: boolean; timestamps: number[] }>(
       env,
-      `WITH prev AS (
-         SELECT timestamps
-         FROM nexus_rate_limits
-         WHERE bucket_key = $1
-       ),
-       filtered AS (
-         SELECT COALESCE(
-           (
-             SELECT jsonb_agg(elem::bigint)
-             FROM prev, jsonb_array_elements_text(
-               CASE WHEN jsonb_typeof(prev.timestamps) = 'array' THEN prev.timestamps ELSE '[]'::jsonb END
-             ) AS elem
-             WHERE elem::bigint > $3::bigint
-           ),
-           '[]'::jsonb
-         ) AS recent
-       ),
-       decision AS (
-         SELECT
-           recent,
-           (jsonb_array_length(recent) < $4::int) AS was_allowed
-         FROM filtered
-       ),
-       upserted AS (
-         INSERT INTO nexus_rate_limits (bucket_key, timestamps, locked_until, failures, updated_at)
-         SELECT
-           $1,
-           CASE WHEN decision.was_allowed THEN (decision.recent || jsonb_build_array($2::bigint)) ELSE decision.recent END,
-           0,
-           0,
-           NOW()
-         FROM decision
-         ON CONFLICT (bucket_key) DO UPDATE SET
-           timestamps = CASE
-             WHEN jsonb_array_length(COALESCE((
-               SELECT jsonb_agg(elem::bigint)
-               FROM jsonb_array_elements_text(
-                 CASE WHEN jsonb_typeof(nexus_rate_limits.timestamps) = 'array' THEN nexus_rate_limits.timestamps ELSE '[]'::jsonb END
-               ) AS elem
-               WHERE elem::bigint > $3::bigint
-             ), '[]'::jsonb)) < $4::int
-             THEN COALESCE((
-               SELECT jsonb_agg(elem::bigint)
-               FROM jsonb_array_elements_text(
-                 CASE WHEN jsonb_typeof(nexus_rate_limits.timestamps) = 'array' THEN nexus_rate_limits.timestamps ELSE '[]'::jsonb END
-               ) AS elem
-               WHERE elem::bigint > $3::bigint
-             ), '[]'::jsonb) || jsonb_build_array($2::bigint)
-             ELSE nexus_rate_limits.timestamps
-           END,
-           updated_at = NOW()
-         RETURNING timestamps
-       )
-       SELECT decision.was_allowed AS allowed, upserted.timestamps AS timestamps
-       FROM decision, upserted`,
-      [bucketKey, now, cutoff, maxRequests]
+      `SELECT allowed, timestamps
+       FROM nexus_consume_rate_limit($1::text, $2::bigint, $3::bigint, $4::int)`,
+      [bucketKey, now, windowMs, maxRequests]
     );
     if (!res.ok || !res.rows[0]) {
       return { allowed: false, retryAfterSec: 30, remaining: 0, dbError: true };
@@ -1557,7 +1541,6 @@ export async function recordEdgeLoginFailure(
   let locked = false;
   let retryAfterSec = 0;
   let maxFailures = 0;
-  const cutoff = now - windowMs;
   const provider = getEdgeDbProvider(env);
 
   for (const key of keys) {
@@ -1565,48 +1548,9 @@ export async function recordEdgeLoginFailure(
     if (provider === 'NEON_HTTP') {
       const res = await queryNeonHttpSql<{ locked_until: number | string; failures: number | string }>(
         env,
-        `WITH prev_lock AS (
-           SELECT timestamps, locked_until
-           FROM nexus_rate_limits
-           WHERE bucket_key = $1
-         ),
-         computed AS (
-           SELECT
-             COALESCE((
-               SELECT jsonb_agg(elem::bigint)
-               FROM prev_lock, jsonb_array_elements_text(
-                 CASE WHEN jsonb_typeof(prev_lock.timestamps) = 'array' THEN prev_lock.timestamps ELSE '[]'::jsonb END
-               ) AS elem
-               WHERE elem::bigint > $3::bigint
-             ), '[]'::jsonb) || jsonb_build_array($2::bigint) AS next_ts,
-             COALESCE((SELECT locked_until FROM prev_lock), 0) AS prev_locked_until
-         ),
-         upserted AS (
-           INSERT INTO nexus_rate_limits (bucket_key, timestamps, locked_until, failures, updated_at)
-           SELECT
-             $1,
-             computed.next_ts,
-             CASE
-               WHEN jsonb_array_length(computed.next_ts) >= $4::int
-               THEN GREATEST(computed.prev_locked_until, $2::bigint + $5::bigint)
-               ELSE computed.prev_locked_until
-             END,
-             jsonb_array_length(computed.next_ts),
-             NOW()
-           FROM computed
-           ON CONFLICT (bucket_key) DO UPDATE SET
-             timestamps = EXCLUDED.timestamps,
-             locked_until = CASE
-               WHEN jsonb_array_length(EXCLUDED.timestamps) >= $4::int
-               THEN GREATEST(nexus_rate_limits.locked_until, $2::bigint + $5::bigint)
-               ELSE nexus_rate_limits.locked_until
-             END,
-             failures = EXCLUDED.failures,
-             updated_at = NOW()
-           RETURNING locked_until, failures
-         )
-         SELECT locked_until, failures FROM upserted`,
-        [bucketKey, now, cutoff, maxAttempts, lockoutMs]
+        `SELECT locked_until, failures
+         FROM nexus_record_login_failure($1::text, $2::bigint, $3::bigint, $4::int, $5::bigint)`,
+        [bucketKey, now, windowMs, maxAttempts, lockoutMs]
       );
       if (!res.ok || !res.rows[0]) {
         return { locked: true, retryAfterSec: 30, failures: maxAttempts, dbError: true };
@@ -1622,30 +1566,31 @@ export async function recordEdgeLoginFailure(
       continue;
     }
 
-    const bucketRes = await readRateLimitBucket(env, bucketKey);
-    if (!bucketRes.ok) {
+    // Atomic FOR UPDATE RPC on Supabase PostgREST (007_atomic_claim_admin_login_lock_and_checksums.sql)
+    const rpcRes = await querySupabaseRest<{ locked_until: number | string; failures: number | string }>(
+      env,
+      'rpc/nexus_record_login_failure',
+      {
+        method: 'POST',
+        body: {
+          p_bucket_key: bucketKey,
+          p_now: now,
+          p_window_ms: windowMs,
+          p_max_attempts: maxAttempts,
+          p_lockout_ms: lockoutMs,
+        },
+      }
+    );
+    if (!rpcRes.ok || !rpcRes.rows[0]) {
       return { locked: true, retryAfterSec: 30, failures: maxAttempts, dbError: true };
     }
-    const bucket = bucketRes.row;
-    const recent = Array.isArray(bucket?.timestamps)
-      ? bucket.timestamps.filter((t) => typeof t === 'number' && t > cutoff)
-      : [];
-    recent.push(now);
-    let lockedUntil = Number(bucket?.locked_until || 0);
-    if (recent.length >= maxAttempts) {
-      lockedUntil = Math.max(lockedUntil, now + lockoutMs);
+    const rpcRow = rpcRes.rows[0];
+    const failCount = Number(rpcRow.failures) || 1;
+    const lockedUntil = Number(rpcRow.locked_until) || 0;
+    maxFailures = Math.max(maxFailures, failCount);
+    if (lockedUntil > now) {
       locked = true;
       retryAfterSec = Math.max(retryAfterSec, Math.ceil((lockedUntil - now) / 1000));
-    }
-    maxFailures = Math.max(maxFailures, recent.length);
-    const writeRes = await writeRateLimitBucket(env, {
-      bucket_key: bucketKey,
-      timestamps: recent.slice(-20),
-      locked_until: lockedUntil,
-      failures: recent.length,
-    });
-    if (!writeRes.ok) {
-      return { locked: true, retryAfterSec: 30, failures: maxAttempts, dbError: true };
     }
   }
 

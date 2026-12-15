@@ -305,19 +305,63 @@ export function clearSessionCookie(res: Response): void {
   appendSetCookieHeader(res, cookieStr);
 }
 
+function isLocalHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1';
+}
+
+function isLocalHostAllowedForRequest(req: Request): boolean {
+  if (process.env.NODE_ENV !== 'production') return true;
+  if (process.env.CORS_ALLOW_LOCALHOST?.trim().toLowerCase() === 'true') return true;
+  const reqHost = (req.headers['x-forwarded-host'] || req.headers.host || '')
+    .toString()
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (reqHost.startsWith('localhost:') || reqHost === 'localhost' || reqHost.startsWith('127.0.0.1:') || reqHost === '127.0.0.1') {
+    return true;
+  }
+  const configuredAppUrl = process.env.APP_URL?.trim();
+  if (configuredAppUrl) {
+    try {
+      if (isLocalHostname(new URL(configuredAppUrl).hostname)) return true;
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+  return false;
+}
+
 export function getAllowedRequestHosts(req: Request): Set<string> {
   const reqHost = (req.headers['x-forwarded-host'] || req.headers.host || '')
     .toString()
     .split(',')[0]
-    .trim();
+    .trim()
+    .toLowerCase();
   const configuredAppUrl = process.env.APP_URL?.trim();
-  const allowedHosts = new Set<string>(['localhost:3000', '127.0.0.1:3000']);
+  const allowedHosts = new Set<string>();
+  if (isLocalHostAllowedForRequest(req)) {
+    allowedHosts.add('localhost:3000');
+    allowedHosts.add('127.0.0.1:3000');
+  }
   if (reqHost) allowedHosts.add(reqHost);
   if (configuredAppUrl) {
     try {
-      allowedHosts.add(new URL(configuredAppUrl).host);
+      allowedHosts.add(new URL(configuredAppUrl).host.toLowerCase());
     } catch {
       // ignore invalid APP_URL
+    }
+  }
+  const extraOrigins = process.env.ALLOWED_ORIGINS?.trim();
+  if (extraOrigins) {
+    for (const entry of extraOrigins.split(',')) {
+      const cleaned = entry.trim().toLowerCase();
+      if (!cleaned) continue;
+      try {
+        allowedHosts.add(new URL(cleaned).host.toLowerCase());
+      } catch {
+        allowedHosts.add(cleaned);
+      }
     }
   }
   return allowedHosts;
@@ -329,12 +373,13 @@ export function verifyCookieMutationCsrf(req: Request): { ok: boolean; reason?: 
     return { ok: false, reason: 'Missing X-Requested-With anti-CSRF header' };
   }
   const allowedHosts = getAllowedRequestHosts(req);
+  const allowLocalDev = isLocalHostAllowedForRequest(req);
   const origin = req.headers.origin;
   if (typeof origin === 'string' && origin.trim()) {
     try {
       const originUrl = new URL(origin);
-      const isLocal = originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1';
-      if (!allowedHosts.has(originUrl.host) && !isLocal) {
+      const isLocal = isLocalHostname(originUrl.hostname);
+      if (!allowedHosts.has(originUrl.host.toLowerCase()) && !(isLocal && allowLocalDev)) {
         return { ok: false, reason: 'Origin mismatch against server host' };
       }
       return { ok: true };
@@ -346,8 +391,8 @@ export function verifyCookieMutationCsrf(req: Request): { ok: boolean; reason?: 
   if (typeof referer === 'string' && referer.trim()) {
     try {
       const refUrl = new URL(referer);
-      const isLocal = refUrl.hostname === 'localhost' || refUrl.hostname === '127.0.0.1';
-      if (!allowedHosts.has(refUrl.host) && !isLocal) {
+      const isLocal = isLocalHostname(refUrl.hostname);
+      if (!allowedHosts.has(refUrl.host.toLowerCase()) && !(isLocal && allowLocalDev)) {
         return { ok: false, reason: 'Referer host mismatch against server host' };
       }
       return { ok: true };
@@ -474,10 +519,11 @@ export function corsAllowlistMiddleware(req: Request, res: Response, next: NextF
   }
 
   const allowedHosts = getAllowedRequestHosts(req);
-  const isLocalDev = originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1';
-  const isSameHost = allowedHosts.has(originUrl.host);
+  const allowLocalDev = isLocalHostAllowedForRequest(req);
+  const isLocalDev = isLocalHostname(originUrl.hostname);
+  const isSameHost = allowedHosts.has(originUrl.host.toLowerCase());
 
-  if (isSameHost || isLocalDev) {
+  if (isSameHost || (isLocalDev && allowLocalDev)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Vary', 'Origin');

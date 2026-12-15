@@ -22,7 +22,11 @@ import {
   getExecutionReadinessStatus,
   globalLiveExecutionStateMachine,
 } from './server/exchangeExecutionService';
-import { formatGeminiErrorVi, getGeminiCircuitStatus } from './server/geminiHelper';
+import {
+  formatGeminiErrorVi,
+  getGeminiCircuitStatus,
+  getServerGeminiRegistrySnapshot,
+} from './server/geminiHelper';
 import { evaluateSystemHealthState } from './server/healthMonitorService';
 import {
   getAllLiveTicks,
@@ -772,6 +776,19 @@ async function startServer() {
             body.maxTotalExposureRatio !== undefined
               ? Number(body.maxTotalExposureRatio)
               : undefined,
+          maxWeeklyDrawdownPct:
+            body.maxWeeklyDrawdownPct !== undefined
+              ? Number(body.maxWeeklyDrawdownPct)
+              : undefined,
+          maxLeverage: body.maxLeverage !== undefined ? Number(body.maxLeverage) : undefined,
+          maxOpenPositions:
+            body.maxOpenPositions !== undefined ? Number(body.maxOpenPositions) : undefined,
+          maxCorrelatedExposureRatio:
+            body.maxCorrelatedExposureRatio !== undefined
+              ? Number(body.maxCorrelatedExposureRatio)
+              : undefined,
+          maxConsecutiveLosses:
+            body.maxConsecutiveLosses !== undefined ? Number(body.maxConsecutiveLosses) : undefined,
         });
         appendAuditLog({
           actorUserId: userId,
@@ -963,6 +980,10 @@ async function startServer() {
               currentOpenExposureUsd: dailyRisk.openExposureUsd,
               dailyRealizedLossPct: dailyRisk.dailyLossPct,
               portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+              weeklyDrawdownPct: dailyRisk.weeklyDrawdownPct,
+              openPositionsCount: dailyRisk.openPositionsCount,
+              correlatedExposureUsd: dailyRisk.openExposureBySymbolUsd[symbol] ?? 0,
+              consecutiveLosses: dailyRisk.consecutiveLosses,
               userRiskSettings,
               dataQualityStatus: marketQuality.status,
               isIntegrityVerified: marketQuality.isIntegrityVerified,
@@ -988,11 +1009,20 @@ async function startServer() {
           details: `state=${record.state}${record.failureReason ? ` · ${record.failureReason}` : ''}`,
         });
 
-        const httpStatus = record.state === 'REJECTED' ? 403 : record.state === 'FAILED' ? 423 : 200;
+        const isNotImplemented =
+          record.state === 'REJECTED' &&
+          Boolean(record.failureReason?.includes('LIVE EXECUTION NOT IMPLEMENTED'));
+        const httpStatus = isNotImplemented
+          ? 501
+          : record.state === 'REJECTED'
+          ? 403
+          : record.state === 'FAILED'
+          ? 423
+          : 200;
         res.status(httpStatus).json({ record, preview });
-      } catch (err) {
+      } catch {
         res.status(500).json({
-          error: err instanceof Error ? err.message : 'Guarded execution lifecycle submission failed.',
+          error: 'Guarded execution lifecycle submission failed.',
         });
       }
     }
@@ -1074,6 +1104,10 @@ async function startServer() {
               currentOpenExposureUsd: dailyRisk.openExposureUsd,
               dailyRealizedLossPct: dailyRisk.dailyLossPct,
               portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+              weeklyDrawdownPct: dailyRisk.weeklyDrawdownPct,
+              openPositionsCount: dailyRisk.openPositionsCount,
+              correlatedExposureUsd: dailyRisk.openExposureBySymbolUsd[symbol] ?? 0,
+              consecutiveLosses: dailyRisk.consecutiveLosses,
               userRiskSettings,
               dataQualityStatus: marketQuality.status,
               isIntegrityVerified: marketQuality.isIntegrityVerified,
@@ -1140,6 +1174,7 @@ async function startServer() {
           process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
         ),
         aiCircuit,
+        aiModelRegistry: getServerGeminiRegistrySnapshot(),
         restCircuitBreakers: getExchangeRestResilienceSnapshot(),
         sourcesHealth: rawSources,
         storage,
@@ -2746,6 +2781,10 @@ async function startServer() {
               currentOpenExposureUsd: dailyRisk.openExposureUsd,
               dailyRealizedLossPct: dailyRisk.dailyLossPct,
               portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+              weeklyDrawdownPct: dailyRisk.weeklyDrawdownPct,
+              openPositionsCount: dailyRisk.openPositionsCount,
+              correlatedExposureUsd: dailyRisk.openExposureBySymbolUsd[symbol] ?? 0,
+              consecutiveLosses: dailyRisk.consecutiveLosses,
               userRiskSettings,
               dataQualityStatus: effectiveDataQualityStatus,
               isIntegrityVerified: effectiveIntegrityVerified,

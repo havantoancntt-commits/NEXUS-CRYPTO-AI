@@ -1,4 +1,8 @@
 import { CalibratedDecisionGateResult } from '../src/engine/types';
+import {
+  recordSharedGeminiModelOutcome,
+  updateSharedGeminiRegistryConfig,
+} from '../src/engine/geminiRegistry';
 import { formatGeminiErrorVi, getDecisionsGeminiClient } from './geminiHelper';
 
 const TRAP_RISK_RUBRIC = [
@@ -13,6 +17,7 @@ export async function evaluateCalibratedDecisionGate(
 ): Promise<CalibratedDecisionGateResult> {
   const evaluatedAt = Date.now();
   const decisionsAi = getDecisionsGeminiClient();
+  updateSharedGeminiRegistryConfig(Boolean(decisionsAi));
 
   if (!decisionsAi) {
     return {
@@ -81,11 +86,18 @@ export async function evaluateCalibratedDecisionGate(
 
     const answers = result.answers;
     if (!answers) {
+      const latencyMs = Date.now() - started;
+      recordSharedGeminiModelOutcome({
+        model: 'gemini-decision-1',
+        ok: false,
+        latencyMs,
+        error: 'Decisions API returned empty answers (safety or feedback filter)',
+      });
       return {
         available: false,
         model: 'gemini-decision-1',
         evaluatedAt,
-        latencyMs: Date.now() - started,
+        latencyMs,
         reason: 'Decisions API không trả về kết quả đánh giá (prompt_feedback hoặc safety filter).',
         tradeViabilityProbPct: null,
         tradeViabilityConfidencePct: null,
@@ -95,6 +107,13 @@ export async function evaluateCalibratedDecisionGate(
         executionPostureConfidencePct: null,
       };
     }
+
+    const latencyMs = Date.now() - started;
+    recordSharedGeminiModelOutcome({
+      model: 'gemini-decision-1',
+      ok: true,
+      latencyMs,
+    });
 
     const viability = answers.trade_viability;
     const regime = answers.macro_regime;
@@ -120,7 +139,7 @@ export async function evaluateCalibratedDecisionGate(
       available: true,
       model: 'gemini-decision-1',
       evaluatedAt,
-      latencyMs: Date.now() - started,
+      latencyMs,
       tradeViabilityProbPct:
         viability?.type === 'noul' ? Number((viability.noul * 100).toFixed(1)) : null,
       tradeViabilityConfidencePct:
@@ -138,11 +157,18 @@ export async function evaluateCalibratedDecisionGate(
       zeroOutputTokensVerified: true,
     };
   } catch (err) {
+    const latencyMs = Date.now() - started;
+    recordSharedGeminiModelOutcome({
+      model: 'gemini-decision-1',
+      ok: false,
+      latencyMs,
+      error: err,
+    });
     return {
       available: false,
       model: 'gemini-decision-1',
       evaluatedAt,
-      latencyMs: Date.now() - started,
+      latencyMs,
       reason: formatGeminiErrorVi(err),
       tradeViabilityProbPct: null,
       tradeViabilityConfidencePct: null,

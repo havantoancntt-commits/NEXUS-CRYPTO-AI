@@ -19,6 +19,10 @@ export interface ExecutionPreviewRequest {
   currentOpenExposureUsd: number;
   dailyRealizedLossPct: number;
   portfolioDrawdownPct?: number;
+  weeklyDrawdownPct?: number;
+  openPositionsCount?: number;
+  correlatedExposureUsd?: number;
+  consecutiveLosses?: number;
   userRiskSettings?: UserRiskSettings;
   dataQualityStatus?: 'FRESH' | 'LIVE' | 'STALE' | 'ERROR';
   isIntegrityVerified?: boolean;
@@ -514,6 +518,34 @@ export function evaluateExecutionPreview(
     req.userRiskSettings?.maxPortfolioDrawdownPct ?? killSwitch.maxPortfolioDrawdownPct
   );
   const maxRiskPerTradePct = req.userRiskSettings?.maxRiskPerTradePct ?? 5.0;
+  const maxWeeklyDrawdownPct = req.userRiskSettings?.maxWeeklyDrawdownPct ?? 25.0;
+  const maxLeverageCap = req.userRiskSettings?.maxLeverage ?? 50;
+  const maxOpenPositionsCap = req.userRiskSettings?.maxOpenPositions ?? 12;
+  const maxCorrelatedExposureRatio =
+    req.userRiskSettings?.maxCorrelatedExposureRatio ?? Math.max(maxExposureRatio, 2.5);
+  const maxConsecutiveLossesCap = req.userRiskSettings?.maxConsecutiveLosses ?? 10;
+
+  const paramsFiniteValid =
+    Number.isFinite(req.entryPrice) &&
+    req.entryPrice > 0 &&
+    Number.isFinite(req.stopLoss) &&
+    req.stopLoss > 0 &&
+    Number.isFinite(req.takeProfit) &&
+    req.takeProfit > 0 &&
+    Number.isFinite(req.marginUsd) &&
+    req.marginUsd > 0 &&
+    Number.isFinite(req.leverage) &&
+    req.leverage >= 1 &&
+    Number.isFinite(req.accountEquityUsd) &&
+    req.accountEquityUsd > 0;
+
+  checks.push({
+    name: 'Order Parameter Validity',
+    passed: paramsFiniteValid,
+    detail: paramsFiniteValid
+      ? `Finite order parameters (${req.symbol} ${req.side} ${req.leverage}x)`
+      : 'Rejected malformed, non-finite, or non-positive order parameters',
+  });
 
   checks.push({
     name: 'Global Emergency Kill Switch',
@@ -563,20 +595,33 @@ export function evaluateExecutionPreview(
     });
   }
 
-  const equity = Math.max(1, req.accountEquityUsd);
-  const notionalUsd = req.marginUsd * req.leverage;
-  const stopDistPct = Math.abs(req.entryPrice - req.stopLoss) / req.entryPrice;
-  const rewardDistPct = Math.abs(req.takeProfit - req.entryPrice) / req.entryPrice;
+  const safeEntry = Number.isFinite(req.entryPrice) && req.entryPrice > 0 ? req.entryPrice : 1;
+  const safeStop = Number.isFinite(req.stopLoss) && req.stopLoss > 0 ? req.stopLoss : safeEntry;
+  const safeTp = Number.isFinite(req.takeProfit) && req.takeProfit > 0 ? req.takeProfit : safeEntry;
+  const safeMargin = Number.isFinite(req.marginUsd) && req.marginUsd > 0 ? req.marginUsd : 0;
+  const safeLev = Number.isFinite(req.leverage) && req.leverage >= 1 ? req.leverage : 1;
+
+  const equity = Math.max(1, Number.isFinite(req.accountEquityUsd) ? req.accountEquityUsd : 1);
+  const notionalUsd = safeMargin * safeLev;
+  const stopDistPct = Math.abs(safeEntry - safeStop) / safeEntry;
+  const rewardDistPct = Math.abs(safeTp - safeEntry) / safeEntry;
   const riskUsd = notionalUsd * stopDistPct;
   const riskPctOfEquity = (riskUsd / equity) * 100;
   const rewardToRisk = stopDistPct > 0 ? rewardDistPct / stopDistPct : 0;
-  const projectedExposureRatio = (req.currentOpenExposureUsd + notionalUsd) / equity;
+  const openExp = Number.isFinite(req.currentOpenExposureUsd) ? Math.max(0, req.currentOpenExposureUsd) : 0;
+  const projectedExposureRatio = (openExp + notionalUsd) / equity;
   const currentDrawdownPct = Math.max(0, req.portfolioDrawdownPct ?? 0);
+  const currentWeeklyDrawdownPct = Math.max(0, req.weeklyDrawdownPct ?? 0);
+  const openPositionsCount = Math.max(0, req.openPositionsCount ?? 0);
+  const correlatedExposureUsd = Math.max(0, req.correlatedExposureUsd ?? 0);
+  const projectedCorrelatedRatio = (correlatedExposureUsd + notionalUsd) / equity;
+  const consecutiveLosses = Math.max(0, req.consecutiveLosses ?? 0);
 
   const slValid =
-    req.side === 'LONG'
+    paramsFiniteValid &&
+    (req.side === 'LONG'
       ? req.stopLoss < req.entryPrice && req.takeProfit > req.entryPrice
-      : req.stopLoss > req.entryPrice && req.takeProfit < req.entryPrice;
+      : req.stopLoss > req.entryPrice && req.takeProfit < req.entryPrice);
 
   checks.push({
     name: 'Stop-Loss & Take-Profit Geometry',
@@ -586,11 +631,32 @@ export function evaluateExecutionPreview(
       : 'Stop-Loss and Take-Profit must lie on opposite valid sides of entry price',
   });
 
+  const leverageOk = safeLev <= maxLeverageCap;
+  checks.push({
+    name: 'Leverage Cap Guard',
+    passed: leverageOk,
+    detail: `Requested leverage ${safeLev}x vs limit ${maxLeverageCap}x`,
+  });
+
+  const maxPositionsOk = openPositionsCount < maxOpenPositionsCap;
+  checks.push({
+    name: 'Max Open Positions Guard',
+    passed: maxPositionsOk,
+    detail: `Current open positions ${openPositionsCount} vs cap ${maxOpenPositionsCap}`,
+  });
+
   const exposureOk = projectedExposureRatio <= maxExposureRatio;
   checks.push({
     name: 'Portfolio Exposure Ceiling',
     passed: exposureOk,
     detail: `Projected gross exposure ${projectedExposureRatio.toFixed(2)}x vs max ${maxExposureRatio.toFixed(2)}x`,
+  });
+
+  const correlatedExposureOk = projectedCorrelatedRatio <= maxCorrelatedExposureRatio;
+  checks.push({
+    name: 'Correlated Exposure Guard',
+    passed: correlatedExposureOk,
+    detail: `Same-symbol correlated exposure ${projectedCorrelatedRatio.toFixed(2)}x vs cap ${maxCorrelatedExposureRatio.toFixed(2)}x`,
   });
 
   const dailyLossOk = Math.abs(req.dailyRealizedLossPct) <= maxDailyLossPct;
@@ -600,11 +666,25 @@ export function evaluateExecutionPreview(
     detail: `UTC daily net loss ${Math.abs(req.dailyRealizedLossPct).toFixed(2)}% vs limit ${maxDailyLossPct.toFixed(2)}%`,
   });
 
+  const weeklyDrawdownOk = currentWeeklyDrawdownPct <= maxWeeklyDrawdownPct;
+  checks.push({
+    name: 'Weekly Drawdown Guard',
+    passed: weeklyDrawdownOk,
+    detail: `7-day rolling drawdown ${currentWeeklyDrawdownPct.toFixed(2)}% vs limit ${maxWeeklyDrawdownPct.toFixed(2)}%`,
+  });
+
   const drawdownOk = currentDrawdownPct <= maxDrawdownPct;
   checks.push({
     name: 'Portfolio Drawdown Guard',
     passed: drawdownOk,
     detail: `Portfolio peak-to-trough drawdown ${currentDrawdownPct.toFixed(2)}% vs limit ${maxDrawdownPct.toFixed(2)}%`,
+  });
+
+  const cooldownOk = consecutiveLosses < maxConsecutiveLossesCap;
+  checks.push({
+    name: 'Consecutive Loss Cooldown Guard',
+    passed: cooldownOk,
+    detail: `Recent losing streak ${consecutiveLosses} vs cooldown threshold ${maxConsecutiveLossesCap}`,
   });
 
   const riskCapOk = riskPctOfEquity <= maxRiskPerTradePct;
@@ -623,7 +703,7 @@ export function evaluateExecutionPreview(
         ? 'https://api-testnet.bybit.com/v5/order/create'
         : 'https://www.okx.com/api/v5/trade/order (simulated-trading)';
 
-  const quantity = Number((notionalUsd / req.entryPrice).toFixed(6));
+  const quantity = Number((notionalUsd / safeEntry).toFixed(6));
   const canonicalPayload = JSON.stringify({
     u: req.userId,
     ex: req.exchange,

@@ -1,0 +1,3 @@
+DROP FUNCTION IF EXISTS nexus_claim_admin_bootstrap(TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, BIGINT);
+DROP FUNCTION IF EXISTS nexus_record_login_failure(TEXT, BIGINT, BIGINT, INTEGER, BIGINT);
+ALTER TABLE schema_migrations DROP COLUMN IF EXISTS checksum;

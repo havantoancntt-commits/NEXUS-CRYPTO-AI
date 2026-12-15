@@ -63,6 +63,11 @@ export const DEFAULT_USER_RISK_SETTINGS: UserRiskSettings = {
   maxDailyLossPct: 5.0,
   maxPortfolioDrawdownPct: 15.0,
   maxTotalExposureRatio: 3.0,
+  maxWeeklyDrawdownPct: 12.0,
+  maxLeverage: 25,
+  maxOpenPositions: 25,
+  maxCorrelatedExposureRatio: 3.0,
+  maxConsecutiveLosses: 5,
   timezone: 'UTC',
 };
 
@@ -76,6 +81,10 @@ export interface UserDailyRiskSnapshot {
   dailyNetPnlUsd: number;
   dailyLossPct: number;
   portfolioDrawdownPct: number;
+  weeklyDrawdownPct: number;
+  openPositionsCount: number;
+  consecutiveLosses: number;
+  openExposureBySymbolUsd: Record<string, number>;
 }
 
 export interface UserWorkspace {
@@ -157,6 +166,27 @@ function sanitizeUserRiskSettings(
       0.5,
       20,
       fallback.maxTotalExposureRatio
+    ),
+    maxWeeklyDrawdownPct: clampNum(
+      raw?.maxWeeklyDrawdownPct,
+      1,
+      50,
+      fallback.maxWeeklyDrawdownPct ?? 12.0
+    ),
+    maxLeverage: Math.round(
+      clampNum(raw?.maxLeverage, 1, 50, fallback.maxLeverage ?? 25)
+    ),
+    maxOpenPositions: Math.round(
+      clampNum(raw?.maxOpenPositions, 1, 50, fallback.maxOpenPositions ?? 25)
+    ),
+    maxCorrelatedExposureRatio: clampNum(
+      raw?.maxCorrelatedExposureRatio,
+      0.25,
+      10,
+      fallback.maxCorrelatedExposureRatio ?? 3.0
+    ),
+    maxConsecutiveLosses: Math.round(
+      clampNum(raw?.maxConsecutiveLosses, 1, 20, fallback.maxConsecutiveLosses ?? 5)
     ),
     timezone: 'UTC',
     updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : fallback.updatedAt,
@@ -1272,6 +1302,23 @@ export function computeUserDailyRiskSnapshot(
     (ws.paperAccount?.balanceUsd || 0) + openMarginUsd + openUnrealizedPnlUsd
   );
 
+  const openExposureBySymbolUsd: Record<string, number> = {};
+  for (const o of openOrders) {
+    const sym = String(o.symbol || '').toUpperCase();
+    if (!sym) continue;
+    openExposureBySymbolUsd[sym] = Number(
+      ((openExposureBySymbolUsd[sym] || 0) + o.remainingQuantity * (o.markPrice || o.entryPrice)).toFixed(2)
+    );
+  }
+  const portfolioPositions = Array.isArray(ws.portfolio) ? ws.portfolio : [];
+  for (const pos of portfolioPositions) {
+    const sym = String(pos.symbol || '').toUpperCase();
+    if (!sym || !Number.isFinite(pos.quantity) || !Number.isFinite(pos.entryPrice)) continue;
+    openExposureBySymbolUsd[sym] = Number(
+      ((openExposureBySymbolUsd[sym] || 0) + pos.quantity * pos.entryPrice).toFixed(2)
+    );
+  }
+
   // Compute historical peak equity from sequential closed trades to measure portfolio drawdown accurately
   let runningEquity = initialBal;
   let peakEquity = initialBal;
@@ -1283,6 +1330,26 @@ export function computeUserDailyRiskSnapshot(
     if (runningEquity > peakEquity) peakEquity = runningEquity;
   }
   peakEquity = Math.max(peakEquity, totalEquity);
+
+  const weekStart = nowMs - 7 * 86_400_000;
+  let weeklyRealizedPnlUsd = 0;
+  for (const ord of chronologicalClosed) {
+    if ((ord.closedAt ?? 0) >= weekStart) {
+      weeklyRealizedPnlUsd += ord.realizedPnlUsd;
+    }
+  }
+  const weeklyNetPnlUsd = weeklyRealizedPnlUsd + openUnrealizedPnlUsd;
+  const weeklyDrawdownPct =
+    weeklyNetPnlUsd < 0 ? (Math.abs(weeklyNetPnlUsd) / Math.max(100, totalEquity)) * 100 : 0;
+
+  let consecutiveLosses = 0;
+  for (let i = chronologicalClosed.length - 1; i >= 0; i--) {
+    if (chronologicalClosed[i].realizedPnlUsd < 0) {
+      consecutiveLosses += 1;
+    } else {
+      break;
+    }
+  }
 
   const dailyNetPnlUsd = dailyRealizedPnlUsd + openUnrealizedPnlUsd;
   const dailyLossPct =
@@ -1300,6 +1367,10 @@ export function computeUserDailyRiskSnapshot(
     dailyNetPnlUsd: Number(dailyNetPnlUsd.toFixed(2)),
     dailyLossPct: Number(dailyLossPct.toFixed(2)),
     portfolioDrawdownPct: Number(portfolioDrawdownPct.toFixed(2)),
+    weeklyDrawdownPct: Number(weeklyDrawdownPct.toFixed(2)),
+    openPositionsCount: openOrders.length + portfolioPositions.length,
+    consecutiveLosses,
+    openExposureBySymbolUsd,
   };
 }
 

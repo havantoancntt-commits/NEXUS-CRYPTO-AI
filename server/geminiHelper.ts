@@ -5,6 +5,12 @@ import {
   ThinkingLevel,
 } from '@google/genai';
 import { GroundingCitation } from '../src/engine/types';
+import {
+  GeminiModelRegistrySnapshot,
+  getSharedGeminiRegistrySnapshot,
+  recordSharedGeminiModelOutcome,
+  updateSharedGeminiRegistryConfig,
+} from '../src/engine/geminiRegistry';
 
 export const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
@@ -32,6 +38,12 @@ export function getGeminiCircuitStatus() {
     totalFailures: geminiTotalFailures,
     lastErrorAt: geminiLastErrorAt,
   };
+}
+
+export function getServerGeminiRegistrySnapshot(): GeminiModelRegistrySnapshot {
+  const apiKey = process.env.GEMINI_API_KEY;
+  const configured = Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY' && apiKey.trim().length >= 10);
+  return updateSharedGeminiRegistryConfig(configured);
 }
 
 function recordGeminiSuccess() {
@@ -235,6 +247,7 @@ export async function generateContentWithRetryFallback(
           }
         : undefined;
 
+    const attemptStarted = Date.now();
     try {
       const response = await withPromiseTimeout(
         ai.models.generateContent({
@@ -245,6 +258,11 @@ export async function generateContentWithRetryFallback(
         timeoutMs,
         `Gemini(${attempt.model})`
       );
+      recordSharedGeminiModelOutcome({
+        model: attempt.model,
+        ok: true,
+        latencyMs: Date.now() - attemptStarted,
+      });
       recordGeminiSuccess();
       return {
         response,
@@ -253,6 +271,12 @@ export async function generateContentWithRetryFallback(
       };
     } catch (err) {
       lastError = err;
+      recordSharedGeminiModelOutcome({
+        model: attempt.model,
+        ok: false,
+        latencyMs: Date.now() - attemptStarted,
+        error: err,
+      });
       if (!isTransientGeminiError(err) || i === attempts.length - 1) {
         recordGeminiFailure();
         throw err;
@@ -303,6 +327,7 @@ export async function generateContentStreamWithRetryFallback(
         : undefined;
 
     let fullText = '';
+    const streamStarted = Date.now();
     try {
       const consumeStream = async () => {
         const stream = await ai.models.generateContentStream({
@@ -323,6 +348,11 @@ export async function generateContentStreamWithRetryFallback(
       if (!fullText.trim()) {
         throw new Error('Empty stream payload returned from Gemini');
       }
+      recordSharedGeminiModelOutcome({
+        model: attempt.model,
+        ok: true,
+        latencyMs: Date.now() - streamStarted,
+      });
       recordGeminiSuccess();
       return {
         fullText,
@@ -331,6 +361,12 @@ export async function generateContentStreamWithRetryFallback(
       };
     } catch (err) {
       lastError = err;
+      recordSharedGeminiModelOutcome({
+        model: attempt.model,
+        ok: false,
+        latencyMs: Date.now() - streamStarted,
+        error: err,
+      });
       if (fullText.length > 0 || !isTransientGeminiError(err) || i === attempts.length - 1) {
         recordGeminiFailure();
         throw err;
@@ -363,6 +399,7 @@ export async function fetchGroundedMacroContext(
     return { summary: cached.summary, sources: cached.sources };
   }
 
+  const started = Date.now();
   try {
     const response = await withPromiseTimeout(
       ai.models.generateContent({
@@ -376,6 +413,11 @@ export async function fetchGroundedMacroContext(
       12_000,
       `GoogleSearchGrounding(${key})`
     );
+    recordSharedGeminiModelOutcome({
+      model: PRIMARY_GEMINI_MODEL,
+      ok: true,
+      latencyMs: Date.now() - started,
+    });
 
     const summary = (response.text ?? '').trim() || null;
     const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
@@ -394,6 +436,12 @@ export async function fetchGroundedMacroContext(
     macroGroundingCache.set(key, { summary, sources, expiresAt: now + 300_000 });
     return { summary, sources };
   } catch (err) {
+    recordSharedGeminiModelOutcome({
+      model: PRIMARY_GEMINI_MODEL,
+      ok: false,
+      latencyMs: Date.now() - started,
+      error: err,
+    });
     console.warn(`[GeminiHelper] Google Search grounding skipped for ${key}: ${formatGeminiErrorVi(err)}`);
     return { summary: null, sources: [] };
   }

@@ -5,7 +5,7 @@
 ## 1. Prerequisites
 
 - Cloudflare account with Workers (and optional KV + Queues) enabled.
-- Managed serverless PostgreSQL database provisioned with [`db/migrations/001`–`006`](DATABASE_SETUP.md):
+- Managed serverless PostgreSQL database provisioned with [`db/migrations/001`–`007`](DATABASE_SETUP.md):
   - **Option A (Recommended)**: Neon PostgreSQL (`NEON_HTTP_SQL_ENDPOINT` + `DATABASE_URL`).
   - **Option B**: Supabase PostgreSQL (`SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`).
 - Node.js `22+`, `npm` / `bun`, and Wrangler CLI (`npx wrangler`).
@@ -21,7 +21,7 @@ npx wrangler queues create nexus-events-queue
 ```
 
 3. Uncomment the `[[kv_namespaces]]`, `[[queues.producers]]`, and `[[queues.consumers]]` sections in `wrangler.toml` and insert the generated IDs.
-4. Set `[vars]` `APP_URL` to your custom domain or `https://<worker>.workers.dev`, keeping `LIVE_TRADING_ENABLED = "false"` and `ENABLE_LIVE_EXCHANGE_EXECUTION = "false"`.
+4. Set `[vars]` `APP_URL` to your custom domain or `https://<worker>.workers.dev`, keeping `LIVE_TRADING_ENABLED = "false"` and `ENABLE_LIVE_EXCHANGE_EXECUTION = "false"`. In production, cross-origin `localhost` / `127.0.0.1` origins are rejected by default; set `ALLOWED_ORIGINS` (or `CORS_ALLOW_LOCALHOST=true` temporarily for local UI testing against staging) only if needed.
 
 ## 3. Set Encrypted Cloudflare Secrets
 

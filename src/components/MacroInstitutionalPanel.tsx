@@ -25,7 +25,16 @@ interface EtfChartRow {
   dollarVolumeB: number;
   change1dPct: number;
   price: number;
+  shareVolume: number;
   nameVi: string;
+}
+
+function formatCompactShares(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return '0';
+  if (val >= 1e9) return `${(val / 1e9).toFixed(2)}B`;
+  if (val >= 1e6) return `${(val / 1e6).toFixed(1)}M`;
+  if (val >= 1e3) return `${(val / 1e3).toFixed(1)}K`;
+  return String(Math.round(val));
 }
 
 const EtfTooltip: React.FC<{
@@ -41,11 +50,11 @@ const EtfTooltip: React.FC<{
         {row.symbol} · {td(row.nameVi)}
       </div>
       <div className="mt-1 font-mono tabular-nums text-amber-300">
-        {t('Giá:', 'Price:')} ${row.price.toFixed(2)} ({row.change1dPct >= 0 ? '+' : ''}
+        {t('Giá thứ cấp:', 'Secondary Price:')} ${row.price.toFixed(2)} ({row.change1dPct >= 0 ? '+' : ''}
         {row.change1dPct.toFixed(2)}% 1D)
       </div>
       <div className="font-mono tabular-nums text-stone-300">
-        {t('GTGD phiên:', 'Session Vol:')} ${row.dollarVolumeB.toFixed(2)}B
+        {t('GTGD thứ cấp:', 'Secondary Dollar Vol:')} ${row.dollarVolumeB.toFixed(2)}B · {formatCompactShares(row.shareVolume)} {t('cp', 'sh')}
       </div>
     </div>
   );
@@ -62,6 +71,20 @@ function renderDelta(val: number | null): React.ReactNode {
       {val.toFixed(2)}%
     </span>
   );
+}
+
+function renderYieldDelta(quote: MacroAssetQuote | null): React.ReactNode {
+  if (!quote?.available) return <span className="text-stone-500">N/A</span>;
+  if (quote.change1dBps !== null && quote.change1dBps !== undefined && Number.isFinite(quote.change1dBps)) {
+    const pos = quote.change1dBps >= 0;
+    return (
+      <span className={`font-mono tabular-nums ${pos ? 'text-rose-400' : 'text-emerald-400'}`}>
+        {pos ? '+' : ''}
+        {quote.change1dBps.toFixed(1)} bps
+      </span>
+    );
+  }
+  return renderDelta(quote.change1dPct);
 }
 
 export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = ({
@@ -119,6 +142,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
     quote: MacroAssetQuote | null;
     unitSuffix?: string;
     subText: string;
+    customDelta?: React.ReactNode;
   }> = [
     {
       key: 'dxy',
@@ -134,6 +158,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
       label: t('Lợi suất Mỹ 10Y', 'US 10Y Yield'),
       quote: macro?.us10y ?? null,
       unitSuffix: '%',
+      customDelta: renderYieldDelta(macro?.us10y ?? null),
       subText:
         macro?.treasuryAvgBillRatePct !== null && macro?.treasuryAvgBillRatePct !== undefined
           ? `${t('T-Bills TB', 'Avg T-Bills')} ${macro.treasuryAvgBillRatePct.toFixed(2)}% (US Treasury)`
@@ -157,13 +182,23 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
       nameVi: e.nameVi,
       price: e.price ?? 0,
       change1dPct: e.change1dPct ?? 0,
+      shareVolume: e.volume ?? 0,
       dollarVolumeB: Number((((e.dollarVolumeUsd ?? 0) / 1e9)).toFixed(3)),
     }));
+
+  const totalShareVol =
+    macro?.etfTotalShareVolume ??
+    (macro?.etfProxies ?? []).reduce((sum, e) => sum + (e.available && e.volume ? e.volume : 0), 0);
+
+  const primaryInflowStatus = macro?.etfNetInflows?.status ?? macro?.etfNetInflowOutflow?.status ?? 'UNAVAILABLE';
+  const primaryOutflowStatus = macro?.etfNetOutflows?.status ?? 'UNAVAILABLE';
+  const primaryAumStatus = macro?.etfAssetsUnderManagement?.status ?? 'UNAVAILABLE';
+  const etfHasQuotes = Boolean(macro && macro.etfProxies.some((e) => e.available));
 
   return (
     <section
       data-testid="macro-institutional-panel"
-      aria-label={t('Vĩ mô và Dòng vốn ETF Tổ chức', 'Macro & Institutional ETF Flows')}
+      aria-label={t('Vĩ mô và Thanh khoản Thứ cấp ETF', 'Macro & Secondary ETF Activity')}
       className="rounded-xl border border-stone-800 bg-[#12100E] p-4 sm:p-5 space-y-4 min-w-0 max-w-full overflow-hidden"
     >
       {/* Header Strip */}
@@ -172,7 +207,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
           <div className="flex items-center gap-2">
             <Landmark className="w-5 h-5 text-amber-400 shrink-0" />
             <h3 className="text-base font-bold text-stone-100">
-              {t('Vĩ mô Toàn cầu & Dòng vốn Spot ETF Tổ chức', 'Global Macro & Institutional Spot ETF Flows')}
+              {t('Vĩ mô Toàn cầu & Thanh khoản Thứ cấp Spot ETF', 'Global Macro & Secondary Spot ETF Activity')}
             </h3>
           </div>
           <p className="mt-0.5 text-xs text-stone-400">
@@ -219,7 +254,7 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
         </div>
       ) : (
         <>
-          {/* 4-column Telemetry Grid: DXY, US10Y, S&P500, Spot ETF Basket */}
+          {/* 4-column Telemetry Grid: DXY, US10Y, S&P500, Secondary Spot ETF Basket */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {coreCards.map((c) => (
               <div
@@ -227,8 +262,17 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
                 className="rounded-lg border border-stone-800 bg-[#0A0908] p-3.5 flex flex-col justify-between"
               >
                 <div className="flex items-center justify-between gap-2 text-xs text-stone-400">
-                  <span>{c.label}</span>
-                  {c.quote?.available ? renderDelta(c.quote.change1dPct) : <span className="text-stone-500">N/A</span>}
+                  <span className="flex items-center gap-1.5 min-w-0 truncate">
+                    <span className="truncate">{c.label}</span>
+                    {c.quote?.freshnessStatus === 'STALE' && (
+                      <span className="text-[10px] font-mono text-amber-400 shrink-0">STALE</span>
+                    )}
+                  </span>
+                  {c.customDelta !== undefined
+                    ? c.customDelta
+                    : c.quote?.available
+                    ? renderDelta(c.quote.change1dPct)
+                    : <span className="text-stone-500">N/A</span>}
                 </div>
                 <div className="mt-1.5 text-lg font-bold font-mono tabular-nums text-stone-100">
                   {c.quote?.available && c.quote.price !== null
@@ -241,11 +285,13 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
               </div>
             ))}
 
-            {/* Spot ETF Basket Summary Card */}
+            {/* Secondary Spot ETF Basket Summary Card (explicitly distinguishes secondary trading vs unavailable primary inflow) */}
             <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3.5 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2 text-xs text-stone-400">
-                <span>{t('Rổ ETF (IBIT · FBTC · ETHA)', 'ETF Basket (IBIT · FBTC · ETHA)')}</span>
-                {macro && macro.etfProxies.some((e) => e.available) ? (
+                <span className="truncate">
+                  {t('Rổ ETF Thứ cấp', 'Secondary ETF Basket')}
+                </span>
+                {etfHasQuotes && macro ? (
                   renderDelta(macro.etfWeightedChange1dPct)
                 ) : (
                   <span className="text-stone-500">N/A</span>
@@ -257,17 +303,94 @@ export const MacroInstitutionalPanel: React.FC<MacroInstitutionalPanelProps> = (
                   : 'N/A'}
               </div>
               <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-400 truncate">
-                {macro?.etfFlowVerdictVi ? td(macro.etfFlowVerdictVi) : t('Chưa kết nối ETF', 'ETF feed offline')}
+                {totalShareVol > 0
+                  ? `${formatCompactShares(totalShareVol)} ${t('cp', 'sh')} · ${macro?.etfFlowVerdictVi ? td(macro.etfFlowVerdictVi) : ''}`
+                  : macro?.etfFlowVerdictVi
+                  ? td(macro.etfFlowVerdictVi)
+                  : t('Chưa kết nối ETF', 'ETF feed offline')}
               </div>
             </div>
           </div>
 
-          {/* Lower Split: ETF Dollar Volume Bar Chart + Macro Liquidity Interpretation */}
+          {/* 5-Metric Spot ETF Integrity Separation Grid */}
+          <div
+            data-testid="etf-primary-flow-status"
+            className="rounded-lg border border-stone-800/90 bg-[#0A0908] p-3.5 space-y-2.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-stone-200">
+                {t('Tách bạch 5 Chỉ số Spot ETF (Thứ cấp vs Sơ cấp Issuer):', '5-Metric Spot ETF Separation (Secondary Market vs Primary Issuer):')}
+              </span>
+              <span className="text-[11px] text-stone-400">
+                {t(
+                  'Dữ liệu sàn chứng khoán thứ cấp KHÔNG được gán nhãn sai thành Net Inflow/Outflow hay AUM.',
+                  'Secondary exchange price & volume are strictly separated from unverified Primary Inflows, Outflows, and AUM.'
+                )}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+              <div className="rounded-md border border-stone-800/80 bg-[#12100E] px-2.5 py-2 min-w-0">
+                <div className="text-[10px] uppercase tracking-wide text-stone-400 truncate">
+                  {t('1. Hiệu suất Giá ETF (1D)', '1. ETF Price Perf (1D)')}
+                </div>
+                <div className="mt-1 font-mono text-xs font-bold tabular-nums">
+                  {etfHasQuotes && macro ? renderDelta(macro.etfWeightedChange1dPct) : <span className="text-stone-500">UNAVAILABLE</span>}
+                </div>
+              </div>
+
+              <div className="rounded-md border border-stone-800/80 bg-[#12100E] px-2.5 py-2 min-w-0">
+                <div className="text-[10px] uppercase tracking-wide text-stone-400 truncate">
+                  {t('2. GTGD Thứ cấp ETF', '2. ETF Dollar Volume')}
+                </div>
+                <div className="mt-1 font-mono text-xs font-bold tabular-nums text-amber-300">
+                  {macro && macro.etfTotalDollarVolumeUsd > 0
+                    ? formatCompactUsd(macro.etfTotalDollarVolumeUsd)
+                    : 'UNAVAILABLE'}
+                </div>
+              </div>
+
+              <div className="rounded-md border border-stone-800/80 bg-[#12100E] px-2.5 py-2 min-w-0">
+                <div className="text-[10px] uppercase tracking-wide text-stone-400 truncate">
+                  {t('3. ETF Net Inflows', '3. ETF Net Inflows')}
+                </div>
+                <div className="mt-1 font-mono text-xs font-bold tabular-nums text-amber-400">
+                  {macro?.etfNetInflows?.netInflowUsd != null
+                    ? formatCompactUsd(macro.etfNetInflows.netInflowUsd)
+                    : primaryInflowStatus}
+                </div>
+              </div>
+
+              <div className="rounded-md border border-stone-800/80 bg-[#12100E] px-2.5 py-2 min-w-0">
+                <div className="text-[10px] uppercase tracking-wide text-stone-400 truncate">
+                  {t('4. ETF Net Outflows', '4. ETF Net Outflows')}
+                </div>
+                <div className="mt-1 font-mono text-xs font-bold tabular-nums text-amber-400">
+                  {macro?.etfNetOutflows?.netOutflowUsd != null
+                    ? formatCompactUsd(macro.etfNetOutflows.netOutflowUsd)
+                    : primaryOutflowStatus}
+                </div>
+              </div>
+
+              <div className="rounded-md border border-stone-800/80 bg-[#12100E] px-2.5 py-2 min-w-0 col-span-2 sm:col-span-1">
+                <div className="text-[10px] uppercase tracking-wide text-stone-400 truncate">
+                  {t('5. Tài sản Quản lý (AUM)', '5. ETF AUM (Holdings)')}
+                </div>
+                <div className="mt-1 font-mono text-xs font-bold tabular-nums text-amber-400">
+                  {macro?.etfAssetsUnderManagement?.aumUsd != null
+                    ? formatCompactUsd(macro.etfAssetsUnderManagement.aumUsd)
+                    : primaryAumStatus}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Lower Split: Secondary ETF Dollar Volume Bar Chart + Macro Liquidity Interpretation */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
             <div className="lg:col-span-6 rounded-lg border border-stone-800 bg-[#0A0908] p-3.5">
               <div className="flex items-center justify-between gap-2 mb-2 text-xs">
                 <span className="font-semibold text-stone-200">
-                  {t('Thanh khoản Phiên Spot ETF Crypto ($ Tỷ)', 'Spot Crypto ETF Session Liquidity ($B)')}
+                  {t('Thanh khoản Thứ cấp Phiên Spot ETF ($ Tỷ)', 'Spot ETF Secondary Session Liquidity ($B)')}
                 </span>
                 <span className="font-mono text-[11px] text-stone-400">IBIT · FBTC · ETHA</span>
               </div>

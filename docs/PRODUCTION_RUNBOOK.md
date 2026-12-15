@@ -31,7 +31,7 @@
 
 | Symptom | Check | Immediate Action |
 |---|---|---|
-| `503 PERSISTENCE_UNAVAILABLE` on `/api/auth/*` or trading routes | `GET /api/health/ready` `storage.dbError` & `diagnostics.sessionSecretValid` | Verify Neon/Supabase endpoint health, confirm migrations `001`–`006` (including `nexus_consume_rate_limit` for Supabase), check `SESSION_SECRET`. |
+| `503 PERSISTENCE_UNAVAILABLE` on `/api/auth/*` or trading routes | `GET /api/health/ready` `storage.dbError` & `diagnostics.sessionSecretValid` | Verify Neon/Supabase endpoint health, confirm migrations `001`–`007` (including `nexus_consume_rate_limit`, `nexus_record_login_failure`, `nexus_claim_admin_bootstrap`, and checksum verification), check `SESSION_SECRET`. |
 | `429 RATE_LIMITED` spike | Inspect `nexus_rate_limits` & `Retry-After` headers; `nexus_audit_logs` `AUTH_CLAIM_ADMIN_DENIED` | Verify normal client IP forwarding (`CF-Connecting-IP`); legitimate users recover automatically after window expiry. |
 | `STALE` / `CACHE_HYDRATED` market banner | Check `sourcesHealth` in `/api/bootstrap` or `/api/market/overview` | Upstream exchange outage detected; Risk Gate & Paper Trading automatically refuse trades until fresh consensus resumes. |
 | Queue Dead-Letter events | Inspect `edge_dead_letter_queue` in `nexus_global_state` | Review failed payload reason and `attempts` count after fixing downstream DB/network outage. |

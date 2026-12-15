@@ -45,4 +45,16 @@ This document catalogs the concrete root causes uncovered during deep source ins
   - `server/productionHardening.test.ts` reused `'double.close@nexus.io'` without isolating against persisted disk store runs (`409` duplicate email).
   - `cloud/workers/apiGateway.ts` passed options objects to positional Edge handlers (`handleEdgeAuthRoutes`, `handleEdgeTradingRoutes`), checked legacy signal fields (`tp1Hit`, `'HIT SL'`, `maxRoiPct`), and passed mismatched `EdgeDeadLetterRecord` keys.
   - `edgeTrading.ts` `mutateEdgeUserWorkspaceAtomic` multi-branch mutations hit TS `never` inference without explicit generic types.
-- **Fix Applied**: Resolved every signature, field contract, unique test email isolation, and explicit TS generic cleanly; verified with `tsc --noEmit` (`0` errors) and `npm test` (`168/168` passing).
+- **Fix Applied**: Resolved every signature, field contract, unique test email isolation, and explicit TS generic cleanly; verified with `tsc --noEmit` (`0` errors) and `npm test` (`183/183` passing).
+
+## RC-07: Partial ETF Basket Gaps, Zero-Variance Quant Edge Cases, & Node/Edge Risk/Registry Parity
+- **Root Cause**:
+  1. Macro ETF summaries grouped inflow/outflow without separating explicit 5-metric structures (`etfNetInflows`, `etfNetOutflows`, `etfAssetsUnderManagement`, `etfSecondaryVolume`, `etfCreationRedemptionFlow`).
+  2. Extreme flat-price series (`variance === 0`) could approach divide-by-zero instability in `src/engine/quant.ts` unless guarded with epsilon variance floors and `Number.isFinite` checks.
+  3. Gemini model orchestration (`gemini-4-hydrogen`, `gemini-3.5-flash-lite`, `gemini-decision-1`) and 7-round adversarial debate were duplicated across Express and Cloudflare Edge without a single declarative registry module (`geminiRegistry.ts`) and shared debate coordinator (`debateEngine.ts`).
+  4. Extended Part 9 risk guards (`maxWeeklyDrawdownPct`, `maxLeverage`, `maxOpenPositions`, `maxCorrelatedExposureRatio`, `maxConsecutiveLosses` cooldown) needed exact behavioral parity between Node `exchangeExecutionService.ts` and Edge `edgeTrading.ts` without breaking high-concurrency paper execution (`maxOpenPositions: 25`, `maxCorrelatedExposureRatio: 3.0` defaults while allowing stricter per-user caps).
+- **Fix Applied**:
+  - Updated `src/engine/types.ts`, `src/engine/macroIntelligence.ts`, `src/components/MacroInstitutionalPanel.tsx`, and `src/utils/directMarketFallback.ts` for strict 5-metric ETF fidelity.
+  - Created `src/engine/geminiRegistry.ts` and `src/engine/debateEngine.ts`, wiring them into both Express (`/server/geminiHelper.ts`, `/server/decisionGateService.ts`, `/server/agentsOrchestrator.ts`, `/server.ts`) and Edge (`/cloud/workers/edgeAgentsAndMicrostructure.ts`, `/cloud/workers/apiGateway.ts`), exposing `registryModels` on `/api/health`.
+  - Guarded `src/engine/quant.ts` with `1e-18`/`1e-12` variance floors + `Number.isFinite` assertions (verified in Tests 63–65).
+  - Synchronized all Part 9 risk guards and defaults across `server/storage.ts`, `server/exchangeExecutionService.ts`, `server/postgresAdapter.ts`, and `cloud/workers/edgeTrading.ts`, verified by `npm test` (`183/183` PASS).

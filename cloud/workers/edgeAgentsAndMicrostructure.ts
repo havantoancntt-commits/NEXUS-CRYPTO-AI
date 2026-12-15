@@ -12,7 +12,13 @@ import { AGENTS_CATALOG } from '../../src/engine/agentsCatalog';
 import { applyLiveTickToCandles } from '../../src/engine/candlestick';
 import { computeCvdAndLiquidationMap } from '../../src/engine/cvdLiquidation';
 import { splitClosedAndLiveCandle, validateOHLCVSeries } from '../../src/engine/dataIntegrity';
+import { synthesizeAdversarialDebateRounds } from '../../src/engine/debateEngine';
 import { computePerpSpotBasisBps } from '../../src/engine/earlyAlpha';
+import {
+  getSharedGeminiRegistrySnapshot,
+  recordSharedGeminiModelOutcome,
+  updateSharedGeminiRegistryConfig,
+} from '../../src/engine/geminiRegistry';
 import { computeSignalPerformanceStats } from '../../src/engine/liveStateSync';
 import { analyzeNewsHeadlinesSentiment } from '../../src/engine/newsSentiment';
 import {
@@ -533,13 +539,17 @@ function buildEdgeAgentReports(params: {
               ? `DXY: ${macroContext.dxy.price.toFixed(2)} (${(macroContext.dxy.change1dPct ?? 0) >= 0 ? '+' : ''}${(macroContext.dxy.change1dPct ?? 0).toFixed(2)}% 1D)`
               : null,
             macroContext.us10y?.available && macroContext.us10y.price !== null
-              ? `US10Y: ${macroContext.us10y.price.toFixed(2)}% (${(macroContext.us10y.change1dPct ?? 0) >= 0 ? '+' : ''}${(macroContext.us10y.change1dPct ?? 0).toFixed(2)}% 1D)`
+              ? `US10Y: ${macroContext.us10y.price.toFixed(2)}% (${
+                  macroContext.us10y.change1dBps !== null && macroContext.us10y.change1dBps !== undefined
+                    ? `${macroContext.us10y.change1dBps >= 0 ? '+' : ''}${macroContext.us10y.change1dBps.toFixed(1)} bps`
+                    : `${(macroContext.us10y.change1dPct ?? 0) >= 0 ? '+' : ''}${(macroContext.us10y.change1dPct ?? 0).toFixed(2)}%`
+                } 1D)`
               : null,
             macroContext.sp500?.available && macroContext.sp500.price !== null
               ? `S&P 500: ${macroContext.sp500.price.toLocaleString('en-US')} (${(macroContext.sp500.change1dPct ?? 0) >= 0 ? '+' : ''}${(macroContext.sp500.change1dPct ?? 0).toFixed(2)}% 1D)`
               : null,
             macroContext.etfProxies.some((e) => e.available)
-              ? `${macroContext.etfFlowVerdictVi} (${macroContext.etfWeightedChange1dPct >= 0 ? '+' : ''}${macroContext.etfWeightedChange1dPct.toFixed(2)}%)`
+              ? `${macroContext.etfFlowVerdictVi} (${macroContext.etfWeightedChange1dPct >= 0 ? '+' : ''}${macroContext.etfWeightedChange1dPct.toFixed(2)}% · Net Inflow sơ cấp: ${macroContext.etfNetInflowOutflow?.status ?? 'UNAVAILABLE'})`
               : null,
           ].filter((x): x is string => Boolean(x))
         : [macroContext?.liquidityHeadwindVi || 'Nguồn vĩ mô trực tiếp tạm gián đoạn; giữ trung lập.'],
@@ -620,127 +630,13 @@ function buildEdgeAgentReports(params: {
   ];
 }
 
-function buildSevenDebateRounds(reports: AgentReport[], finalSignal: TradingSignal): DebateRound[] {
-  const now = Date.now();
-  return [
-    {
-      roundNumber: 1,
-      titleVi: 'Vòng 1 — Thu thập Tình báo Đa tầng (Ring 1)',
-      timestamp: now,
-      participants: ['AG-01', 'AG-06', 'AG-07', 'AG-08', 'AG-10'],
-      summary: 'Tổng hợp bối cảnh thị trường, dữ liệu tin tức RSS, tâm lý Fear & Greed và kiểm tra tính trung thực nguồn dữ liệu.',
-      conflicts: [],
-      entries: [reports[0], reports[5], reports[6], reports[7], reports[9]].map((r) => ({
-        agentCode: r.agentCode,
-        agentName: r.agentName,
-        action: r.stance,
-        argument: r.thesis,
-      })),
-    },
-    {
-      roundNumber: 2,
-      titleVi: 'Vòng 2 — Phân tích Kỹ thuật, Định lượng & L2 Orderflow (Ring 2)',
-      timestamp: now,
-      participants: ['AG-02', 'AG-03', 'AG-04', 'AG-05', 'AG-09'],
-      summary: 'Đối chiếu cấu trúc xu hướng đa khung, Kalman Fair Value, sổ lệnh L2 và phân kỳ CVD Spot/Perp.',
-      conflicts: [],
-      entries: [reports[1], reports[2], reports[3], reports[4], reports[8]].map((r) => ({
-        agentCode: r.agentCode,
-        agentName: r.agentName,
-        action: r.stance,
-        argument: r.thesis,
-      })),
-    },
-    {
-      roundNumber: 3,
-      titleVi: 'Vòng 3 — Phản biện Ngược & Kiểm chứng Bẫy Thanh khoản (Contrarian)',
-      timestamp: now,
-      participants: ['AG-12', 'AG-04'],
-      summary: 'Contrarian tìm kịch bản bẫy thanh khoản, spoofing L2 và điểm vô hiệu hóa cấu trúc.',
-      conflicts: [],
-      entries: [reports[10], reports[3]].map((r) => ({
-        agentCode: r.agentCode,
-        agentName: r.agentName,
-        action: r.stance,
-        argument: r.thesis,
-      })),
-    },
-    {
-      roundNumber: 4,
-      titleVi: 'Vòng 4 — Phát hiện Mâu thuẫn & Khoảng trống Dữ liệu',
-      timestamp: now,
-      participants: ['AG-13', 'AG-06', 'AG-10'],
-      summary: 'Xác định các điểm mâu thuẫn chưa giải quyết và đánh dấu honest availability flag đối với nguồn thiếu.',
-      conflicts: [
-        {
-          topic: 'Độ đầy đủ On-chain & Vĩ mô tại Edge',
-          sideA: 'Edge Gateway bảo toàn dữ liệu thực không giả lập',
-          sideB: 'AG-13 yêu cầu giảm trọng số khi thiếu nguồn On-chain/Vĩ mô',
-          severity: 'TRUNG BÌNH',
-        },
-      ],
-      entries: [reports[5], reports[9]].map((r) => ({
-        agentCode: r.agentCode,
-        agentName: r.agentName,
-        action: r.stance,
-        argument: r.thesis,
-      })),
-    },
-    {
-      roundNumber: 5,
-      titleVi: 'Vòng 5 — Tái đánh giá & Kiểm toán Chiến lược',
-      timestamp: now,
-      participants: ['AG-13', 'AG-14'],
-      summary: 'Strategy Auditor rà soát cỡ mẫu/trượt giá; Execution tối ưu Entry Zone.',
-      conflicts: [],
-      entries: [reports[11], reports[12]].map((r) => ({
-        agentCode: r.agentCode,
-        agentName: r.agentName,
-        action: r.stance,
-        argument: r.thesis,
-      })),
-    },
-    {
-      roundNumber: 6,
-      titleVi: 'Vòng 6 — Cổng Kiểm soát Rủi ro (Risk Gate)',
-      timestamp: now,
-      participants: ['AG-11'],
-      summary: `Risk Management Agent ra phán quyết: ${finalSignal.riskGateVerdict}.`,
-      conflicts: [],
-      entries: [
-        {
-          agentCode: 'AG-11',
-          agentName: reports[13].agentName,
-          action: finalSignal.riskGateVerdict,
-          argument: finalSignal.riskGateNotes,
-        },
-      ],
-    },
-    {
-      roundNumber: 7,
-      titleVi: 'Vòng 7 — Kết luận Tổng chỉ huy (Final Synthesis)',
-      timestamp: now,
-      participants: ['AG-15'],
-      summary: `Quyết định cuối cùng: ${finalSignal.direction} | Độ tin cậy: ${finalSignal.confidenceScore}/100 (${finalSignal.qualityTier}) | R:R = ${finalSignal.riskReward}.`,
-      conflicts: [],
-      entries: [
-        {
-          agentCode: 'AG-15',
-          agentName: reports[14].agentName,
-          action: finalSignal.direction,
-          argument: finalSignal.mainThesis,
-        },
-      ],
-    },
-  ];
-}
-
 async function runEdgeCalibratedDecisionGate(
   env: EdgeAgentsEnv,
   snapshotPayload: Record<string, unknown>
 ): Promise<CalibratedDecisionGateResult> {
   const evaluatedAt = Date.now();
   const apiKey = getValidGeminiKey(env);
+  updateSharedGeminiRegistryConfig(Boolean(apiKey));
   if (!apiKey) {
     return {
       available: false,
@@ -828,11 +724,18 @@ async function runEdgeCalibratedDecisionGate(
 
     const answers = result.answers;
     if (!answers) {
+      const latencyMs = Date.now() - started;
+      recordSharedGeminiModelOutcome({
+        model: EDGE_DECISION_GATE_MODEL,
+        ok: false,
+        latencyMs,
+        error: 'Decisions API returned empty answers',
+      });
       return {
         available: false,
         model: EDGE_DECISION_GATE_MODEL,
         evaluatedAt,
-        latencyMs: Date.now() - started,
+        latencyMs,
         reason: 'Decisions API không trả về kết quả đánh giá.',
         tradeViabilityProbPct: null,
         tradeViabilityConfidencePct: null,
@@ -843,6 +746,13 @@ async function runEdgeCalibratedDecisionGate(
       };
     }
 
+    const latencyMs = Date.now() - started;
+    recordSharedGeminiModelOutcome({
+      model: EDGE_DECISION_GATE_MODEL,
+      ok: true,
+      latencyMs,
+    });
+
     const viability = answers.trade_viability;
     const regime = answers.macro_regime;
     const trap = answers.trap_manipulation_risk;
@@ -852,7 +762,7 @@ async function runEdgeCalibratedDecisionGate(
       available: true,
       model: EDGE_DECISION_GATE_MODEL,
       evaluatedAt,
-      latencyMs: Date.now() - started,
+      latencyMs,
       tradeViabilityProbPct:
         viability?.type === 'noul' ? Number((viability.noul * 100).toFixed(1)) : null,
       tradeViabilityConfidencePct:
@@ -866,11 +776,18 @@ async function runEdgeCalibratedDecisionGate(
       zeroOutputTokensVerified: true,
     };
   } catch (err) {
+    const latencyMs = Date.now() - started;
+    recordSharedGeminiModelOutcome({
+      model: EDGE_DECISION_GATE_MODEL,
+      ok: false,
+      latencyMs,
+      error: err,
+    });
     return {
       available: false,
       model: EDGE_DECISION_GATE_MODEL,
       evaluatedAt,
-      latencyMs: Date.now() - started,
+      latencyMs,
       reason: formatGeminiErrorVi(err),
       tradeViabilityProbPct: null,
       tradeViabilityConfidencePct: null,
@@ -900,6 +817,7 @@ async function synthesizeDebateWithEdgeGemini(params: {
   aiStatusMessage: string;
 }> {
   const apiKey = getValidGeminiKey(params.env);
+  updateSharedGeminiRegistryConfig(Boolean(apiKey));
   if (!apiKey) {
     return {
       aiEngine: 'LOCAL_QUANT_FALLBACK',
@@ -935,6 +853,7 @@ Trả về JSON gồm: mainThesis (string), contrarianThesis (string), riskGateN
   for (const model of modelsToTry) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 11_000);
+    const attemptStarted = Date.now();
     try {
       const resp = await ai.models.generateContent({
         model,
@@ -959,6 +878,11 @@ Trả về JSON gồm: mainThesis (string), contrarianThesis (string), riskGateN
         riskGateNotes?: string;
       } | null;
       if (parsed && typeof parsed.mainThesis === 'string' && parsed.mainThesis.trim()) {
+        recordSharedGeminiModelOutcome({
+          model,
+          ok: true,
+          latencyMs: Date.now() - attemptStarted,
+        });
         return {
           mainThesis: sanitizeAiString(parsed.mainThesis, 600),
           contrarianThesis: sanitizeAiString(parsed.contrarianThesis || '', 400) || undefined,
@@ -968,7 +892,19 @@ Trả về JSON gồm: mainThesis (string), contrarianThesis (string), riskGateN
           aiStatusMessage: `Gemini Multi-Agent (${model}) đã tổng hợp trên Cloudflare Edge.`,
         };
       }
+      recordSharedGeminiModelOutcome({
+        model,
+        ok: false,
+        latencyMs: Date.now() - attemptStarted,
+        error: 'Empty or invalid JSON structure from Gemini',
+      });
     } catch (err) {
+      recordSharedGeminiModelOutcome({
+        model,
+        ok: false,
+        latencyMs: Date.now() - attemptStarted,
+        error: err,
+      });
       if (model === EDGE_GEMINI_FALLBACK_MODEL) {
         return {
           aiEngine: 'LOCAL_QUANT_FALLBACK',
@@ -1222,7 +1158,16 @@ async function executeEdgeMultiAgentSession(params: {
     opposingAgents: votes.opposingAgents,
   };
 
-  const rounds = buildSevenDebateRounds(reconciledReports, finalSignal);
+  const rounds = synthesizeAdversarialDebateRounds({
+    reports: reconciledReports,
+    finalSignal,
+    primaryTech: deep.primaryTech,
+    quant: deep.quant,
+    liquidity: deep.liquidity,
+    macroContext: deep.macroContext,
+    onChainConnected: false,
+    mode: params.mode,
+  });
   const session: DebateSession = {
     sessionId: `DEB-${deep.ticker.baseAsset}-${Date.now().toString(36).toUpperCase()}`,
     symbol: deep.ticker.symbol,
@@ -1234,6 +1179,7 @@ async function executeEdgeMultiAgentSession(params: {
     aiStatusMessage: geminiSynth.aiStatusMessage,
     modelUsed: geminiSynth.modelUsed,
     decisionGate,
+    modelCapabilityRegistry: getSharedGeminiRegistrySnapshot(),
     agentReports: reconciledReports,
     rounds,
     unresolvedRisks: [

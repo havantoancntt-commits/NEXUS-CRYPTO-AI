@@ -1,4 +1,4 @@
-import { computeMacroContextSummary } from '../src/engine/macroIntelligence';
+import { computeMacroContextSummary, normalizeMacroAssetQuote } from '../src/engine/macroIntelligence';
 import { MacroAssetCategory, MacroAssetQuote, MacroContextSummary } from '../src/engine/types';
 
 interface YahooChartResponse {
@@ -10,6 +10,7 @@ interface YahooChartResponse {
         previousClose?: number;
         chartPreviousClose?: number;
         regularMarketVolume?: number;
+        regularMarketTime?: number;
       };
       indicators?: {
         quote?: Array<{
@@ -103,11 +104,6 @@ async function fetchYahooQuote(params: {
         ? rawCloses[0]
         : null;
 
-    const change1dPct =
-      prev1d && prev1d > 0 ? Number((((latestPrice - prev1d) / prev1d) * 100).toFixed(2)) : null;
-    const change5dPct =
-      prev5d && prev5d > 0 ? Number((((latestPrice - prev5d) / prev5d) * 100).toFixed(2)) : null;
-
     const latestVol =
       rawVolumes.length > 0 && rawVolumes[rawVolumes.length - 1] > 0
         ? rawVolumes[rawVolumes.length - 1]
@@ -115,38 +111,27 @@ async function fetchYahooQuote(params: {
         ? meta.regularMarketVolume
         : null;
 
-    const dollarVolumeUsd =
-      latestVol !== null && params.category === 'SPOT_ETF'
-        ? Math.round(latestPrice * latestVol)
-        : null;
-
-    return {
+    return normalizeMacroAssetQuote({
       symbol: params.displaySymbol,
       nameVi: params.nameVi,
       category: params.category,
-      price: Number(latestPrice.toFixed(latestPrice >= 100 ? 2 : 3)),
-      change1dPct,
-      change5dPct,
-      volume: latestVol,
-      dollarVolumeUsd,
-      available: true,
+      latestRawPrice: latestPrice,
+      prev1dRawPrice: prev1d,
+      prev5dRawPrice: prev5d,
+      latestVolume: latestVol,
+      regularMarketTimeSec: meta?.regularMarketTime ?? null,
       source: 'Yahoo Finance',
-      updatedAt: now,
-    };
+      now,
+    });
   } catch {
-    return {
+    return normalizeMacroAssetQuote({
       symbol: params.displaySymbol,
       nameVi: params.nameVi,
       category: params.category,
-      price: null,
-      change1dPct: null,
-      change5dPct: null,
-      volume: null,
-      dollarVolumeUsd: null,
-      available: false,
+      latestRawPrice: null,
       source: 'Yahoo Finance (Lỗi/Chặn)',
-      updatedAt: now,
-    };
+      now,
+    });
   }
 }
 

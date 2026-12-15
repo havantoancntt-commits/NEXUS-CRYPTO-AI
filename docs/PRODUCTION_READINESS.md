@@ -1,6 +1,6 @@
 # PRODUCTION READINESS — NEXUS-CRYPTO-AI
 
-**Final Verdict**: **CONDITIONALLY READY FOR ZERO-VPS DEPLOYMENT** (with live trading permanently locked in fail-closed Paper/Dry-Run mode).
+**Final Verdict**: **CONDITIONALLY READY FOR ZERO-VPS DEPLOYMENT** (with live real-money trading permanently locked fail-closed `HTTP 501 LIVE_EXECUTION_NOT_IMPLEMENTED`).
 
 ---
 
@@ -9,21 +9,21 @@
 | Gate | Requirement | Sandbox Status | Notes |
 |---|---|---|---|
 | **G1** | Zero `ORIGIN_BACKEND_URL` dependency | **PASS** | All API routes implemented natively across `apiGateway.ts`, `edgeAuth.ts`, `edgeTrading.ts`, `edgeAgentsAndMicrostructure.ts`. |
-| **G2** | Strict TypeScript & Production Build | **PASS** | `tsc --noEmit` (`0` errors), `vite build` (`1.25s`, PWA `67` precache entries). |
-| **G3** | Automated Regression & Fault Injection | **PASS** | `168/168` tests pass across 16 suites (`npm test`). |
-| **G4** | Immediate Session Revocation & Anti-CSRF | **PASS** | DB-backed `nexus_sessions` revocation check + `X-Requested-With` & `Origin` checks on Edge & Express. |
-| **G5** | Optimistic Concurrency & Cross-Ledger Risk Fix | **PASS** | `_rev` CAS retries + fixed Paper vs Portfolio peak drawdown calculation. |
-| **G6** | Quantitative Causality & Sample Warnings | **PASS** | Verified Zero Look-Ahead Backtest + `sampleSufficiency` + 4-regime breakdown in UI. |
-| **G7** | Fail-Closed Live Execution Safety | **PASS** | `LIVE_TRADING_ENABLED=false` + `HTTP 501 LIVE_EXECUTION_NOT_IMPLEMENTED`. |
-| **G8** | Secret Hygiene | **PASS** | Zero leaked keys/passwords found in source or templates. |
-| **G9** | Lockfile Vulnerability Audit | **PENDING IN CI** | Sandbox `npm audit --omit=dev` returned `ENOLOCK` (no committed `package-lock.json`). |
-| **G10** | Live Cloud Infra & Physical Mobile Check | **NOT VERIFIED** | Cloudflare deploy, Neon live SQL, live Gemini key, and physical Android install pending operator rollout. |
+| **G2** | Strict TypeScript & Production Build | **PASS** | `tsc --noEmit` (`0` errors), Vite PWA production build succeeded (`compile_applet`). |
+| **G3** | Automated Regression & Fault Injection | **PASS** | `183/183` tests pass across 16 suites (`npm test`), including concurrency, CAS retries, migration checksums, 5-metric ETF, `geminiRegistry`/`debateEngine`, quant finite guards, and Part 9 risk limits. |
+| **G4** | Immediate Session Revocation & Production CORS/CSRF | **PASS** | DB-backed `nexus_sessions` revocation + `X-Requested-With` & strict origin validation blocking cross-origin `localhost` in deployed environments. |
+| **G5** | Database Atomicity & Drift Verification | **PASS** | Migrations `001`–`007` with SHA-256 `checksum` validation, `verifySchemaIntegrity()`, and atomic Neon/Supabase RPCs (`nexus_consume_rate_limit`, `nexus_record_login_failure`, `nexus_claim_admin_bootstrap`). |
+| **G6** | Macro, ETF, AI Registry & Quantitative Integrity | **PASS** | `^TNX` 10× scaling, bps yield deltas, 5-metric ETF separation (`etfNetInflows`, `etfNetOutflows`, `etfAssetsUnderManagement`), zero-variance quant finite guards, and shared `geminiRegistry.ts` + 7-round `debateEngine.ts`. |
+| **G7** | Fail-Closed Live Execution & Part 9 Risk Safety | **PASS** | `LIVE_TRADING_ENABLED=false` + `ENABLE_LIVE_EXCHANGE_EXECUTION=false` + `HTTP 501 LIVE_EXECUTION_NOT_IMPLEMENTED`, plus 14-point Node/Edge pre-trade risk parity. |
+| **G8** | Secret Hygiene & Error Redaction | **PASS** | Zero leaked keys/URIs in source; `sanitizeDbError()` scrubs credentials from DB failures. |
+| **G9** | Dependency Vulnerability Audit | **PASS** | `bun audit`: `0` vulnerabilities found across `664` packages (`bun.lock`). |
+| **G10** | Live Cloud Infra, Gemini Quota & Physical Mobile | **BLOCKED / NOT VERIFIED** | Cloudflare deploy, live Neon/Supabase SQL execution, live Gemini API quota calls, and physical Android install require external cloud credentials/hardware. |
 
 ---
 
 ## 2. Go-Live Checklist for Operator
 
-1. Generate and commit a verified lockfile (`npm i --package-lock-only` or `bun.lock`) and verify zero moderate/high advisories in CI.
-2. Run `db/migrations/001_initial_core.sql` through `004_covering_indexes.sql` against production Neon/PostgreSQL.
-3. Configure Cloudflare KV + Queue IDs in `wrangler.toml` and set encrypted Secrets via `npx wrangler secret put`.
-4. Deploy with `npm run build && npx wrangler deploy`, verify `/api/health/ready` (`HTTP 200`), claim the sole `ADMIN` account, and test Paper Trading + AI Agents end-to-end.
+1. Apply `db/migrations/001_initial_core.sql` through `007_atomic_claim_admin_login_lock_and_checksums.sql` against production Neon/Supabase PostgreSQL.
+2. Verify `bun audit` / CI passes and set encrypted Cloudflare Secrets (`SESSION_SECRET`, `ADMIN_CLAIM_PASSCODE`, DB credentials, optional `GEMINI_API_KEY`) via `npx wrangler secret put`.
+3. Configure `APP_URL` and any explicit `ALLOWED_ORIGINS` in Cloudflare `[vars]`, keeping `LIVE_TRADING_ENABLED = "false"`.
+4. Deploy with `npm run build && npx wrangler deploy`, verify `/api/health/ready` (`HTTP 200`), claim the sole `ADMIN` account, and verify Paper Trading + Macro + AI Agents end-to-end.

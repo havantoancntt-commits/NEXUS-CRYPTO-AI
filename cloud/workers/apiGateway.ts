@@ -37,11 +37,12 @@ import {
   validateOHLCVSeries,
 } from '../../src/engine/dataIntegrity';
 import { computeEarlyAlphaSnapshot } from '../../src/engine/earlyAlpha';
+import { updateSharedGeminiRegistryConfig } from '../../src/engine/geminiRegistry';
 import { normalizeTop50HeatmapCoins, RawMarketCapCoin } from '../../src/engine/heatmap';
 import { evaluateCoinQuality } from '../../src/engine/junkFilter';
 import { computeSignalPerformanceStats } from '../../src/engine/liveStateSync';
 import { buildLongTermRegressionForecast, LongTermHorizonMode } from '../../src/engine/longTermRegression';
-import { computeMacroContextSummary } from '../../src/engine/macroIntelligence';
+import { computeMacroContextSummary, normalizeMacroAssetQuote } from '../../src/engine/macroIntelligence';
 import { buildQuantMarketSentimentBaseline } from '../../src/engine/marketSentiment';
 import { buildMarketTrendPrediction, HORIZON_SPEC } from '../../src/engine/marketTrendPrediction';
 import { buildDeterministicNewsDigest } from '../../src/engine/newsDigest';
@@ -132,6 +133,8 @@ export interface EdgeExecutionContext {
 export interface EdgeGatewayEnv extends EdgeDbEnv {
   SESSION_SECRET?: string;
   APP_URL?: string;
+  ALLOWED_ORIGINS?: string;
+  CORS_ALLOW_LOCALHOST?: string;
   ADMIN_CLAIM_PASSCODE?: string;
   GEMINI_API_KEY?: string;
   NEXUS_MAINTENANCE_MODE?: string;
@@ -318,9 +321,48 @@ function buildCorsHeaders(request: Request, env: EdgeGatewayEnv): Record<string,
   try {
     const originUrl = new URL(origin);
     const reqUrl = new URL(request.url);
-    const isLocal = originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1';
-    const allowedAppHost = env.APP_URL ? new URL(env.APP_URL).host : null;
-    if (originUrl.host === reqUrl.host || originUrl.host === allowedAppHost || isLocal) {
+    const originHost = originUrl.host.toLowerCase();
+    const reqHost = reqUrl.host.toLowerCase();
+    const isOriginLocal =
+      originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1';
+    const isReqLocal = reqUrl.hostname === 'localhost' || reqUrl.hostname === '127.0.0.1';
+
+    let allowedAppHost: string | null = null;
+    let isAppLocal = false;
+    if (env.APP_URL) {
+      try {
+        const parsedApp = new URL(env.APP_URL);
+        allowedAppHost = parsedApp.host.toLowerCase();
+        isAppLocal = parsedApp.hostname === 'localhost' || parsedApp.hostname === '127.0.0.1';
+      } catch {
+        allowedAppHost = null;
+      }
+    }
+
+    const explicitAllowlist = new Set(
+      (env.ALLOWED_ORIGINS || '')
+        .split(',')
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean)
+        .map((item) => {
+          try {
+            return new URL(item).host.toLowerCase();
+          } catch {
+            return item;
+          }
+        })
+    );
+    const allowLocalDev =
+      isReqLocal ||
+      isAppLocal ||
+      env.CORS_ALLOW_LOCALHOST?.trim().toLowerCase() === 'true';
+
+    if (
+      originHost === reqHost ||
+      (allowedAppHost && originHost === allowedAppHost) ||
+      explicitAllowlist.has(originHost) ||
+      (isOriginLocal && allowLocalDev)
+    ) {
       return {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Credentials': 'true',
@@ -1438,6 +1480,7 @@ interface EdgeYahooChartResponse {
         previousClose?: number;
         chartPreviousClose?: number;
         regularMarketVolume?: number;
+        regularMarketTime?: number;
       };
       indicators?: {
         quote?: Array<{
@@ -1474,19 +1517,14 @@ async function fetchEdgeYahooQuote(params: {
   }
 
   if (!payload) {
-    return {
+    return normalizeMacroAssetQuote({
       symbol: params.displaySymbol,
       nameVi: params.nameVi,
       category: params.category,
-      price: null,
-      change1dPct: null,
-      change5dPct: null,
-      volume: null,
-      dollarVolumeUsd: null,
-      available: false,
+      latestRawPrice: null,
       source: 'Yahoo Finance (Unavailable)',
-      updatedAt: now,
-    };
+      now,
+    });
   }
 
   const result = payload.chart?.result?.[0];
@@ -1507,19 +1545,15 @@ async function fetchEdgeYahooQuote(params: {
       : rawCloses[rawCloses.length - 1] ?? null;
 
   if (latestPrice === null) {
-    return {
+    return normalizeMacroAssetQuote({
       symbol: params.displaySymbol,
       nameVi: params.nameVi,
       category: params.category,
-      price: null,
-      change1dPct: null,
-      change5dPct: null,
-      volume: null,
-      dollarVolumeUsd: null,
-      available: false,
+      latestRawPrice: null,
+      regularMarketTimeSec: meta?.regularMarketTime ?? null,
       source: 'Yahoo Finance (No Quote)',
-      updatedAt: now,
-    };
+      now,
+    });
   }
 
   const prev1d =
@@ -1534,11 +1568,6 @@ async function fetchEdgeYahooQuote(params: {
   const prev5d =
     rawCloses.length >= 6 ? rawCloses[rawCloses.length - 6] : rawCloses.length >= 2 ? rawCloses[0] : null;
 
-  const change1dPct =
-    prev1d && prev1d > 0 ? Number((((latestPrice - prev1d) / prev1d) * 100).toFixed(2)) : null;
-  const change5dPct =
-    prev5d && prev5d > 0 ? Number((((latestPrice - prev5d) / prev5d) * 100).toFixed(2)) : null;
-
   const latestVol =
     rawVolumes.length > 0 && rawVolumes[rawVolumes.length - 1] > 0
       ? rawVolumes[rawVolumes.length - 1]
@@ -1546,22 +1575,18 @@ async function fetchEdgeYahooQuote(params: {
       ? meta.regularMarketVolume
       : null;
 
-  const dollarVolumeUsd =
-    latestVol !== null && params.category === 'SPOT_ETF' ? Math.round(latestPrice * latestVol) : null;
-
-  return {
+  return normalizeMacroAssetQuote({
     symbol: params.displaySymbol,
     nameVi: params.nameVi,
     category: params.category,
-    price: Number(latestPrice.toFixed(latestPrice >= 100 ? 2 : 3)),
-    change1dPct,
-    change5dPct,
-    volume: latestVol,
-    dollarVolumeUsd,
-    available: true,
+    latestRawPrice: latestPrice,
+    prev1dRawPrice: prev1d,
+    prev5dRawPrice: prev5d,
+    latestVolume: latestVol,
+    regularMarketTimeSec: meta?.regularMarketTime ?? null,
     source: 'Yahoo Finance · Edge Direct',
-    updatedAt: now,
-  };
+    now,
+  });
 }
 
 async function fetchEdgeTreasuryBillRate(): Promise<number | null> {
@@ -2441,6 +2466,7 @@ async function handleEdgeRequestInternal(
           kvBound: Boolean(env.NEXUS_CACHE_KV),
           queueBound: Boolean(env.NEXUS_EVENTS_QUEUE),
         },
+        aiModelRegistry: updateSharedGeminiRegistryConfig(geminiConfigured),
       },
       statusCode,
       corsHeaders
@@ -2697,10 +2723,10 @@ async function handleEdgeRequestInternal(
       for (const [k, v] of Object.entries(SECURITY_HEADERS)) nextHeaders.set(k, v);
       for (const [k, v] of Object.entries(corsHeaders)) nextHeaders.set(k, v);
       return new Response(proxied.body, { status: proxied.status, headers: nextHeaders });
-    } catch (err) {
+    } catch {
       return jsonResponse(
         {
-          error: err instanceof Error ? `Origin gateway error: ${err.message}` : 'Origin backend unavailable',
+          error: 'Origin backend unavailable',
           code: 'ORIGIN_PROXY_ERROR',
         },
         502,

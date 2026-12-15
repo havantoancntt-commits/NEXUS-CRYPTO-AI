@@ -1,7 +1,7 @@
 -- NEXUS CRYPTO AI 2.0 — Normalized Domain Reference Schema
 -- NOTE: For the active runtime `nexus_*` tables applied by Node and Cloudflare Edge (`nexus_users`, `nexus_sessions`,
 -- `nexus_user_workspaces`, `nexus_user_risk_settings`, `nexus_signals`, `nexus_debates`, `nexus_audit_logs`,
--- `nexus_rate_limits`, `nexus_global_state`), run `/db/migrations/001_initial_core.sql` through `006_atomic_rate_limit_and_bootstrap_lock.sql`
+-- `nexus_rate_limits`, `nexus_global_state`), run `/db/migrations/001_initial_core.sql` through `007_atomic_claim_admin_login_lock_and_checksums.sql`
 -- (canonical source of truth: `/db/migrationsManifest.ts`).
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
@@ -218,7 +218,8 @@ CREATE INDEX IF NOT EXISTS idx_backtest_results_user ON backtest_results(user_id
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version TEXT PRIMARY KEY,
   description TEXT NOT NULL,
-  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  checksum TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (

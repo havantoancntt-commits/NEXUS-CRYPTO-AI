@@ -2,7 +2,14 @@ import fs from 'node:fs';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import type { AuditLogEntry, KillSwitchState, StoredUserRecord } from './securityCore';
 import type { AlertEvent, DebateSession, TradingSignal } from '../src/engine/types';
-import { CANONICAL_MIGRATIONS, LEGACY_MIGRATION_ALIASES } from '../db/migrationsManifest';
+import {
+  CANONICAL_MIGRATIONS,
+  LEGACY_MIGRATION_ALIASES,
+  REQUIRED_RUNTIME_FUNCTIONS,
+  REQUIRED_RUNTIME_INDEXES,
+  REQUIRED_RUNTIME_TABLES,
+  computeMigrationChecksum,
+} from '../db/migrationsManifest';
 
 export interface PgClientLike {
   query<T extends QueryResultRow = Record<string, unknown>>(
@@ -37,6 +44,11 @@ export interface UserRiskSettings {
   maxDailyLossPct: number;
   maxPortfolioDrawdownPct: number;
   maxTotalExposureRatio: number;
+  maxWeeklyDrawdownPct?: number;
+  maxLeverage?: number;
+  maxOpenPositions?: number;
+  maxCorrelatedExposureRatio?: number;
+  maxConsecutiveLosses?: number;
   timezone: 'UTC';
   updatedAt?: string;
 }
@@ -152,32 +164,44 @@ export class PostgresStorageAdapter {
         CREATE TABLE IF NOT EXISTS schema_migrations (
           version TEXT PRIMARY KEY,
           description TEXT NOT NULL,
-          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          checksum TEXT
+        );
+        ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum TEXT;
       `);
 
-      const existingRes = await client.query<{ version: string }>(
-        'SELECT version FROM schema_migrations ORDER BY version ASC'
+      const existingRes = await client.query<{ version: string; checksum?: string | null }>(
+        'SELECT version, checksum FROM schema_migrations ORDER BY version ASC'
       );
-      const rawApplied = new Set(existingRes.rows.map((r) => r.version));
+      const rawApplied = new Set<string>();
+      const recordedChecksums = new Map<string, string | null>();
       const canonicalSatisfied = new Set<string>();
 
-      for (const ver of rawApplied) {
-        if (CANONICAL_MIGRATIONS.some((m) => m.version === ver)) {
-          canonicalSatisfied.add(ver);
+      for (const row of existingRes.rows) {
+        rawApplied.add(row.version);
+        recordedChecksums.set(row.version, row.checksum ?? null);
+        if (CANONICAL_MIGRATIONS.some((m) => m.version === row.version)) {
+          canonicalSatisfied.add(row.version);
         }
-        const mapped = LEGACY_MIGRATION_ALIASES[ver];
+        const mapped = LEGACY_MIGRATION_ALIASES[row.version];
         if (mapped) {
           canonicalSatisfied.add(mapped);
         }
       }
 
       for (const mig of CANONICAL_MIGRATIONS) {
+        const expectedChecksum = computeMigrationChecksum(mig.sql);
         if (canonicalSatisfied.has(mig.version)) {
+          const existingChecksum = recordedChecksums.get(mig.version);
+          if (existingChecksum && existingChecksum !== expectedChecksum) {
+            throw new Error(
+              `Migration checksum mismatch for ${mig.version}: expected ${expectedChecksum}, found ${existingChecksum}. Refusing to start against a drifted schema.`
+            );
+          }
           if (!rawApplied.has(mig.version)) {
             await client.query(
-              'INSERT INTO schema_migrations (version, description) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING',
-              [mig.version, `${mig.description} (reconciled from legacy migration id)`]
+              'INSERT INTO schema_migrations (version, description, checksum) VALUES ($1, $2, $3) ON CONFLICT (version) DO UPDATE SET checksum = COALESCE(schema_migrations.checksum, EXCLUDED.checksum)',
+              [mig.version, `${mig.description} (reconciled from legacy migration id)`, expectedChecksum]
             );
             rawApplied.add(mig.version);
           }
@@ -185,8 +209,8 @@ export class PostgresStorageAdapter {
         }
         await client.query(mig.sql);
         await client.query(
-          'INSERT INTO schema_migrations (version, description) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING',
-          [mig.version, mig.description]
+          'INSERT INTO schema_migrations (version, description, checksum) VALUES ($1, $2, $3) ON CONFLICT (version) DO UPDATE SET checksum = COALESCE(schema_migrations.checksum, EXCLUDED.checksum)',
+          [mig.version, mig.description, expectedChecksum]
         );
         canonicalSatisfied.add(mig.version);
         rawApplied.add(mig.version);
@@ -199,6 +223,58 @@ export class PostgresStorageAdapter {
       this.status.dbError = null;
       return applied;
     });
+  }
+
+  async verifySchemaIntegrity(): Promise<{
+    ok: boolean;
+    missingTables: string[];
+    missingIndexes: string[];
+    missingFunctions: string[];
+    checksumMismatches: string[];
+  }> {
+    const [tablesRes, indexesRes, procsRes, migsRes] = await Promise.all([
+      this.pool.query<{ table_name: string }>(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+      ),
+      this.pool.query<{ indexname: string }>(
+        "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"
+      ),
+      this.pool.query<{ proname: string }>(
+        "SELECT proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public'"
+      ),
+      this.pool.query<{ version: string; checksum: string | null }>(
+        'SELECT version, checksum FROM schema_migrations'
+      ),
+    ]);
+
+    const presentTables = new Set(tablesRes.rows.map((r) => r.table_name));
+    const presentIndexes = new Set(indexesRes.rows.map((r) => r.indexname));
+    const presentFunctions = new Set(procsRes.rows.map((r) => r.proname));
+    const checksumByVer = new Map(migsRes.rows.map((r) => [r.version, r.checksum]));
+
+    const missingTables = REQUIRED_RUNTIME_TABLES.filter((t) => !presentTables.has(t));
+    const missingIndexes = REQUIRED_RUNTIME_INDEXES.filter((idx) => !presentIndexes.has(idx));
+    const missingFunctions = REQUIRED_RUNTIME_FUNCTIONS.filter((fn) => !presentFunctions.has(fn));
+    const checksumMismatches: string[] = [];
+
+    for (const mig of CANONICAL_MIGRATIONS) {
+      const recorded = checksumByVer.get(mig.version);
+      if (recorded && recorded !== computeMigrationChecksum(mig.sql)) {
+        checksumMismatches.push(mig.version);
+      }
+    }
+
+    return {
+      ok:
+        missingTables.length === 0 &&
+        missingIndexes.length === 0 &&
+        missingFunctions.length === 0 &&
+        checksumMismatches.length === 0,
+      missingTables,
+      missingIndexes,
+      missingFunctions,
+      checksumMismatches,
+    };
   }
 
   async isDatabaseEmpty(): Promise<boolean> {

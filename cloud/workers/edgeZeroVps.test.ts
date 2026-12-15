@@ -131,6 +131,60 @@ test('Full Zero-VPS Edge E2E + Fault Injection Suite (no ORIGIN_BACKEND_URL requ
       if (q.includes('FROM nexus_users ORDER BY')) {
         return new Response(JSON.stringify({ rows: Array.from(users.values()) }), { status: 200 });
       }
+      if (q.includes('FROM nexus_claim_admin_bootstrap')) {
+        const lock = globalState.get('admin_bootstrap_lock') as { locked?: boolean } | undefined;
+        if (lock?.locked || Array.from(users.values()).some((u) => u.role === 'ADMIN' && u.is_active)) {
+          return new Response(
+            JSON.stringify({
+              rows: [
+                {
+                  claimed: false,
+                  conflict: true,
+                  admin_already_exists: true,
+                  reason: 'Administrator bootstrap is unavailable or already completed.',
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        const row: SimUserRow = {
+          id: String(params[0]),
+          email: String(params[1]).toLowerCase(),
+          display_name: String(params[2]),
+          password_hash: String(params[3]),
+          role: 'ADMIN',
+          is_active: true,
+          created_at: String(params[4]),
+        };
+        if (Array.from(users.values()).some((u) => u.email.toLowerCase() === row.email)) {
+          return new Response(
+            JSON.stringify({
+              rows: [
+                {
+                  claimed: false,
+                  conflict: true,
+                  admin_already_exists: false,
+                  reason: 'Administrator bootstrap cannot be completed for the supplied credentials.',
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        users.set(row.id, row);
+        globalState.set('admin_bootstrap_lock', {
+          locked: true,
+          claimedAt: Number(params[5]) || Date.now(),
+          adminUserId: row.id,
+        });
+        return new Response(
+          JSON.stringify({
+            rows: [{ claimed: true, conflict: false, admin_already_exists: false, reason: 'OK' }],
+          }),
+          { status: 200 }
+        );
+      }
       if (q.startsWith('INSERT INTO nexus_users') && q.includes('WHERE NOT EXISTS')) {
         if (Array.from(users.values()).some((u) => u.role === 'ADMIN' && u.is_active)) {
           return new Response(JSON.stringify({ rows: [] }), { status: 200 });
@@ -356,12 +410,13 @@ test('Full Zero-VPS Edge E2E + Fault Injection Suite (no ORIGIN_BACKEND_URL requ
         });
       }
 
-      // nexus_rate_limits (atomic CTE + atomic login lockout CTE + read/write)
-      if (q.startsWith('WITH prev AS') && q.includes('nexus_rate_limits')) {
+      // nexus_rate_limits (atomic FOR UPDATE PL/pgSQL RPCs + read/write)
+      if (q.includes('FROM nexus_consume_rate_limit')) {
         const key = String(params[0]);
         const nowTs = Number(params[1]);
-        const cutoff = Number(params[2]);
+        const windowMs = Number(params[2]);
         const maxReq = Number(params[3]);
+        const cutoff = nowTs - windowMs;
         const prev = rateLimits.get(key);
         const recent = (prev?.timestamps || []).filter((t) => typeof t === 'number' && t > cutoff);
         const allowed = recent.length < maxReq;
@@ -374,12 +429,13 @@ test('Full Zero-VPS Edge E2E + Fault Injection Suite (no ORIGIN_BACKEND_URL requ
         });
         return new Response(JSON.stringify({ rows: [{ allowed, timestamps: nextTs }] }), { status: 200 });
       }
-      if (q.startsWith('WITH prev_lock AS') && q.includes('nexus_rate_limits')) {
+      if (q.includes('FROM nexus_record_login_failure')) {
         const key = String(params[0]);
         const nowTs = Number(params[1]);
-        const cutoff = Number(params[2]);
+        const windowMs = Number(params[2]);
         const maxAttempts = Number(params[3]);
         const lockoutMs = Number(params[4]);
+        const cutoff = nowTs - windowMs;
         const prev = rateLimits.get(key);
         const recent = (prev?.timestamps || []).filter((t) => typeof t === 'number' && t > cutoff);
         recent.push(nowTs);
@@ -1008,11 +1064,12 @@ test('Edge Security PoC: Missing ADMIN_CLAIM_PASSCODE fails closed on HTTPS, wro
       const q = (parsed.query || '').trim();
       const params = parsed.params || [];
 
-      if (q.startsWith('WITH prev AS') && q.includes('nexus_rate_limits')) {
+      if (q.includes('FROM nexus_consume_rate_limit')) {
         const key = String(params[0]);
         const nowTs = Number(params[1]);
-        const cutoff = Number(params[2]);
+        const windowMs = Number(params[2]);
         const maxReq = Number(params[3]);
+        const cutoff = nowTs - windowMs;
         const prev = rateLimits.get(key);
         const recent = (prev?.timestamps || []).filter((t) => typeof t === 'number' && t > cutoff);
         const allowed = recent.length < maxReq;
@@ -1032,13 +1089,25 @@ test('Edge Security PoC: Missing ADMIN_CLAIM_PASSCODE fails closed on HTTPS, wro
         const found = Array.from(users.values()).find((u) => u.email.toLowerCase() === email);
         return new Response(JSON.stringify({ rows: found ? [found] : [] }), { status: 200 });
       }
-      if (q.startsWith('INSERT INTO nexus_users') && q.includes('WHERE NOT EXISTS')) {
+      if (q.includes('FROM nexus_claim_admin_bootstrap')) {
         if (Array.from(users.values()).some((u) => u.role === 'ADMIN' && u.is_active)) {
-          return new Response(JSON.stringify({ rows: [] }), { status: 200 });
+          return new Response(
+            JSON.stringify({
+              rows: [
+                {
+                  claimed: false,
+                  conflict: true,
+                  admin_already_exists: true,
+                  reason: 'Administrator bootstrap is unavailable or already completed.',
+                },
+              ],
+            }),
+            { status: 200 }
+          );
         }
         const row: SimUserRow = {
           id: String(params[0]),
-          email: String(params[1]),
+          email: String(params[1]).toLowerCase(),
           display_name: String(params[2]),
           password_hash: String(params[3]),
           role: 'ADMIN',
@@ -1046,7 +1115,12 @@ test('Edge Security PoC: Missing ADMIN_CLAIM_PASSCODE fails closed on HTTPS, wro
           created_at: String(params[4]),
         };
         users.set(row.id, row);
-        return new Response(JSON.stringify({ rows: [{ id: row.id }] }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            rows: [{ claimed: true, conflict: false, admin_already_exists: false, reason: 'OK' }],
+          }),
+          { status: 200 }
+        );
       }
       if (q.startsWith('INSERT INTO nexus_sessions')) {
         const row: SimSessionRow = {
@@ -1217,11 +1291,12 @@ test('Edge Concurrency & Stress Test: 100 concurrent virtual users / 1,000 mixed
       const params = parsed.params || [];
 
       if (q === 'SELECT 1') return new Response(JSON.stringify({ rows: [{ ok: 1 }] }), { status: 200 });
-      if (q.startsWith('WITH prev AS') && q.includes('nexus_rate_limits')) {
+      if (q.includes('FROM nexus_consume_rate_limit')) {
         const key = String(params[0]);
         const nowTs = Number(params[1]);
-        const cutoff = Number(params[2]);
+        const windowMs = Number(params[2]);
         const maxReq = Number(params[3]);
+        const cutoff = nowTs - windowMs;
         const prev = rateLimits.get(key);
         const recent = (prev?.timestamps || []).filter((t) => typeof t === 'number' && t > cutoff);
         const allowed = recent.length < maxReq;
@@ -1413,11 +1488,12 @@ test('Edge Admin Bootstrap Complete 9-Case Matrix (localhost fail-closed, one-ti
       const q = (parsed.query || '').trim();
       const params = parsed.params || [];
 
-      if (q.startsWith('WITH prev AS') && q.includes('nexus_rate_limits')) {
+      if (q.includes('FROM nexus_consume_rate_limit')) {
         const key = String(params[0]);
         const nowTs = Number(params[1]);
-        const cutoff = Number(params[2]);
+        const windowMs = Number(params[2]);
         const maxReq = Number(params[3]);
+        const cutoff = nowTs - windowMs;
         const prev = rateLimits.get(key);
         const recent = (prev?.timestamps || []).filter((t) => typeof t === 'number' && t > cutoff);
         const allowed = recent.length < maxReq;
@@ -1447,22 +1523,59 @@ test('Edge Admin Bootstrap Complete 9-Case Matrix (localhost fail-closed, one-ti
         const found = Array.from(users.values()).find((u) => u.email.toLowerCase() === email);
         return new Response(JSON.stringify({ rows: found ? [found] : [] }), { status: 200 });
       }
-      if (q.startsWith('INSERT INTO nexus_users') && q.includes('WHERE NOT EXISTS')) {
+      if (q.includes('FROM nexus_claim_admin_bootstrap')) {
         const lock = globalState.get('admin_bootstrap_lock') as { locked?: boolean } | undefined;
         if (lock?.locked || Array.from(users.values()).some((u) => u.role === 'ADMIN' && u.is_active)) {
-          return new Response(JSON.stringify({ rows: [] }), { status: 200 });
+          return new Response(
+            JSON.stringify({
+              rows: [
+                {
+                  claimed: false,
+                  conflict: true,
+                  admin_already_exists: true,
+                  reason: 'Administrator bootstrap is unavailable or already completed.',
+                },
+              ],
+            }),
+            { status: 200 }
+          );
         }
         const row: SimUserRow = {
           id: String(params[0]),
-          email: String(params[1]),
+          email: String(params[1]).toLowerCase(),
           display_name: String(params[2]),
           password_hash: String(params[3]),
           role: 'ADMIN',
           is_active: true,
           created_at: String(params[4]),
         };
+        if (Array.from(users.values()).some((u) => u.email.toLowerCase() === row.email)) {
+          return new Response(
+            JSON.stringify({
+              rows: [
+                {
+                  claimed: false,
+                  conflict: true,
+                  admin_already_exists: false,
+                  reason: 'Administrator bootstrap cannot be completed for the supplied credentials.',
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
         users.set(row.id, row);
-        return new Response(JSON.stringify({ rows: [{ id: row.id }] }), { status: 200 });
+        globalState.set('admin_bootstrap_lock', {
+          locked: true,
+          claimedAt: Number(params[5]) || Date.now(),
+          adminUserId: row.id,
+        });
+        return new Response(
+          JSON.stringify({
+            rows: [{ claimed: true, conflict: false, admin_already_exists: false, reason: 'OK' }],
+          }),
+          { status: 200 }
+        );
       }
       if (q.startsWith('INSERT INTO nexus_sessions')) {
         const row: SimSessionRow = {
@@ -1695,6 +1808,60 @@ test('Supabase PostgREST Parity: >200 users exact Content-Range bootstrap check 
         return new Response(JSON.stringify([{ allowed, timestamps: nextTs }]), { status: 200 });
       }
 
+      if (rel === 'rpc/nexus_record_login_failure') {
+        if (failRpc) return new Response('RPC Function Error', { status: 500 });
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          p_bucket_key: string;
+          p_now: number;
+          p_window_ms: number;
+          p_max_attempts: number;
+          p_lockout_ms: number;
+        };
+        const cutoff = body.p_now - body.p_window_ms;
+        const recent = (rateLimits.get(body.p_bucket_key) || []).filter((t) => t > cutoff);
+        recent.push(body.p_now);
+        rateLimits.set(body.p_bucket_key, recent);
+        const lockedUntil = recent.length >= body.p_max_attempts ? body.p_now + body.p_lockout_ms : 0;
+        return new Response(JSON.stringify([{ locked_until: lockedUntil, failures: recent.length }]), { status: 200 });
+      }
+
+      if (rel === 'rpc/nexus_claim_admin_bootstrap') {
+        if (failRpc) return new Response('RPC Function Error', { status: 500 });
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          p_user_id: string;
+          p_email: string;
+          p_display_name: string;
+          p_password_hash: string;
+          p_created_at: string;
+        };
+        if (supaUsers.some((u) => u.role === 'ADMIN' && u.is_active)) {
+          return new Response(
+            JSON.stringify([
+              {
+                claimed: false,
+                conflict: true,
+                admin_already_exists: true,
+                reason: 'Administrator bootstrap is unavailable or already completed.',
+              },
+            ]),
+            { status: 200 }
+          );
+        }
+        supaUsers.push({
+          id: body.p_user_id,
+          email: body.p_email.toLowerCase(),
+          display_name: body.p_display_name,
+          password_hash: body.p_password_hash,
+          role: 'ADMIN',
+          is_active: true,
+          created_at: body.p_created_at,
+        });
+        return new Response(
+          JSON.stringify([{ claimed: true, conflict: false, admin_already_exists: false, reason: 'OK' }]),
+          { status: 200 }
+        );
+      }
+
       return new Response(JSON.stringify([]), { status: 200 });
     }
     return new Response('{}', { status: 404 });
@@ -1824,3 +1991,299 @@ test('Edge Native Macro Adapter: fetches Yahoo Finance DXY/US10Y/SP500/ETF & US 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Edge Hardening: single-bucket 100-concurrency rate limit, window expiry reset, DB error sanitization & production CORS lockdown', async () => {
+  const {
+    consumeEdgeRateLimit,
+    recordEdgeLoginFailure,
+    pingEdgeDatabase,
+    sanitizeDbError,
+  } = await import('./edgeDbClient');
+
+  // 1. Secret redaction in DB error strings
+  const leaked = sanitizeDbError(
+    'Failed connecting to postgres://admin:SuperSecretPass99@ep-db.neon.tech/neondb with Bearer eyJabc.123.xyz apikey=secret_key_123'
+  );
+  assert.equal(leaked.includes('SuperSecretPass99'), false);
+  assert.equal(leaked.includes('eyJabc.123.xyz'), false);
+  assert.equal(leaked.includes('secret_key_123'), false);
+  assert.ok(leaked.includes('[REDACTED_DSN]'));
+
+  const originalFetch = globalThis.fetch;
+  const neonBuckets = new Map<string, { timestamps: number[]; locked_until: number; failures: number }>();
+  let pingCalls = 0;
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr.startsWith('https://neon.hardening.test/sql')) {
+      const parsed = JSON.parse(String(init?.body || '{}')) as { query?: string; params?: unknown[] };
+      const q = (parsed.query || '').trim();
+      const params = parsed.params || [];
+
+      if (q.includes('SELECT 1 AS ok')) {
+        pingCalls++;
+        if (pingCalls === 1) {
+          return new Response('postgres://user:secret@host/db temporary 503', { status: 503 });
+        }
+        return new Response(JSON.stringify({ rows: [{ ok: 1 }] }), { status: 200 });
+      }
+      if (q.includes('FROM nexus_consume_rate_limit')) {
+        const key = String(params[0]);
+        const nowTs = Number(params[1]);
+        const cutoff = nowTs - Number(params[2]);
+        const maxReq = Number(params[3]);
+        const prev = neonBuckets.get(key) || { timestamps: [], locked_until: 0, failures: 0 };
+        const recent = prev.timestamps.filter((t) => t > cutoff);
+        const allowed = recent.length < maxReq;
+        const nextTs = allowed ? [...recent, nowTs] : recent;
+        neonBuckets.set(key, { ...prev, timestamps: nextTs });
+        return new Response(JSON.stringify({ rows: [{ allowed, timestamps: nextTs }] }), { status: 200 });
+      }
+      if (q.includes('FROM nexus_record_login_failure')) {
+        const key = String(params[0]);
+        const nowTs = Number(params[1]);
+        const cutoff = nowTs - Number(params[2]);
+        const maxAttempts = Number(params[3]);
+        const lockoutMs = Number(params[4]);
+        const prev = neonBuckets.get(key) || { timestamps: [], locked_until: 0, failures: 0 };
+        const recent = prev.timestamps.filter((t) => t > cutoff);
+        recent.push(nowTs);
+        const lockedUntil = recent.length >= maxAttempts ? Math.max(prev.locked_until, nowTs + lockoutMs) : prev.locked_until;
+        neonBuckets.set(key, { timestamps: recent, locked_until: lockedUntil, failures: recent.length });
+        return new Response(
+          JSON.stringify({ rows: [{ locked_until: lockedUntil, failures: recent.length }] }),
+          { status: 200 }
+        );
+      }
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const env: EdgeGatewayEnv = {
+    SESSION_SECRET: 'hardening-edge-secret-key-32bytes!',
+    APP_URL: 'https://prod.nexus-crypto.workers.dev',
+    NEON_HTTP_SQL_ENDPOINT: 'https://neon.hardening.test/sql',
+    DATABASE_URL: 'postgres://user:pass@neon.hardening.test/nexus',
+  };
+
+  try {
+    // 2. Bounded transient retry on idempotent SELECT 1 recovers cleanly
+    const pingRes = await pingEdgeDatabase(env);
+    assert.equal(pingRes.connected, true);
+    assert.equal(pingCalls, 2);
+
+    // 3. Single-bucket 100-concurrency rate limit accuracy & window expiry reset
+    const tBase = 1_760_000_000_000;
+    const burstResults = await Promise.all(
+      Array.from({ length: 100 }, (_, i) =>
+        consumeEdgeRateLimit(env, 'rl:single-hot-bucket', 10, 60_000, tBase + i)
+      )
+    );
+    assert.equal(burstResults.filter((r) => r.allowed).length, 10);
+    assert.equal(burstResults.filter((r) => !r.allowed).length, 90);
+
+    // After window expiry (>60s), bucket resets cleanly
+    const afterExpiry = await consumeEdgeRateLimit(env, 'rl:single-hot-bucket', 10, 60_000, tBase + 61_000);
+    assert.equal(afterExpiry.allowed, true);
+    assert.equal(afterExpiry.remaining, 9);
+
+    // 4. Atomic lockout triggers accurately at threshold 5
+    for (let i = 0; i < 4; i++) {
+      const f = await recordEdgeLoginFailure(env, ['user@nexus.io'], tBase + i * 500, 5, 15 * 60_000, 5 * 60_000);
+      assert.equal(f.locked, false);
+    }
+    const lockTrigger = await recordEdgeLoginFailure(env, ['user@nexus.io'], tBase + 2500, 5, 15 * 60_000, 5 * 60_000);
+    assert.equal(lockTrigger.locked, true);
+    assert.equal(lockTrigger.failures, 5);
+
+    // 5. Production Edge CORS blocks arbitrary http://localhost:5173 unless explicitly configured
+    const blockedLocalCors = await handleEdgeRequest(
+      new Request('https://prod.nexus-crypto.workers.dev/api/health/live', {
+        method: 'GET',
+        headers: { Origin: 'http://localhost:5173' },
+      }),
+      env
+    );
+    assert.equal(blockedLocalCors.status, 403);
+
+    // Same production origin succeeds with CORS allow-origin header
+    const allowedProdCors = await handleEdgeRequest(
+      new Request('https://prod.nexus-crypto.workers.dev/api/health/live', {
+        method: 'GET',
+        headers: { Origin: 'https://prod.nexus-crypto.workers.dev' },
+      }),
+      env
+    );
+    assert.equal(allowedProdCors.status, 200);
+    assert.equal(
+      allowedProdCors.headers.get('Access-Control-Allow-Origin'),
+      'https://prod.nexus-crypto.workers.dev'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Edge Parity: /api/health exposes aiModelRegistry and /api/execution/preview enforces Part 9 risk controls', async () => {
+  const { handleEdgeRequest } = await import('./apiGateway');
+  const originalFetch = globalThis.fetch;
+
+  const userRecord = {
+    id: 'usr-edge-risk-1',
+    email: 'edge.risk@nexus.io',
+    displayName: 'Edge Risk',
+    passwordHash: 'hash',
+    role: 'TRADER' as const,
+    isActive: true,
+    createdAt: new Date().toISOString(),
+  };
+
+  let workspaceState = {
+    userId: userRecord.id,
+    portfolio: [],
+    accountEquityUsd: 10000,
+    paperAccount: {
+      balanceUsd: 10000,
+      initialBalanceUsd: 10000,
+      orders: [
+        {
+          orderId: 'ORD-OPEN-1',
+          symbol: 'BTCUSDT',
+          side: 'LONG',
+          orderType: 'MARKET',
+          leverage: 2,
+          quantity: 0.1,
+          remainingQuantity: 0.1,
+          entryPrice: 50000,
+          markPrice: 50000,
+          marginUsedUsd: 2500,
+          stopLoss: 49000,
+          takeProfit2: 53000,
+          status: 'OPEN',
+          realizedPnlUsd: 0,
+          unrealizedPnlUsd: 0,
+          createdAt: Date.now() - 3600_000,
+          events: [],
+        },
+      ],
+    },
+    alerts: [],
+    priceAlertRules: [],
+    backtestResults: [],
+    riskSettings: {
+      maxRiskPerTradePct: 5,
+      maxDailyLossPct: 5,
+      maxPortfolioDrawdownPct: 15,
+      maxTotalExposureRatio: 3,
+      maxWeeklyDrawdownPct: 10,
+      maxLeverage: 5,
+      maxOpenPositions: 1,
+      maxCorrelatedExposureRatio: 2,
+      maxConsecutiveLosses: 3,
+      timezone: 'UTC' as const,
+    },
+    version: 1,
+  };
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr.includes('api.binance.com/api/v3/ticker/24hr') || urlStr.includes('api.bybit.com') || urlStr.includes('okx.com')) {
+      return new Response(
+        JSON.stringify([
+          { symbol: 'BTCUSDT', lastPrice: '50000', priceChangePercent: '1.2', highPrice: '51000', lowPrice: '49000', quoteVolume: '1000000000', volume: '20000' },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (urlStr.startsWith('https://neon.edge-risk.test/sql')) {
+      const parsed = JSON.parse(String(init?.body || '{}')) as { query?: string };
+      const q = parsed.query || '';
+      if (q.includes('SELECT 1')) return new Response(JSON.stringify({ rows: [{ ok: 1 }] }), { status: 200 });
+      if (q.includes('FROM nexus_consume_rate_limit')) return new Response(JSON.stringify({ rows: [{ allowed: true, timestamps: [Date.now()] }] }), { status: 200 });
+      if (q.includes('FROM nexus_global_state')) return new Response(JSON.stringify({ rows: [] }), { status: 200 });
+      if (q.includes('FROM nexus_users')) return new Response(JSON.stringify({ rows: [{ id: userRecord.id, email: userRecord.email, display_name: userRecord.displayName, password_hash: userRecord.passwordHash, role: 'TRADER', is_active: true, created_at: userRecord.createdAt }] }), { status: 200 });
+      if (q.includes('FROM nexus_sessions')) {
+        return new Response(
+          JSON.stringify({
+            rows: [
+              {
+                session_id: 'ses-risk-1',
+                user_id: userRecord.id,
+                created_at: Date.now() - 1000,
+                expires_at: Date.now() + 86_400_000,
+                revoked: false,
+                u_email: userRecord.email,
+                u_display_name: userRecord.displayName,
+                u_password_hash: userRecord.passwordHash,
+                u_role: 'TRADER',
+                u_is_active: true,
+                u_created_at: userRecord.createdAt,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (q.includes('FROM nexus_user_workspaces')) return new Response(JSON.stringify({ rows: [{ workspace_payload: workspaceState }] }), { status: 200 });
+      return new Response(JSON.stringify({ rows: [] }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const secret = 'edge-part9-risk-secret-key-32bytes!!';
+  const env: EdgeGatewayEnv = {
+    SESSION_SECRET: secret,
+    APP_URL: 'https://edge.nexus.test',
+    NEON_HTTP_SQL_ENDPOINT: 'https://neon.edge-risk.test/sql',
+    DATABASE_URL: 'postgres://user:pass@neon.edge-risk.test/nexus',
+  };
+
+  try {
+    const { signEdgeSessionToken } = await import('./edgeAuth');
+    const signed = await signEdgeSessionToken({ id: userRecord.id, role: 'TRADER' }, 'ses-risk-1', secret);
+    const token = signed.token;
+
+    const healthRes = await handleEdgeRequest(new Request('https://edge.nexus.test/api/health'), env);
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as {
+      aiModelRegistry?: { models?: Record<string, { status: string }> };
+    };
+    assert.ok(healthJson.aiModelRegistry?.models?.['gemini-4-hydrogen']);
+    assert.ok(healthJson.aiModelRegistry?.models?.['gemini-decision-1']);
+
+    // Edge /api/execution/preview blocks order because openPositionsCount (1) >= maxOpenPositions (1)
+    const previewRes = await handleEdgeRequest(
+      new Request('https://edge.nexus.test/api/execution/preview', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          symbol: 'BTCUSDT',
+          exchange: 'BINANCE',
+          side: 'LONG',
+          orderType: 'MARKET',
+          entryPrice: 50000,
+          stopLoss: 49500,
+          takeProfit: 52000,
+          marginUsd: 500,
+          leverage: 3,
+          requestedStage: 'EXCHANGE_TESTNET_DRY_RUN',
+        }),
+      }),
+      env
+    );
+    assert.equal(previewRes.status, 200);
+    const previewJson = (await previewRes.json()) as {
+      approved: boolean;
+      checks: Array<{ name: string; passed: boolean }>;
+    };
+    assert.equal(previewJson.approved, false);
+    assert.equal(previewJson.checks.find((c) => c.name === 'Max Open Positions Guard')?.passed, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+

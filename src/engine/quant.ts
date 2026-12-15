@@ -914,34 +914,41 @@ export function analyzeQuantMetrics(
   const annFactor = periodsPerYearMap[timeframe] || 8760;
 
   const mean = returns.reduce((a, b) => a + b, 0) / n;
-  const variance = returns.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / (n - 1);
+  const varianceRaw = returns.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / Math.max(1, n - 1);
+  const variance = Number.isFinite(varianceRaw) && varianceRaw > 1e-18 ? varianceRaw : 0;
   const std = Math.sqrt(variance);
   const downside = returns.filter((r) => r < 0);
-  const downVar = downside.length > 0 ? downside.reduce((a, b) => a + b * b, 0) / downside.length : variance;
+  const downVarRaw = downside.length > 0 ? downside.reduce((a, b) => a + b * b, 0) / downside.length : variance;
+  const downVar = Number.isFinite(downVarRaw) && downVarRaw > 1e-18 ? downVarRaw : 0;
   const downStd = Math.sqrt(downVar);
 
-  const annualizedVolatilityPct = std * Math.sqrt(annFactor) * 100;
-  const sharpeEstimate = std > 0 ? (mean / std) * Math.sqrt(annFactor) : 0;
-  const sortinoEstimate = downStd > 0 ? (mean / downStd) * Math.sqrt(annFactor) : 0;
+  const annVolRaw = std * Math.sqrt(annFactor) * 100;
+  const annualizedVolatilityPct = Number.isFinite(annVolRaw) ? annVolRaw : 0;
+  const sharpeRaw = std > 1e-12 ? (mean / std) * Math.sqrt(annFactor) : 0;
+  const sharpeEstimate = Number.isFinite(sharpeRaw) ? sharpeRaw : 0;
+  const sortinoRaw = downStd > 1e-12 ? (mean / downStd) * Math.sqrt(annFactor) : 0;
+  const sortinoEstimate = Number.isFinite(sortinoRaw) ? sortinoRaw : 0;
 
   let peak = closes[0];
   let maxDD = 0;
   for (const c of closes) {
     if (c > peak) peak = c;
-    const dd = ((peak - c) / peak) * 100;
-    if (dd > maxDD) maxDD = dd;
+    const dd = peak > 0 ? ((peak - c) / peak) * 100 : 0;
+    if (Number.isFinite(dd) && dd > maxDD) maxDD = dd;
   }
 
   const lastReturn = returns[n - 1];
   const momentumWindow = returns.slice(-6).reduce((a, b) => a + b, 0);
-  const momentumZScore = std > 0 ? momentumWindow / (std * Math.sqrt(6)) : 0;
+  const momZRaw = std > 1e-12 ? momentumWindow / (std * Math.sqrt(6)) : 0;
+  const momentumZScore = Number.isFinite(momZRaw) ? momZRaw : 0;
 
   const sma20 = calcSMA(closes, 20);
   const lastSma20 = sma20[sma20.length - 1] || closes[closes.length - 1];
-  const devArr = closes.slice(-20).map((c) => (c - lastSma20) / lastSma20);
+  const devArr = lastSma20 > 0 ? closes.slice(-20).map((c) => (c - lastSma20) / lastSma20) : [0];
   const devStd = Math.sqrt(devArr.reduce((a, b) => a + b * b, 0) / Math.max(1, devArr.length));
-  const lastDev = (closes[closes.length - 1] - lastSma20) / lastSma20;
-  const meanReversionZScore = devStd > 0 ? lastDev / devStd : 0;
+  const lastDev = lastSma20 > 0 ? (closes[closes.length - 1] - lastSma20) / lastSma20 : 0;
+  const meanRevZRaw = devStd > 1e-12 ? lastDev / devStd : 0;
+  const meanReversionZScore = Number.isFinite(meanRevZRaw) ? meanRevZRaw : 0;
 
   // Non-overlapping 4-bar continuation rate (eliminates autocorrelated step=1 overlap bias)
   let upSignals = 0;

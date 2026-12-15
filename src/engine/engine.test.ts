@@ -9,6 +9,12 @@ import {
   calcSessionVWAP,
   calcVolumeProfile,
 } from './quant';
+import {
+  classifyGeminiFailureStatus,
+  createGeminiModelRegistry,
+  recordGeminiModelOutcome,
+} from './geminiRegistry';
+import { synthesizeAdversarialDebateRounds } from './debateEngine';
 import { buildDeterministicSignal } from './signals';
 import {
   assertMarketSeparation,
@@ -33,7 +39,11 @@ import {
   resolveChartVisibleCount,
 } from './candlestick';
 import { translateDomainLabel } from '../i18n/translations';
-import { computeMacroContextSummary } from './macroIntelligence';
+import {
+  computeMacroContextSummary,
+  normalizeMacroAssetQuote,
+  normalizeUs10yYieldPct,
+} from './macroIntelligence';
 import { computeCvdAndLiquidationMap } from './cvdLiquidation';
 import {
   computeD3TreemapLayout,
@@ -3070,7 +3080,12 @@ test('51. MacroIntelligence computes Risk-On tailwinds, Risk-Off tightening, and
   assert.equal(riskOn.dataAvailable, true);
   assert.ok(riskOn.macroScore >= 70);
   assert.equal(riskOn.macroRegime, 'HỖ TRỢ TĂNG TRƯỞNG (RISK-ON)');
-  assert.equal(riskOn.etfFlowVerdictVi, 'DÒNG VỐN ETF HỖ TRỢ TĂNG');
+  assert.equal(riskOn.etfFlowVerdictVi, 'RỔ ETF TĂNG GIÁ THỨ CẤP');
+  assert.equal(riskOn.etfTotalShareVolume, 42_000_000);
+  assert.equal(riskOn.etfCreationRedemptionFlow?.status, 'UNAVAILABLE');
+  assert.equal(riskOn.etfCreationRedemptionFlow?.netFlowUsd, null);
+  assert.equal(riskOn.etfNetInflowOutflow?.status, 'UNAVAILABLE');
+  assert.equal(riskOn.etfNetInflowOutflow?.netInflowUsd, null);
   assert.equal(riskOn.agentStance, 'LONG');
 
   const riskOff = computeMacroContextSummary({
@@ -3282,7 +3297,7 @@ test('53. Synchronized Signal Risk Gate and NexusAlphaCommand integrate live Mac
       etfProxies: [],
       etfTotalDollarVolumeUsd: 0,
       etfWeightedChange1dPct: -1.5,
-      etfFlowVerdictVi: 'DÒNG VỐN ETF ÁP LỰC RÚT',
+      etfFlowVerdictVi: 'RỔ ETF GIẢM GIÁ THỨ CẤP',
       liquidityHeadwindVi: 'Thắt chặt thanh khoản',
       agentStance: 'SHORT',
       agentConfidence: 76,
@@ -3350,7 +3365,7 @@ test('53. Synchronized Signal Risk Gate and NexusAlphaCommand integrate live Mac
       etfProxies: [],
       etfTotalDollarVolumeUsd: 0,
       etfWeightedChange1dPct: -1.2,
-      etfFlowVerdictVi: 'DÒNG VỐN ETF ÁP LỰC RÚT',
+      etfFlowVerdictVi: 'RỔ ETF GIẢM GIÁ THỨ CẤP',
       liquidityHeadwindVi: 'Headwind',
       agentStance: 'SHORT',
       agentConfidence: 74,
@@ -5569,6 +5584,279 @@ test('Backtest Sortino ratio uses MAR=0 downside semi-deviation across all trade
   const regimeSumTrades = res.regimePerformance!.reduce((acc, r) => acc + r.trades, 0);
   assert.equal(regimeSumTrades, res.totalTrades);
 });
+
+test('62. Macro & ETF Integrity normalizes US10Y ^TNX 10x index points, rejects anomalies, tracks bps & staleness, and separates secondary ETF metrics from UNAVAILABLE primary inflows', () => {
+  const now = 1_750_000_000_000;
+
+  // 1) ^TNX reported as index tenths (42.5 -> 4.25%) vs direct yield (4.25%) vs anomalies
+  const scaled = normalizeUs10yYieldPct(42.5);
+  assert.equal(scaled.yieldPct, 4.25);
+  assert.equal(scaled.scaled, true);
+  assert.equal(scaled.rawUnit, 'INDEX_TENTHS_PCT_POINTS');
+
+  const direct = normalizeUs10yYieldPct(4.25);
+  assert.equal(direct.yieldPct, 4.25);
+  assert.equal(direct.scaled, false);
+
+  for (const invalid of [0, -1.2, 201, NaN, Infinity]) {
+    assert.equal(normalizeUs10yYieldPct(invalid).yieldPct, null);
+  }
+
+  // 2) Normalized US10Y quote computes exact 1D bps delta & handles STALE regularMarketTime
+  const us10yLive = normalizeMacroAssetQuote({
+    symbol: 'US10Y',
+    nameVi: 'Lợi suất Trái phiếu Mỹ 10Y',
+    category: 'YIELD',
+    latestRawPrice: 42.5,
+    prev1dRawPrice: 43.5,
+    prev5dRawPrice: 41.0,
+    regularMarketTimeSec: Math.floor((now - 600_000) / 1000),
+    source: 'Yahoo Finance',
+    now,
+  });
+  assert.equal(us10yLive.available, true);
+  assert.equal(us10yLive.price, 4.25);
+  assert.equal(us10yLive.unit, 'PERCENT_YIELD');
+  assert.equal(us10yLive.change1dBps, -10);
+  assert.equal(us10yLive.freshnessStatus, 'LIVE');
+  assert.equal(us10yLive.verified, true);
+
+  const staleQuote = normalizeMacroAssetQuote({
+    symbol: 'US10Y',
+    nameVi: 'Lợi suất Trái phiếu Mỹ 10Y',
+    category: 'YIELD',
+    latestRawPrice: 4.35,
+    regularMarketTimeSec: Math.floor((now - 6 * 86_400_000) / 1000),
+    source: 'Yahoo Finance',
+    now,
+  });
+  assert.equal(staleQuote.freshnessStatus, 'STALE');
+  assert.equal(staleQuote.verified, false);
+
+  const rejectedYield = normalizeMacroAssetQuote({
+    symbol: 'US10Y',
+    nameVi: 'Lợi suất Trái phiếu Mỹ 10Y',
+    category: 'YIELD',
+    latestRawPrice: 250,
+    source: 'Yahoo Finance',
+    now,
+  });
+  assert.equal(rejectedYield.available, false);
+  assert.equal(rejectedYield.price, null);
+  assert.equal(rejectedYield.freshnessStatus, 'UNAVAILABLE');
+
+  // 3) Partial ETF basket + 5 separated metrics (Price, ShareVol, DollarVol, Primary Creation/Redemption = UNAVAILABLE, Net Inflow = UNAVAILABLE)
+  const ibit = normalizeMacroAssetQuote({
+    symbol: 'IBIT',
+    nameVi: 'BlackRock iShares Bitcoin Trust',
+    category: 'SPOT_ETF',
+    latestRawPrice: 50.0,
+    prev1dRawPrice: 49.0,
+    latestVolume: 10_000_000,
+    regularMarketTimeSec: Math.floor((now - 300_000) / 1000),
+    source: 'Yahoo Finance',
+    now,
+  });
+  const fbtcOffline = normalizeMacroAssetQuote({
+    symbol: 'FBTC',
+    nameVi: 'Fidelity Wise Origin Bitcoin',
+    category: 'SPOT_ETF',
+    latestRawPrice: null,
+    source: 'Yahoo Finance (Unavailable)',
+    now,
+  });
+  const etha = normalizeMacroAssetQuote({
+    symbol: 'ETHA',
+    nameVi: 'BlackRock iShares Ethereum Trust',
+    category: 'SPOT_ETF',
+    latestRawPrice: 25.0,
+    prev1dRawPrice: 25.0,
+    latestVolume: 4_000_000,
+    regularMarketTimeSec: Math.floor((now - 300_000) / 1000),
+    source: 'Yahoo Finance',
+    now,
+  });
+
+  const macro = computeMacroContextSummary({
+    dxy: null,
+    us10y: us10yLive,
+    sp500: null,
+    etfProxies: [ibit, fbtcOffline, etha],
+    now,
+  });
+
+  assert.equal(macro.dataAvailable, true);
+  assert.equal(macro.etfTotalShareVolume, 14_000_000);
+  assert.equal(macro.etfTotalDollarVolumeUsd, 600_000_000);
+  assert.ok(macro.etfWeightedChange1dPct > 1.5);
+  assert.equal(macro.etfFlowVerdictVi, 'RỔ ETF TĂNG GIÁ THỨ CẤP');
+  assert.equal(macro.etfCreationRedemptionFlow?.status, 'UNAVAILABLE');
+  assert.equal(macro.etfCreationRedemptionFlow?.netSharesDelta, null);
+  assert.equal(macro.etfCreationRedemptionFlow?.netFlowUsd, null);
+  assert.equal(macro.etfCreationRedemptionFlow?.verified, false);
+  assert.equal(macro.etfNetInflowOutflow?.status, 'UNAVAILABLE');
+  assert.equal(macro.etfNetInflowOutflow?.netInflowUsd, null);
+  assert.equal(macro.etfNetInflowOutflow?.verified, false);
+  // Explicit 5-metric separation checks
+  assert.equal(macro.etfNetInflows?.status, 'UNAVAILABLE');
+  assert.equal(macro.etfNetInflows?.netInflowUsd, null);
+  assert.equal(macro.etfNetInflows?.verified, false);
+  assert.equal(macro.etfNetOutflows?.status, 'UNAVAILABLE');
+  assert.equal(macro.etfNetOutflows?.netOutflowUsd, null);
+  assert.equal(macro.etfNetOutflows?.verified, false);
+  assert.equal(macro.etfAssetsUnderManagement?.status, 'UNAVAILABLE');
+  assert.equal(macro.etfAssetsUnderManagement?.aumUsd, null);
+  assert.equal(macro.etfAssetsUnderManagement?.verified, false);
+});
+
+test('63. Gemini Model Capability Registry tracks AVAILABLE / UNAVAILABLE / UNSUPPORTED / RATE_LIMITED / CONFIGURATION_ERROR cleanly', () => {
+  const initial = createGeminiModelRegistry(false, 1000);
+  assert.equal(initial.configured, false);
+  assert.equal(initial.models['gemini-4-hydrogen'].status, 'CONFIGURATION_ERROR');
+  assert.equal(initial.models['gemini-decision-1'].status, 'CONFIGURATION_ERROR');
+
+  const probed = createGeminiModelRegistry(true, 2000);
+  assert.equal(probed.models['gemini-4-hydrogen'].status, 'UNPROBED');
+
+  let reg = recordGeminiModelOutcome(probed, {
+    model: 'gemini-4-hydrogen',
+    ok: true,
+    latencyMs: 320,
+    now: 3000,
+  });
+  assert.equal(reg.anyAvailable, true);
+  assert.equal(reg.models['gemini-4-hydrogen'].status, 'AVAILABLE');
+  assert.equal(reg.models['gemini-4-hydrogen'].lastLatencyMs, 320);
+
+  reg = recordGeminiModelOutcome(reg, {
+    model: 'gemini-decision-1',
+    ok: false,
+    error: new Error('404 NOT_FOUND: model gemini-decision-1 is unsupported'),
+    now: 4000,
+  });
+  assert.equal(reg.models['gemini-decision-1'].status, 'UNSUPPORTED');
+  assert.equal(classifyGeminiFailureStatus(new Error('429 RESOURCE_EXHAUSTED quota')), 'RATE_LIMITED');
+  assert.equal(classifyGeminiFailureStatus(new Error('503 Service Unavailable')), 'UNAVAILABLE');
+  assert.equal(classifyGeminiFailureStatus(new Error('401 API_KEY invalid')), 'CONFIGURATION_ERROR');
+});
+
+test('64. Adversarial 7-Round Debate extracts real pairwise conflicts and tracks Risk Gate position changes', () => {
+  const candles: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }> = [];
+  let p = 50000;
+  for (let i = 0; i < 60; i++) {
+    p += i % 3 === 0 ? 180 : -60;
+    candles.push({
+      time: 1_700_000_000_000 + i * 3600_000,
+      open: p - 50,
+      high: p + 120,
+      low: p - 120,
+      close: p,
+      volume: 1200 + i * 25,
+    });
+  }
+  const tech = analyzeTechnicals(candles, '1h');
+  const quant = analyzeQuantMetrics(candles, '1h', candles);
+  const liq = analyzeLiquidityAndSMC(candles);
+  const sig = buildDeterministicSignal({
+    ticker: {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      marketType: 'SPOT',
+      price: p,
+      priceChange24hPct: 1.8,
+      high24h: p + 400,
+      low24h: p - 400,
+      volume24hQuote: 900_000_000,
+      volume24hBase: 18_000,
+    },
+    timeframe: '1h',
+    primaryTech: tech,
+    quant,
+    liquidity: liq,
+    dataQuality: {
+      source: 'Binance',
+      status: 'LIVE',
+      fetchedAt: Date.now(),
+      latencyMs: 12,
+      freshnessSec: 2,
+      isStale: false,
+      hasMissingValues: false,
+      hasOutliers: false,
+      timeframe: '1h',
+      completenessPct: 100,
+      candleConfirmationStatus: 'CLOSED_CANDLE',
+      warnings: [],
+    },
+    fearGreedValue: 55,
+  });
+
+  const forcedVetoSignal = {
+    ...sig,
+    direction: 'NO TRADE' as const,
+    riskGateVerdict: 'KHÔNG GIAO DỊCH' as const,
+    riskGateNotes: 'Veto do xung đột R:R ròng dưới ngưỡng an toàn.',
+  };
+
+  const mockReports = [
+    { agentId: 'AGENT_01_MARKET_INTEL' as const, agentCode: 'AG-01', agentName: 'Market Intel', stance: 'LONG' as const, confidence: 70, thesis: 'Dòng tiền ổn định', evidence: [], counterEvidence: [], invalidationCondition: 'Mất mốc hỗ trợ', dataAvailable: true },
+    { agentId: 'AGENT_02_TECHNICAL' as const, agentCode: 'AG-02', agentName: 'Technical', stance: 'LONG' as const, confidence: 76, thesis: 'Cấu trúc tăng giá', evidence: [], counterEvidence: [], invalidationCondition: 'Đóng nến dưới EMA50', dataAvailable: true },
+    { agentId: 'AGENT_03_QUANT' as const, agentCode: 'AG-03', agentName: 'Quant', stance: 'SHORT' as const, confidence: 68, thesis: 'Xác suất hồi quy giảm ngắn hạn', evidence: [], counterEvidence: [], invalidationCondition: 'Breakout khối lượng lớn', dataAvailable: true },
+    { agentId: 'AGENT_04_SMART_MONEY' as const, agentCode: 'AG-04', agentName: 'Smart Money', stance: 'LONG' as const, confidence: 65, thesis: 'Tường mua dày', evidence: [], counterEvidence: [], invalidationCondition: 'Rút tường Bid', dataAvailable: true },
+    { agentId: 'AGENT_05_DERIVATIVES' as const, agentCode: 'AG-05', agentName: 'Derivatives', stance: 'SHORT' as const, confidence: 64, thesis: 'CVD Futures phân kỳ âm', evidence: [], counterEvidence: [], invalidationCondition: 'CVD đảo chiều dương', dataAvailable: true },
+    { agentId: 'AGENT_06_ONCHAIN' as const, agentCode: 'AG-06', agentName: 'On-chain', stance: 'WAIT' as const, confidence: 50, thesis: 'Thiếu dữ liệu nâng cao', evidence: [], counterEvidence: [], invalidationCondition: 'N/A', dataAvailable: false },
+    { agentId: 'AGENT_08_SENTIMENT' as const, agentCode: 'AG-08', agentName: 'Sentiment', stance: 'WAIT' as const, confidence: 55, thesis: 'Trung tính', evidence: [], counterEvidence: [], invalidationCondition: 'N/A', dataAvailable: true },
+    { agentId: 'AGENT_10_MACRO' as const, agentCode: 'AG-10', agentName: 'Macro', stance: 'WAIT' as const, confidence: 52, thesis: 'Vĩ mô đi ngang', evidence: [], counterEvidence: [], invalidationCondition: 'N/A', dataAvailable: true },
+    { agentId: 'AGENT_09_PATTERN' as const, agentCode: 'AG-09', agentName: 'Pattern & Regime', stance: 'LONG' as const, confidence: 62, thesis: 'Regime tích lũy tăng', evidence: [], counterEvidence: [], invalidationCondition: 'ADX suy yếu', dataAvailable: true },
+    { agentId: 'AGENT_07_NEWS_GEO' as const, agentCode: 'AG-07', agentName: 'News', stance: 'WAIT' as const, confidence: 50, thesis: 'Không có tin sốc', evidence: [], counterEvidence: [], invalidationCondition: 'N/A', dataAvailable: true },
+    { agentId: 'AGENT_12_CONTRARIAN' as const, agentCode: 'AG-12', agentName: 'Contrarian', stance: 'SHORT' as const, confidence: 72, thesis: 'Cảnh báo bull trap vùng kháng cự', evidence: [], counterEvidence: [], invalidationCondition: 'Vượt đỉnh nến H4', dataAvailable: true },
+    { agentId: 'AGENT_13_AUDITOR' as const, agentCode: 'AG-13', agentName: 'Auditor', stance: 'WAIT' as const, confidence: 66, thesis: 'Yêu cầu kiểm tra OOS', evidence: [], counterEvidence: [], invalidationCondition: 'N/A', dataAvailable: true },
+    { agentId: 'AGENT_14_EXECUTION' as const, agentCode: 'AG-14', agentName: 'Execution', stance: 'WAIT' as const, confidence: 60, thesis: 'Chờ hồi về vùng thanh khoản', evidence: [], counterEvidence: [], invalidationCondition: 'N/A', dataAvailable: true },
+    { agentId: 'AGENT_11_RISK_GATE' as const, agentCode: 'AG-11', agentName: 'Risk Gate', stance: 'VETO' as const, confidence: 90, thesis: 'Veto bảo toàn vốn', evidence: [], counterEvidence: [], invalidationCondition: 'N/A', dataAvailable: true },
+    { agentId: 'AGENT_15_SYNTHESIS' as const, agentCode: 'AG-15', agentName: 'Synthesis', stance: 'NO TRADE' as const, confidence: 40, thesis: 'Tuân thủ Risk Gate', evidence: [], counterEvidence: [], invalidationCondition: 'N/A', dataAvailable: true },
+  ];
+
+  const rounds = synthesizeAdversarialDebateRounds({
+    reports: mockReports,
+    finalSignal: forcedVetoSignal,
+    primaryTech: tech,
+    quant,
+    liquidity: liq,
+    onChainConnected: false,
+  });
+
+  assert.equal(rounds.length, 7);
+  assert.ok(rounds[0].conflicts.length > 0, 'Round 1 should surface missing data conflict for AG-06');
+  assert.ok(rounds[1].conflicts.length > 0, 'Round 2 should surface LONG vs SHORT / AG-02 vs AG-03 conflict');
+  assert.ok(rounds[2].conflicts.length > 0, 'Round 3 should surface AG-04 vs AG-05 conflict');
+  assert.ok(rounds[3].conflicts.length > 0, 'Round 4 should surface Contrarian conflict');
+  assert.ok(rounds[5].conflicts.length > 0, 'Round 6 should surface Risk Gate VETO conflict');
+  assert.equal(rounds[5].entries[0].changedPosition, true);
+  assert.ok(typeof rounds[5].entries[0].changeReason === 'string' && rounds[5].entries[0].changeReason.length > 0);
+  assert.equal(rounds[6].entries[0].changedPosition, true);
+});
+
+test('65. Quant Metrics remain strictly finite (no NaN or Infinity) on flat zero-variance candle series', () => {
+  const flatCandles = Array.from({ length: 60 }, (_, idx) => ({
+    time: 1_700_000_000_000 + idx * 3600_000,
+    open: 100,
+    high: 100,
+    low: 100,
+    close: 100,
+    volume: 1000,
+  }));
+  const q = analyzeQuantMetrics(flatCandles, '1h', flatCandles);
+  assert.equal(Number.isFinite(q.annualizedVolatilityPct), true);
+  assert.equal(Number.isFinite(q.sharpeEstimate), true);
+  assert.equal(Number.isFinite(q.sortinoEstimate), true);
+  assert.equal(Number.isFinite(q.maxDrawdownWindowPct), true);
+  assert.equal(Number.isFinite(q.momentumZScore), true);
+  assert.equal(Number.isFinite(q.meanReversionZScore), true);
+  assert.equal(q.sharpeEstimate, 0);
+  assert.equal(q.sortinoEstimate, 0);
+});
+
 
 
 

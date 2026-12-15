@@ -554,6 +554,7 @@ export interface DebateSession {
   thinkingLevelUsed?: string;
   groundingSources?: GroundingCitation[];
   decisionGate?: CalibratedDecisionGateResult;
+  modelCapabilityRegistry?: import('./geminiRegistry').GeminiModelRegistrySnapshot;
   agentReports: AgentReport[];
   rounds: DebateRound[];
   unresolvedRisks: string[];
@@ -1160,6 +1161,9 @@ export interface OnChainFlowSummary {
 
 export type MacroAssetCategory = 'FX_INDEX' | 'YIELD' | 'EQUITY' | 'SPOT_ETF';
 
+export type MacroQuoteUnit = 'INDEX_POINTS' | 'PERCENT_YIELD' | 'USD' | 'UNKNOWN';
+export type MacroFreshnessStatus = 'LIVE' | 'STALE' | 'UNAVAILABLE';
+
 export interface MacroAssetQuote {
   symbol: string;
   nameVi: string;
@@ -1167,6 +1171,12 @@ export interface MacroAssetQuote {
   price: number | null;
   change1dPct: number | null;
   change5dPct: number | null;
+  change1dBps?: number | null;
+  unit?: MacroQuoteUnit;
+  rawUnit?: string;
+  freshnessStatus?: MacroFreshnessStatus;
+  verified?: boolean;
+  marketTimeMs?: number | null;
   volume: number | null;
   dollarVolumeUsd: number | null;
   available: boolean;
@@ -1181,10 +1191,46 @@ export type MacroRegimeLabel =
   | 'CHƯA ĐỦ DỮ LIỆU VĨ MÔ';
 
 export type EtfFlowVerdict =
-  | 'DÒNG VỐN ETF HỖ TRỢ TĂNG'
-  | 'DÒNG VỐN ETF TRUNG TÍNH'
-  | 'DÒNG VỐN ETF ÁP LỰC RÚT'
+  | 'RỔ ETF TĂNG GIÁ THỨ CẤP'
+  | 'RỔ ETF ĐI NGANG THỨ CẤP'
+  | 'RỔ ETF GIẢM GIÁ THỨ CẤP'
   | 'CHƯA KẾT NỐI ETF';
+
+export interface EtfCreationRedemptionFlowMetric {
+  status: 'UNAVAILABLE';
+  netSharesDelta: null;
+  netFlowUsd: null;
+  source: string;
+  verified: false;
+}
+
+export interface EtfNetInflowOutflowMetric {
+  status: 'UNAVAILABLE';
+  netInflowUsd: null;
+  noteVi: string;
+  verified: false;
+}
+
+export interface EtfNetInflowsMetric {
+  status: 'AVAILABLE' | 'UNAVAILABLE';
+  netInflowUsd: number | null;
+  noteVi: string;
+  verified: boolean;
+}
+
+export interface EtfNetOutflowsMetric {
+  status: 'AVAILABLE' | 'UNAVAILABLE';
+  netOutflowUsd: number | null;
+  noteVi: string;
+  verified: boolean;
+}
+
+export interface EtfAumMetric {
+  status: 'AVAILABLE' | 'UNAVAILABLE';
+  aumUsd: number | null;
+  noteVi: string;
+  verified: boolean;
+}
 
 export interface MacroContextSummary {
   dataAvailable: boolean;
@@ -1196,9 +1242,24 @@ export interface MacroContextSummary {
   sp500: MacroAssetQuote | null;
   treasuryAvgBillRatePct: number | null;
   etfProxies: MacroAssetQuote[];
+  /** 1. Secondary-market aggregate share volume across reported ETFs */
+  etfTotalShareVolume?: number;
+  /** 2. Secondary-market aggregate dollar volume = SUM(price * shareVolume) */
   etfTotalDollarVolumeUsd: number;
+  /** 1. Dollar-volume-weighted secondary-market 1D share price performance (%) */
   etfWeightedChange1dPct: number;
+  /** Honest secondary-market price verdict — never claims primary creation/redemption net inflow */
   etfFlowVerdictVi: EtfFlowVerdict;
+  /** Primary issuer creation/redemption net shares & USD flow (honestly UNAVAILABLE unless issuer/Farside/SoSoValue feed exists) */
+  etfCreationRedemptionFlow?: EtfCreationRedemptionFlowMetric;
+  /** Primary ETF Net Inflow / Outflow USD (honestly UNAVAILABLE from Yahoo Finance OHLCV) */
+  etfNetInflowOutflow?: EtfNetInflowOutflowMetric;
+  /** 3. Primary ETF Net Inflows (USD) — separated explicitly from secondary volume */
+  etfNetInflows?: EtfNetInflowsMetric;
+  /** 4. Primary ETF Net Outflows (USD) — separated explicitly from secondary volume */
+  etfNetOutflows?: EtfNetOutflowsMetric;
+  /** 5. Primary ETF Assets Under Management (AUM USD) — UNAVAILABLE without verified issuer NAV/holdings feed */
+  etfAssetsUnderManagement?: EtfAumMetric;
   liquidityHeadwindVi: string;
   agentStance: 'LONG' | 'SHORT' | 'WAIT';
   agentConfidence: number;

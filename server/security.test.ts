@@ -18,6 +18,7 @@ import {
   verifyCookieMutationCsrf,
   verifyPassword,
   verifySessionToken,
+  corsAllowlistMiddleware,
 } from './securityCore';
 import { evaluateExecutionPreview, getExecutionReadinessStatus } from './exchangeExecutionService';
 import crypto from 'node:crypto';
@@ -488,7 +489,7 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
 
   // 2. In-memory PgPoolLike verifies migrations, SELECT 1 ping, BEGIN/COMMIT/ROLLBACK, $1..$n params, and snapshot roundtrip
   const queries: Array<{ text: string; params: unknown[] | undefined }> = [];
-  const migrations = new Set<string>();
+  const migrations = new Map<string, string | null>();
   const dbTables = {
     users: new Map<string, Record<string, unknown>>(),
     sessions: new Map<string, Record<string, unknown>>(),
@@ -515,14 +516,24 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
     if (norm.startsWith('SELECT 1')) {
       return { rows: [{ ok: 1 }], rowCount: 1 } as never;
     }
-    if (norm.includes('SELECT version FROM schema_migrations')) {
+    if (
+      norm.startsWith('CREATE EXTENSION') ||
+      norm.startsWith('CREATE TABLE') ||
+      norm.startsWith('CREATE INDEX') ||
+      norm.startsWith('CREATE UNIQUE INDEX') ||
+      norm.startsWith('ALTER TABLE') ||
+      norm.startsWith('CREATE OR REPLACE FUNCTION')
+    ) {
+      return { rows: [], rowCount: 0 } as never;
+    }
+    if (norm.includes('SELECT version') && norm.includes('FROM schema_migrations')) {
       return {
-        rows: Array.from(migrations).map((version) => ({ version })),
+        rows: Array.from(migrations.entries()).map(([version, checksum]) => ({ version, checksum })),
         rowCount: migrations.size,
       } as never;
     }
     if (norm.includes('INSERT INTO schema_migrations')) {
-      migrations.add(String(params?.[0]));
+      migrations.set(String(params?.[0]), params?.[2] ? String(params[2]) : null);
       return { rows: [], rowCount: 1 } as never;
     }
     if (norm.includes('SELECT COUNT(*)::text AS cnt FROM nexus_users')) {
@@ -666,24 +677,10 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
   assert.equal(adapter.getStatus().dbConnected, true);
 
   const applied1 = await adapter.runMigrations();
-  assert.deepEqual(applied1, [
-    '001_initial_core',
-    '002_session_metadata',
-    '003_risk_settings_and_rate_limits',
-    '004_covering_indexes',
-    '005_single_active_admin_and_atomic_guards',
-    '006_atomic_rate_limit_and_bootstrap_lock',
-  ]);
+  assert.deepEqual(applied1, CANONICAL_MIGRATIONS.map((m) => m.version));
   const queriesAfterFirstMig = queries.length;
   const applied2 = await adapter.runMigrations();
-  assert.deepEqual(applied2, [
-    '001_initial_core',
-    '002_session_metadata',
-    '003_risk_settings_and_rate_limits',
-    '004_covering_indexes',
-    '005_single_active_admin_and_atomic_guards',
-    '006_atomic_rate_limit_and_bootstrap_lock',
-  ]);
+  assert.deepEqual(applied2, CANONICAL_MIGRATIONS.map((m) => m.version));
   // Second migration run must be idempotent (BEGIN + schema_migrations check + SELECT + COMMIT, no app-table DDL re-run)
   assert.equal(queries.length - queriesAfterFirstMig, 4);
   assert.equal(
@@ -736,7 +733,7 @@ test('Priority 8: PostgresStorageAdapter handles migrations, parameterized SQL, 
   assert.equal(await adapter.isDatabaseEmpty(), false);
 
   // Verify SQL injection attempt stayed strictly in parameterized $1..$7 values, never interpolated into SQL text
-  const userInsert = queries.find((q) => q.text.includes('INSERT INTO nexus_users'));
+  const userInsert = queries.find((q) => q.text.trimStart().startsWith('INSERT INTO nexus_users'));
   assert.ok(userInsert);
   assert.equal(userInsert!.text.includes('DROP TABLE'), false);
   assert.equal(userInsert!.params?.[2], "Quant '; DROP TABLE nexus_users;--");
@@ -1074,9 +1071,9 @@ test('Migration Parity & Rollback: /db/migrations/*.sql matches CANONICAL_MIGRAT
             legacyTxEvents.push(norm);
             return { rows: [], rowCount: 0 } as never;
           }
-          if (norm.includes('SELECT version FROM schema_migrations')) {
+          if (norm.includes('SELECT version') && norm.includes('FROM schema_migrations')) {
             return {
-              rows: Array.from(legacyMigrations).map((version) => ({ version })),
+              rows: Array.from(legacyMigrations).map((version) => ({ version, checksum: null })),
               rowCount: legacyMigrations.size,
             } as never;
           }
@@ -1115,14 +1112,7 @@ test('Migration Parity & Rollback: /db/migrations/*.sql matches CANONICAL_MIGRAT
   legacyMigrations.add('002_session_metadata');
 
   const upgraded = await upgradeAdapter.runMigrations();
-  assert.deepEqual(upgraded, [
-    '001_initial_core',
-    '002_session_metadata',
-    '003_risk_settings_and_rate_limits',
-    '004_covering_indexes',
-    '005_single_active_admin_and_atomic_guards',
-    '006_atomic_rate_limit_and_bootstrap_lock',
-  ]);
+  assert.deepEqual(upgraded, CANONICAL_MIGRATIONS.map((m) => m.version));
   // 001 and 002 DDL were skipped, only 003 and 004 DDL ran!
   assert.equal(
     executedDdl.some((q) => q.includes('CREATE TABLE IF NOT EXISTS nexus_users')),
@@ -1153,6 +1143,122 @@ test('Security Parity: Edge PBKDF2-SHA256 hashes verify identically inside Node 
   assert.equal(verifyPassword('NexusZeroVps2026!', encoded), true);
   assert.equal(verifyPassword('WrongPassword2026!', encoded), false);
 });
+
+test('Migration Integrity: checksum drift detection refuses drifted schema and verifySchemaIntegrity catches missing tables/indexes/RPCs', async () => {
+  const driftPool: PgPoolLike = {
+    query: (async (text: string) => {
+      if (text.includes('information_schema.tables')) {
+        return { rows: [{ table_name: 'nexus_users' }, { table_name: 'schema_migrations' }], rowCount: 2 } as never;
+      }
+      if (text.includes('pg_indexes')) {
+        return { rows: [{ indexname: 'idx_nexus_sessions_user' }], rowCount: 1 } as never;
+      }
+      if (text.includes('pg_proc')) {
+        return { rows: [{ proname: 'nexus_consume_rate_limit' }], rowCount: 1 } as never;
+      }
+      if (text.includes('SELECT version, checksum FROM schema_migrations')) {
+        return {
+          rows: [{ version: '001_initial_core', checksum: 'tampered-bad-checksum-0000' }],
+          rowCount: 1,
+        } as never;
+      }
+      return { rows: [], rowCount: 0 } as never;
+    }) as never,
+    async connect(): Promise<PgClientLike> {
+      return {
+        query: (async (text: string) => {
+          if (text.includes('SELECT version, checksum FROM schema_migrations')) {
+            return {
+              rows: [{ version: '001_initial_core', checksum: 'tampered-bad-checksum-0000' }],
+              rowCount: 1,
+            } as never;
+          }
+          return { rows: [], rowCount: 0 } as never;
+        }) as never,
+      };
+    },
+    async end() {
+      return;
+    },
+  };
+
+  const driftAdapter = new PostgresStorageAdapter(driftPool, true);
+  await assert.rejects(() => driftAdapter.runMigrations(), /Migration checksum mismatch for 001_initial_core/);
+
+  const integrity = await driftAdapter.verifySchemaIntegrity();
+  assert.equal(integrity.ok, false);
+  assert.ok(integrity.missingTables.includes('nexus_rate_limits'));
+  assert.ok(integrity.missingIndexes.includes('idx_nexus_users_single_active_admin'));
+  assert.ok(integrity.missingFunctions.includes('nexus_claim_admin_bootstrap'));
+  assert.deepEqual(integrity.checksumMismatches, ['001_initial_core']);
+});
+
+test('Production CORS & CSRF lockdown blocks arbitrary localhost origins on deployed non-local hosts', () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevAppUrl = process.env.APP_URL;
+  const prevAllowed = process.env.ALLOWED_ORIGINS;
+  const prevAllowLocal = process.env.CORS_ALLOW_LOCALHOST;
+
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.APP_URL = 'https://app.nexus-prod.io';
+    delete process.env.ALLOWED_ORIGINS;
+    delete process.env.CORS_ALLOW_LOCALHOST;
+
+    // Cross-origin CSRF from http://localhost:5173 against https://app.nexus-prod.io must fail
+    const csrfRes = verifyCookieMutationCsrf({
+      headers: {
+        host: 'app.nexus-prod.io',
+        origin: 'http://localhost:5173',
+        'x-requested-with': 'XMLHttpRequest',
+      },
+    } as never);
+    assert.equal(csrfRes.ok, false);
+
+    // corsAllowlistMiddleware blocks http://localhost:5173 in production
+    let statusCode = 200;
+    let bodyPayload: unknown = null;
+    let nextCalled = false;
+    corsAllowlistMiddleware(
+      {
+        method: 'GET',
+        path: '/api/portfolio',
+        headers: {
+          host: 'app.nexus-prod.io',
+          origin: 'http://localhost:5173',
+        },
+      } as never,
+      {
+        setHeader: () => {},
+        status(code: number) {
+          statusCode = code;
+          return {
+            json(payload: unknown) {
+              bodyPayload = payload;
+            },
+            end() {},
+          };
+        },
+      } as never,
+      () => {
+        nextCalled = true;
+      }
+    );
+    assert.equal(nextCalled, false);
+    assert.equal(statusCode, 403);
+    assert.ok(bodyPayload);
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+    if (prevAllowed === undefined) delete process.env.ALLOWED_ORIGINS;
+    else process.env.ALLOWED_ORIGINS = prevAllowed;
+    if (prevAllowLocal === undefined) delete process.env.CORS_ALLOW_LOCALHOST;
+    else process.env.CORS_ALLOW_LOCALHOST = prevAllowLocal;
+  }
+});
+
 
 
 

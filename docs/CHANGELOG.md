@@ -2,18 +2,20 @@
 
 > **VCS Note**: The active workspace (`/app/applet`) contains no `.git` directory (`NO_GIT_REPO`), so changes are tracked chronologically below rather than by commit SHA.
 
-## Release Audit Cycle — Zero-VPS Edge Expansion, Migration Parity & Full Documentation
+## Release Audit Cycle — Full-System Hardening, Quant/AI Registry Parity & 15-Deliverable Audit
 
-- **Cloudflare Edge Gateway & Serverless DB (`cloud/workers/apiGateway.ts`, `cloud/workers/edgeDbClient.ts`)**:
-  - Formalized 5-class route taxonomy (`classifyEdgeRoute`: `A_EDGE_LOCAL`, `B_EDGE_DB_READ`, `C_MANAGED_ASYNC`, `D_STATEFUL_ORIGIN`, `E_NOT_IMPLEMENTED`).
-  - Implemented native Edge multi-exchange consensus (`Binance · Bybit · OKX` via `fuseExchangePrices`), multi-exchange klines failover (`Binance Mirrors -> Bybit -> OKX -> explicit STALE LKG KV cache`), Top 50 heatmap, scanner, coin directory, coin deep-dive, forecasts, trend prediction, sentiment, on-chain summary, honest unavailable macro context, live radar, and RSS news/digest.
-  - Added Neon HTTP SQL and Supabase PostgREST read adapters (`readEdgeSignals`, `readEdgeDebates`, `readEdgeGlobalAlerts`, `readEdgeKillSwitch`, `readEdgeUserWorkspace`, `readEdgeAuthBootstrapSummary`) and aligned Edge session verification with both `Authorization: Bearer` and `nexus_sid` HttpOnly cookies.
-  - Enforced fail-closed Class E `501 LIVE_EXECUTION_NOT_IMPLEMENTED` on `/api/execution/live*` and structured `503 ORIGIN_BACKEND_REQUIRED` on unbacked Class D mutations.
-- **Database Migrations & Covering Indexes (`db/migrations/003_session_metadata_and_indexes.sql`, `server/postgresAdapter.ts`)**:
-  - Created missing SQL migration `003_session_metadata_and_indexes.sql` and synchronized `004_covering_indexes` inside `RUNTIME_MIGRATIONS` (`idx_nexus_sessions_active`, `idx_nexus_signals_symbol_status`, `idx_nexus_audit_action_created`, `idx_nexus_workspaces_updated`).
-- **Verification & Documentation (`server/productionHardening.test.ts`, `server/security.test.ts`, `/docs/*`, `README.md`, `walkthrough.md`)**:
-  - Expanded Edge & DB test coverage to `165` passing tests across `15` suites (`npm test`), zero TypeScript errors (`tsc --noEmit`), and zero dependency vulnerabilities (`bun audit --audit-level=moderate`).
-  - Published all `14` structured audit, validation, architecture, deployment, configuration, and limitation reports in `/docs/`.
+- **Macro 5-Metric ETF Fidelity (`src/engine/types.ts`, `src/engine/macroIntelligence.ts`, `src/components/MacroInstitutionalPanel.tsx`, `src/utils/directMarketFallback.ts`)**:
+  - Separated and explicitly modeled `etfNetInflows`, `etfNetOutflows`, `etfAssetsUnderManagement`, `etfSecondaryVolume`, and `etfCreationRedemptionFlow`, keeping unverified primary creation/redemption feeds strictly `UNAVAILABLE` unless backed by an issuer flow feed.
+- **Gemini Capability Registry, 7-Round Debate Engine & Zero-Variance Quant Guards (`src/engine/geminiRegistry.ts`, `src/engine/debateEngine.ts`, `src/engine/quant.ts`)**:
+  - Consolidated `["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-decision-1"]` into `geminiRegistry.ts` and exposed `registryModels` on both Express and Cloudflare Edge `GET /api/health`.
+  - Extracted structured 7-round adversarial debate coordination (`debateEngine.ts`) and hardened `quant.ts` with `1e-18`/`1e-12` variance floors and `Number.isFinite` checks against zero-variance inputs.
+- **Extended Part 9 Risk Controls (Node + Edge Parity — `server/exchangeExecutionService.ts`, `server/storage.ts`, `server/postgresAdapter.ts`, `cloud/workers/edgeTrading.ts`)**:
+  - Added symmetric enforcement for `Order Parameter Validity`, `Leverage Cap`, `Max Open Positions`, `Correlated Exposure`, `Weekly Drawdown`, and `Consecutive Loss Cooldown` alongside Daily/Portfolio drawdown and Kill Switch checks while preserving high-concurrency paper execution (`25` open positions / `3.0x` correlated ratio defaults, user-configurable stricter caps).
+- **Cloudflare Edge Gateway & Serverless DB (`cloud/workers/apiGateway.ts`, `cloud/workers/edgeDbClient.ts`, `db/migrations/001..007.sql`)**:
+  - Zero-VPS parity across Edge Auth, Trading (`_rev` CAS + `Idempotency-Key`), L2 Microstructure, and 15-Agent SSE with migration `007` SHA-256 checksum checks and atomic PL/pgSQL RPCs.
+- **Verification & Documentation (`/docs/*`, `README.md`, `walkthrough.md`)**:
+  - Verified **`183/183`** passing unit/integration tests across `16` suites (`npm test`), zero TypeScript errors (`tsc --noEmit`), zero dependency vulnerabilities (`bun audit`), and headless Chromium desktop/mobile UI (`0` console errors, `0px` horizontal overflow).
+  - Published all `15` Part 18 audit, engineering, risk, execution, Zero-VPS, PWA/Android, runbook, and limitation reports in `/docs/`.
 
 ## Prior Hardening Baseline (Verified Retained)
 

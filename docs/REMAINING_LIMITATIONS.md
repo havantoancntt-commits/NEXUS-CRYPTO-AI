@@ -1,16 +1,16 @@
 # REMAINING LIMITATIONS — NEXUS-CRYPTO-AI
 
-In strict compliance with evidence-driven engineering honesty, the following capabilities remain unverified or intentionally disabled in this sandbox / current release:
+In strict compliance with evidence-driven engineering honesty, the following capabilities remain unverified, unavailable from public feeds, or intentionally disabled in the current release:
 
-1. **Live Cloudflare Deployment & Managed Bindings (`NOT VERIFIED`)**:
-   - `wrangler.toml` and `cloud/workers/*` have been compiled (`tsc --noEmit`), bundled (`vite build`), and tested against an in-memory stateful Neon HTTP SQL + Exchange simulator (`cloud/workers/edgeZeroVps.test.ts`). Actual deployment via `wrangler deploy` against Cloudflare's network, live KV (`NEXUS_CACHE_KV`), and live Queues (`nexus-events-queue`) requires external Cloudflare credentials and was **not** executed here.
-2. **Live Neon / External PostgreSQL Connection (`NOT VERIFIED`)**:
-   - Running `db/migrations/001..004.sql` against a live hosted Neon/Supabase instance and verifying remote TLS certificate chains over the internet was **not** executed in this sandbox.
-3. **Live Exchange Real-Money Execution (`INTENTIONALLY DISABLED`)**:
-   - `LIVE_TRADING_ENABLED=false` and `/api/execution/live*` permanently return `HTTP 501 LIVE_EXECUTION_NOT_IMPLEMENTED`. No signed real-money exchange execution connector is enabled.
-4. **Live Gemini API Responses (`NOT VERIFIED`)**:
-   - Real external network calls to Google Gemini endpoints (`gemini-4-hydrogen`, `gemini-3.5-flash-lite`, `gemini-decision-1`) depend on provisioning a funded `GEMINI_API_KEY`; sandbox suites validated fallback behavior (`LOCAL_QUANT_FALLBACK` & Decision Gate fail-closed).
-5. **Lockfile Audit in Sandbox (`ENOLOCK`)**:
-   - `npm audit --omit=dev` reported `ENOLOCK` because no `package-lock.json` is committed in the repository directory; CI should commit/verify a lockfile (`package-lock.json` or `bun.lock`) so dependency audits gate builds cleanly.
+1. **Primary ETF Creation/Redemption Net Flows (`UNAVAILABLE`)**:
+   - Public Yahoo Finance chart feeds for `IBIT`, `FBTC`, and `ETHA` report **secondary-market** share prices, share volumes, and dollar volumes (`SUM(price * shareVolume)`). Primary issuer share creations/redemptions and primary Net Inflow/Outflow (`etfCreationRedemptionFlow`, `etfNetInflowOutflow`) remain explicitly marked **`UNAVAILABLE`** (`verified: false`, `null` amounts) unless a licensed issuer / Farside / SoSoValue feed is integrated.
+2. **Live Cloudflare Deployment & Managed Bindings (`BLOCKED / NOT VERIFIED`)**:
+   - `wrangler.toml` and `cloud/workers/*` compile cleanly (`tsc --noEmit`), build cleanly (`vite build`), and pass full stateful simulation (`cloud/workers/edgeZeroVps.test.ts`). Actual deployment via `wrangler deploy` against live Cloudflare KV (`NEXUS_CACHE_KV`) and Queues (`nexus-events-queue`) requires external Cloudflare credentials and was not executed from this local container.
+3. **Live Neon / Supabase External PostgreSQL Execution (`BLOCKED / NOT VERIFIED`)**:
+   - Migrations `001`–`007` (`db/migrationsManifest.ts`, `db/schema.sql`) and atomic PL/pgSQL RPCs (`nexus_consume_rate_limit`, `nexus_record_login_failure`, `nexus_claim_admin_bootstrap`) are verified via mock/contract suites (`server/security.test.ts`, `cloud/workers/edgeZeroVps.test.ts`), while live remote `psql` execution against an external cloud DB was not performed here.
+4. **Live Exchange Real-Money Execution (`INTENTIONALLY DISABLED`)**:
+   - `LIVE_TRADING_ENABLED=false` and `ENABLE_LIVE_EXCHANGE_EXECUTION=false` default fail-closed; signed real-money exchange execution is unimplemented and returns `HTTP 501 LIVE_EXECUTION_NOT_IMPLEMENTED`.
+5. **Live Production Gemini Quota Calls (`NOT VERIFIED`)**:
+   - Real external Google Gemini calls depend on provisioning a funded `GEMINI_API_KEY`; automated tests verify fail-closed Decision Gate & `LOCAL_QUANT_FALLBACK` behavior when unprovisioned or circuit-broken.
 6. **Physical Android Hardware PWA Installation (`NOT VERIFIED`)**:
-   - Verified in headless Chromium at `390x844` mobile viewport and Workbox build (`67` entries); installing onto a physical Android Chrome browser over HTTPS and testing OS-level network sleep/wake cycles was not performed.
+   - Verified in headless Chromium at desktop (`1440x900`) and mobile (`390x844`) viewports with Workbox precache output; physical Android Chrome APK/PWA install & OS background throttling tests require real device hardware.

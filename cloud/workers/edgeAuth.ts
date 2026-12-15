@@ -38,6 +38,7 @@ const PBKDF2_ITERATIONS = 120_000;
 export interface EdgeAuthEnv extends EdgeDbEnv {
   SESSION_SECRET?: string;
   APP_URL?: string;
+  ALLOWED_ORIGINS?: string;
   ADMIN_CLAIM_PASSCODE?: string;
   NEXUS_MAINTENANCE_MODE?: string;
 }
@@ -312,11 +313,25 @@ export function verifyEdgeCookieCsrf(request: Request, env: EdgeAuthEnv): { ok: 
     }
   })();
 
+  const extraHosts = new Set(
+    (env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+      .map((s) => {
+        try {
+          return new URL(s).host.toLowerCase();
+        } catch {
+          return s;
+        }
+      })
+  );
+
   const originHeader = request.headers.get('Origin') || request.headers.get('Referer');
   if (originHeader) {
     try {
       const originHost = new URL(originHeader).host.toLowerCase();
-      if (originHost !== reqHost && originHost !== appHost) {
+      if (originHost !== reqHost && originHost !== appHost && !extraHosts.has(originHost)) {
         return { ok: false, error: 'Cross-site request origin mismatch rejected.' };
       }
     } catch {

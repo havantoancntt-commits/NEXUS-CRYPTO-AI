@@ -622,7 +622,7 @@ test('Cloudflare Edge Gateway implements 5-class taxonomy, multi-exchange consen
       if (q.includes('SELECT 1')) {
         return new Response(JSON.stringify({ rows: [{ ok: 1 }] }), { status: 200 });
       }
-      if (q.startsWith('WITH prev AS') && q.includes('nexus_rate_limits')) {
+      if ((q.startsWith('WITH prev AS') && q.includes('nexus_rate_limits')) || q.includes('FROM nexus_consume_rate_limit')) {
         return new Response(JSON.stringify({ rows: [{ allowed: true, timestamps: [Date.now()] }] }), { status: 200 });
       }
       if (q.includes('FROM nexus_sessions')) {
