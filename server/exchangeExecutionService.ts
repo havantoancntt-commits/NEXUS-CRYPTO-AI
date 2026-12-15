@@ -467,6 +467,20 @@ export function getExecutionReadinessStatus(killSwitch: KillSwitchState) {
     liveReadinessState = 'LIVE_ENABLED';
   }
 
+  const binanceTestnetConfigured = Boolean(
+    readRuntimeEnvVar('BINANCE_TESTNET_API_KEY').trim() &&
+      readRuntimeEnvVar('BINANCE_TESTNET_API_SECRET').trim()
+  );
+  const bybitTestnetConfigured = Boolean(
+    readRuntimeEnvVar('BYBIT_TESTNET_API_KEY').trim() &&
+      readRuntimeEnvVar('BYBIT_TESTNET_API_SECRET').trim()
+  );
+  const okxDemoConfigured = Boolean(
+    readRuntimeEnvVar('OKX_DEMO_API_KEY').trim() &&
+      readRuntimeEnvVar('OKX_DEMO_API_SECRET').trim() &&
+      readRuntimeEnvVar('OKX_DEMO_PASSPHRASE').trim()
+  );
+
   return {
     stages: [
       {
@@ -495,6 +509,26 @@ export function getExecutionReadinessStatus(killSwitch: KillSwitchState) {
     liveConnectorImplemented: connectorImplemented,
     liveStatusNotice: 'LIVE EXECUTION NOT IMPLEMENTED',
     supportedExchanges: ['BINANCE', 'BYBIT', 'OKX'] as const,
+    testnetConnectors: [
+      {
+        exchange: 'BINANCE' as const,
+        environment: 'TESTNET' as const,
+        configured: binanceTestnetConfigured,
+        status: binanceTestnetConfigured ? 'CONFIGURED' : 'IMPLEMENTED_NOT_LIVE_VERIFIED',
+      },
+      {
+        exchange: 'BYBIT' as const,
+        environment: 'TESTNET' as const,
+        configured: bybitTestnetConfigured,
+        status: bybitTestnetConfigured ? 'CONFIGURED' : 'IMPLEMENTED_NOT_LIVE_VERIFIED',
+      },
+      {
+        exchange: 'OKX' as const,
+        environment: 'DEMO_TRADING' as const,
+        configured: okxDemoConfigured,
+        status: okxDemoConfigured ? 'CONFIGURED' : 'IMPLEMENTED_NOT_LIVE_VERIFIED',
+      },
+    ],
   };
 }
 

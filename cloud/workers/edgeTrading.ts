@@ -6,11 +6,19 @@
 
 import {
   ExecutionStage,
+  LiveExecutionStateMachine,
   LiveOrderLifecycleRecord,
   evaluateExecutionPreview,
   executeGuardedLifecycleSubmission,
   getExecutionReadinessStatus,
 } from '../../server/exchangeExecutionService';
+import {
+  type SupportedTestnetExchange,
+  type TestnetVenueCredentials,
+  cancelTestnetOrder,
+  pollTestnetOrderStatus,
+  submitTestnetOrder,
+} from '../../server/exchangeTestnetConnector';
 import type { UserRiskSettings } from '../../server/postgresAdapter';
 import type { KillSwitchState, StoredUserRecord } from '../../server/securityCore';
 import { runBacktest } from '../../src/engine/backtest';
@@ -692,6 +700,240 @@ export async function handleEdgeTradingRoutes(
       ? 423
       : 200;
     return jsonRes({ record, preview }, httpStatus, corsHeaders);
+  }
+
+  if (path === '/api/execution/testnet/order' && request.method === 'POST') {
+    const dbErr = requireEdgePersistence();
+    if (dbErr) return dbErr;
+    const auth = await requireEdgeAuth();
+    if (auth.errorRes) return auth.errorRes;
+    const ksGate = await requireKillSwitchOff();
+    if (ksGate.errorRes) return ksGate.errorRes;
+    const rlRes = await checkMutRateLimit('testnet_submit');
+    if (rlRes) return rlRes;
+
+    let body: Record<string, unknown> = {};
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      return jsonRes({ error: 'Invalid JSON request body.' }, 400, corsHeaders);
+    }
+
+    const symbol = bridge.sanitizeSymbol(body.symbol || 'BTCUSDT');
+    if (!symbol) return jsonRes({ error: 'Invalid symbol format.' }, 400, corsHeaders);
+
+    const exchange: SupportedTestnetExchange =
+      body.exchange === 'BYBIT' || body.exchange === 'OKX' ? body.exchange : 'BINANCE';
+    const side = body.side === 'SHORT' ? 'SHORT' : 'LONG';
+    const orderType = body.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET';
+    const entryPrice = Number(body.entryPrice);
+    const stopLoss = Number(body.stopLoss);
+    const takeProfit = Number(body.takeProfit);
+    const marginUsd = Number(body.marginUsd);
+    const leverage = Math.min(50, Math.max(1, Math.round(Number(body.leverage) || 1)));
+    if (
+      !Number.isFinite(entryPrice) || entryPrice <= 0 ||
+      !Number.isFinite(stopLoss) || stopLoss <= 0 ||
+      !Number.isFinite(takeProfit) || takeProfit <= 0 ||
+      !Number.isFinite(marginUsd) || marginUsd <= 0
+    ) {
+      return jsonRes({ error: 'Invalid numeric order parameters for Testnet order.' }, 400, corsHeaders);
+    }
+
+    const idempKey =
+      (request.headers.get('Idempotency-Key') || '').trim() ||
+      (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) ||
+      `tn-${crypto.randomUUID()}`;
+
+    const envRecord = env as unknown as Record<string, string | undefined>;
+    const pickCreds = (ex: SupportedTestnetExchange): TestnetVenueCredentials | null => {
+      if (ex === 'BINANCE') {
+        const apiKey = String(envRecord.BINANCE_TESTNET_API_KEY || '').trim();
+        const apiSecret = String(envRecord.BINANCE_TESTNET_API_SECRET || '').trim();
+        return apiKey && apiSecret ? { exchange: 'BINANCE', apiKey, apiSecret } : null;
+      }
+      if (ex === 'BYBIT') {
+        const apiKey = String(envRecord.BYBIT_TESTNET_API_KEY || '').trim();
+        const apiSecret = String(envRecord.BYBIT_TESTNET_API_SECRET || '').trim();
+        return apiKey && apiSecret ? { exchange: 'BYBIT', apiKey, apiSecret } : null;
+      }
+      const apiKey = String(envRecord.OKX_DEMO_API_KEY || '').trim();
+      const apiSecret = String(envRecord.OKX_DEMO_API_SECRET || '').trim();
+      const passphrase = String(envRecord.OKX_DEMO_PASSPHRASE || '').trim();
+      return apiKey && apiSecret && passphrase ? { exchange: 'OKX', apiKey, apiSecret, passphrase } : null;
+    };
+
+    const [tickerPayload, ws] = await Promise.all([
+      bridge.fetchAllTickers(),
+      readEdgeUserWorkspace(env, auth.user.id),
+    ]);
+    const effectiveWs = (ws ?? {
+      portfolio: [],
+      accountEquityUsd: 10000,
+      paperAccount: { balanceUsd: 10000, initialBalanceUsd: 10000, orders: [] },
+      alerts: [],
+      priceAlertRules: [],
+      backtestResults: [],
+    }) as EdgeWorkspaceInternal;
+    const dailyRisk = computeEdgeDailyRiskSnapshot(effectiveWs);
+    const quality = tickerPayload?.quality ?? {
+      status: 'ERROR' as const,
+      isIntegrityVerified: false,
+      freshnessSec: 9999,
+    };
+
+    const machine = new LiveExecutionStateMachine(100);
+    const result = await submitTestnetOrder(
+      {
+        userId: auth.user.id,
+        actorRole: auth.user.role,
+        exchange,
+        symbol,
+        side,
+        orderType,
+        entryPrice,
+        stopLoss,
+        takeProfit,
+        marginUsd,
+        leverage,
+        accountEquityUsd: dailyRisk.accountEquityUsd,
+        currentOpenExposureUsd: dailyRisk.openExposureUsd,
+        dailyRealizedLossPct: dailyRisk.dailyLossPct,
+        portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+        weeklyDrawdownPct: dailyRisk.weeklyDrawdownPct,
+        openPositionsCount: dailyRisk.openPositionsCount,
+        correlatedExposureUsd: dailyRisk.openExposureBySymbolUsd[symbol] ?? 0,
+        consecutiveLosses: dailyRisk.consecutiveLosses,
+        dataQualityStatus: quality.status,
+        isIntegrityVerified: quality.isIntegrityVerified,
+        freshnessSec: quality.freshnessSec,
+        idempotencyKey: idempKey,
+      },
+      ksGate.killSwitch,
+      { machine, credentialsOverride: pickCreds(exchange) }
+    );
+
+    if (result.record) {
+      await mutateEdgeUserWorkspaceAtomic(env, auth.user.id, (curr) => {
+        const w = curr as WorkspaceWithIdempotency;
+        const prevRecords = (w._executionRecords || []).filter(
+          (r) => r.executionId !== result.record!.executionId
+        );
+        return {
+          nextWorkspace: {
+            ...w,
+            _executionRecords: [result.record!, ...prevRecords].slice(0, 60),
+          },
+          result: undefined,
+        };
+      });
+    }
+
+    await insertEdgeAuditLog(
+      env,
+      buildAuditRecord({
+        actorUserId: auth.user.id,
+        actorEmail: auth.user.email,
+        actorRole: auth.user.role,
+        action: `EDGE_TESTNET_ORDER_SUBMIT_${exchange}`,
+        resourceType: 'TESTNET_ORDER',
+        resourceId: result.exchangeOrderId || result.clientOrderId,
+        outcome: result.ok ? 'ALLOWED' : 'DENIED',
+        ipAddress: clientIp,
+        details: `venueStatus=${result.venueStatus} status=${result.status} msg=${result.message}`,
+      })
+    );
+
+    return jsonRes(result, result.httpStatus, corsHeaders);
+  }
+
+  if (path.startsWith('/api/execution/testnet/order/') && (request.method === 'GET' || request.method === 'POST')) {
+    const auth = await requireEdgeAuth();
+    if (auth.errorRes) return auth.errorRes;
+    const isCancel = path.endsWith('/cancel') && request.method === 'POST';
+    const executionId = decodeURIComponent(
+      path.replace('/api/execution/testnet/order/', '').replace(/\/cancel$/, '').trim()
+    );
+    if (!executionId) {
+      return jsonRes({ error: 'Missing executionId.' }, 400, corsHeaders);
+    }
+
+    const ws = (await readEdgeUserWorkspace(env, auth.user.id)) as WorkspaceWithIdempotency | null;
+    const rec = (ws?._executionRecords || []).find((r) => r.executionId === executionId);
+    if (!rec || (rec.userId !== auth.user.id && auth.user.role !== 'ADMIN')) {
+      return jsonRes({ error: 'Testnet execution record not found.' }, 404, corsHeaders);
+    }
+
+    const envRecord = env as unknown as Record<string, string | undefined>;
+    const creds: TestnetVenueCredentials | null =
+      rec.exchange === 'BINANCE'
+        ? envRecord.BINANCE_TESTNET_API_KEY && envRecord.BINANCE_TESTNET_API_SECRET
+          ? {
+              exchange: 'BINANCE',
+              apiKey: envRecord.BINANCE_TESTNET_API_KEY.trim(),
+              apiSecret: envRecord.BINANCE_TESTNET_API_SECRET.trim(),
+            }
+          : null
+        : rec.exchange === 'BYBIT'
+          ? envRecord.BYBIT_TESTNET_API_KEY && envRecord.BYBIT_TESTNET_API_SECRET
+            ? {
+                exchange: 'BYBIT',
+                apiKey: envRecord.BYBIT_TESTNET_API_KEY.trim(),
+                apiSecret: envRecord.BYBIT_TESTNET_API_SECRET.trim(),
+              }
+            : null
+          : envRecord.OKX_DEMO_API_KEY && envRecord.OKX_DEMO_API_SECRET && envRecord.OKX_DEMO_PASSPHRASE
+            ? {
+                exchange: 'OKX',
+                apiKey: envRecord.OKX_DEMO_API_KEY.trim(),
+                apiSecret: envRecord.OKX_DEMO_API_SECRET.trim(),
+                passphrase: envRecord.OKX_DEMO_PASSPHRASE.trim(),
+              }
+            : null;
+
+    if (!creds) {
+      return jsonRes(
+        {
+          ok: false,
+          venueStatus: 'IMPLEMENTED_NOT_LIVE_VERIFIED',
+          exchange: rec.exchange,
+          environment: 'TESTNET_DEMO',
+          exchangeOrderId: rec.exchangeOrderId,
+          clientOrderId: rec.idempotencyKey,
+          symbol: rec.symbol,
+          status: 'UNCONFIGURED',
+          httpStatus: 424,
+          message: `${rec.exchange} Testnet credentials missing on Edge Worker.`,
+        },
+        424,
+        corsHeaders
+      );
+    }
+
+    const machine = new LiveExecutionStateMachine(20);
+    // Hydrate record onto Edge ephemeral machine for poll/cancel reconciliation
+    (machine as unknown as { records: Map<string, LiveOrderLifecycleRecord> }).records.set(
+      rec.executionId,
+      JSON.parse(JSON.stringify(rec)) as LiveOrderLifecycleRecord
+    );
+
+    const actionRes = isCancel
+      ? await cancelTestnetOrder(executionId, auth.user.id, { machine, credentialsOverride: creds })
+      : await pollTestnetOrderStatus(executionId, auth.user.id, { machine, credentialsOverride: creds });
+    if (actionRes.record) {
+      await mutateEdgeUserWorkspaceAtomic(env, auth.user.id, (curr) => {
+        const w = curr as WorkspaceWithIdempotency;
+        const nextList = [
+          actionRes.record!,
+          ...(w._executionRecords || []).filter((r) => r.executionId !== actionRes.record!.executionId),
+        ].slice(0, 60);
+        return {
+          nextWorkspace: { ...w, _executionRecords: nextList },
+          result: undefined,
+        };
+      });
+    }
+    return jsonRes(actionRes, actionRes.httpStatus, corsHeaders);
   }
 
   // ==================== RISK & SECURITY ROUTES ====================

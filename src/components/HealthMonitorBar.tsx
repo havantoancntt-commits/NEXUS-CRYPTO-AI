@@ -8,7 +8,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { computeHealthMonitorSummary } from '../engine/healthMonitor';
+import { computeHealthMonitorSummary, resolveVietnameseOperationalState } from '../engine/healthMonitor';
 import { DataSourceHealth } from '../engine/types';
 import { useLocale } from '../i18n/LocaleContext';
 import { SyncTransportMode } from '../utils/syncCore';
@@ -21,6 +21,9 @@ interface HealthMonitorBarProps {
   offlineQueueCount?: number;
   isStaleData?: boolean;
   isChecking?: boolean;
+  isLoadingData?: boolean;
+  killSwitchEnabled?: boolean;
+  pendingOrderConfirmation?: boolean;
   onCheckHealth: () => Promise<void> | void;
   onOpenDataWorkspace?: () => void;
 }
@@ -52,6 +55,9 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
   offlineQueueCount = 0,
   isStaleData = false,
   isChecking = false,
+  isLoadingData = false,
+  killSwitchEnabled = false,
+  pendingOrderConfirmation = false,
   onCheckHealth,
   onOpenDataWorkspace,
 }) => {
@@ -126,6 +132,41 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
       ? 'bg-amber-400'
       : 'bg-rose-500';
 
+  const vnState = useMemo(
+    () =>
+      resolveVietnameseOperationalState({
+        syncMode,
+        sseConnected,
+        isStaleData,
+        isLoadingData: isLoadingData || isChecking,
+        offlineQueueCount,
+        killSwitchEnabled,
+        pendingOrderConfirmation,
+        hasAnyTickerData: effectiveSources.length > 0 || summary.wsRecordsCount > 0,
+      }),
+    [
+      syncMode,
+      sseConnected,
+      isStaleData,
+      isLoadingData,
+      isChecking,
+      offlineQueueCount,
+      killSwitchEnabled,
+      pendingOrderConfirmation,
+      effectiveSources.length,
+      summary.wsRecordsCount,
+    ]
+  );
+
+  const vnBadgeTone =
+    vnState.tone === 'emerald'
+      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+      : vnState.tone === 'sky'
+      ? 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+      : vnState.tone === 'rose'
+      ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+      : 'border-amber-500/35 bg-amber-500/10 text-amber-200';
+
   return (
     <section
       aria-label={t('Health Monitor kết nối và nguồn dữ liệu', 'Connection & Data Source Health Monitor')}
@@ -134,12 +175,18 @@ export const HealthMonitorBar: React.FC<HealthMonitorBarProps> = ({
     >
       <div className="mx-auto max-w-7xl px-4 py-1.5">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-[11px]">
-          {/* Left: Monitor Title + WebSocket Latency + SSE Stream */}
+          {/* Left: Monitor Title + Vietnamese Operational State + WebSocket Latency + SSE Stream */}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <div className="inline-flex items-center gap-1.5 font-semibold text-stone-200">
               <span className={`h-2 w-2 rounded-full ${statusDotTone}`} />
               <Activity className={`w-3.5 h-3.5 ${statusBadgeTone}`} />
-              <span>Health Monitor</span>
+              <span>{t('Giám sát kết nối', 'Health Monitor')}</span>
+              <span
+                data-testid="health-vietnamese-state"
+                className={`ml-1 rounded border px-1.5 py-0.2 text-[10px] font-semibold ${vnBadgeTone}`}
+              >
+                {t(vnState.labelVi, vnState.labelEn)}
+              </span>
             </div>
 
             <span className="text-stone-700" aria-hidden="true">|</span>

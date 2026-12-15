@@ -32,7 +32,7 @@ jobs:
       - name: TypeScript typecheck
         run: bun run lint
 
-      - name: Run full backend, engine, storage, risk, and security test suites
+      - name: Run full backend, database, testnet, engine, risk, and security test suites
         run: npm test
 
       - name: Production Vite + PWA build
@@ -45,5 +45,7 @@ jobs:
           test -f dist/manifest.webmanifest
           test -f db/migrations/006_atomic_rate_limit_and_bootstrap_lock.sql
           test -f db/migrations/007_atomic_claim_admin_login_lock_and_checksums.sql
+          test -f db/migrations/down/001_initial_core.down.sql
+          test -f db/migrations/down/007_atomic_claim_admin_login_lock_and_checksums.down.sql
           test -f db/migrations/down/rollback_all.sql
           ! grep -rnE "AIza[0-9A-Za-z_-]{30,}" src/ server/ cloud/ docs/ .env.example

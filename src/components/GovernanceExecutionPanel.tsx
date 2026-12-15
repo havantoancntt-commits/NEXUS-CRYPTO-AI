@@ -104,6 +104,12 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
     liveReadinessState?: string;
     liveConnectorImplemented?: boolean;
     liveStatusNotice?: string;
+    testnetConnectors?: Array<{
+      exchange: 'BINANCE' | 'BYBIT' | 'OKX';
+      environment: string;
+      configured: boolean;
+      status: string;
+    }>;
   } | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [ksReason, setKsReason] = useState('Manual institutional risk pause');
@@ -139,7 +145,19 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
         }>('/api/storage/status'),
         fetchJsonSafe<{
           stages: Array<{ stage: string; status: string; description: string }>;
+          stateMachineSequence?: string[];
+          fillConfirmationPolicy?: string;
           liveExecutionEnabled: boolean;
+          liveTradingEnabled?: boolean;
+          liveReadinessState?: string;
+          liveConnectorImplemented?: boolean;
+          liveStatusNotice?: string;
+          testnetConnectors?: Array<{
+            exchange: 'BINANCE' | 'BYBIT' | 'OKX';
+            environment: string;
+            configured: boolean;
+            status: string;
+          }>;
         }>('/api/execution/status'),
       ]);
       setKillSwitch(ksRes.killSwitch);
@@ -597,6 +615,76 @@ export const GovernanceExecutionPanel: React.FC<GovernanceExecutionPanelProps> =
               <p className="text-[11px] text-stone-400 leading-relaxed">{st.description}</p>
             </div>
           ))}
+        </div>
+
+        {execStatus?.testnetConnectors && execStatus.testnetConnectors.length > 0 && (
+          <div
+            data-testid="testnet-connectors-status"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+          >
+            {execStatus.testnetConnectors.map((cn) => (
+              <div
+                key={cn.exchange}
+                className="rounded-lg border border-stone-800/90 bg-[#0A0908] px-3 py-2 flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="font-mono font-bold text-[11px] text-stone-200">
+                    {cn.exchange} ({cn.environment})
+                  </div>
+                  <div className="text-[10px] text-stone-500">
+                    {t('Giao dịch Testnet ký server-side', 'Server-signed Testnet adapter')}
+                  </div>
+                </div>
+                <span
+                  className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                    cn.configured
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                      : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                  }`}
+                >
+                  {cn.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div
+          data-testid="execution-mode-distinction"
+          className="rounded-lg border border-stone-800/80 bg-[#0A0908] p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]"
+        >
+          <div>
+            <div className="font-semibold text-amber-300">
+              {t('Phân tích AI & Tín hiệu định lượng', 'AI & Quant Signals')}
+            </div>
+            <div className="text-stone-400">
+              {t('Dữ liệu thị trường thực tế đa sàn; không phải tư vấn tài chính.', 'Live multi-exchange market telemetry; non-advisory.')}
+            </div>
+          </div>
+          <div>
+            <div className="font-semibold text-emerald-300">
+              {t('Mô phỏng giao dịch (Paper Trading)', 'Paper Trading Simulation')}
+            </div>
+            <div className="text-stone-400">
+              {t('Sổ lệnh giả lập nội bộ với phí, funding và giới hạn rủi ro UTC.', 'Internal ledger with fees, funding & UTC risk guards.')}
+            </div>
+          </div>
+          <div>
+            <div className="font-semibold text-sky-300">
+              {t('Giao dịch Testnet (Demo sàn)', 'Exchange Testnet / Demo')}
+            </div>
+            <div className="text-stone-400">
+              {t('Ký lệnh API thử nghiệm Binance/Bybit/OKX; từ chối giả ID khi thiếu key.', 'Signed Testnet APIs; returns HTTP 424 if server keys unset.')}
+            </div>
+          </div>
+          <div>
+            <div className="font-semibold text-rose-300">
+              {t('Giao dịch thật (Đang khóa an toàn)', 'Live Funds (Locked Fail-Closed)')}
+            </div>
+            <div className="text-stone-400">
+              {t('Đã khóa mặc định (HTTP 501); không tự gửi lệnh tiền thật.', 'Hard locked (HTTP 501); never submits real-money orders.')}
+            </div>
+          </div>
         </div>
 
         {execStatus?.stateMachineSequence && execStatus.stateMachineSequence.length > 0 && (

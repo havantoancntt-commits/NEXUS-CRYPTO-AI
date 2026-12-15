@@ -56,7 +56,11 @@ import {
   buildFocusAgentEntries,
   summarizeAgentReportsForFocus,
 } from './workspaceFocus';
-import { classifyLatencyTier, computeHealthMonitorSummary } from './healthMonitor';
+import {
+  classifyLatencyTier,
+  computeHealthMonitorSummary,
+  resolveVietnameseOperationalState,
+} from './healthMonitor';
 import {
   calcBtcBetaCorrelationAlpha,
   calcGarmanKlassAndTailRisk,
@@ -5855,6 +5859,17 @@ test('65. Quant Metrics remain strictly finite (no NaN or Infinity) on flat zero
   assert.equal(Number.isFinite(q.meanReversionZScore), true);
   assert.equal(q.sharpeEstimate, 0);
   assert.equal(q.sortinoEstimate, 0);
+});
+
+test('66. Vietnamese operational state resolver deterministically covers all 8 user-facing states', () => {
+  assert.equal(resolveVietnameseOperationalState({ killSwitchEnabled: true }).labelVi, 'Không thể giao dịch');
+  assert.equal(resolveVietnameseOperationalState({ pendingOrderConfirmation: true }).labelVi, 'Giao dịch đang chờ xác nhận');
+  assert.equal(resolveVietnameseOperationalState({ syncMode: 'OFFLINE' }).labelVi, 'Mất kết nối');
+  assert.equal(resolveVietnameseOperationalState({ offlineQueueCount: 2 }).labelVi, 'Đang đồng bộ');
+  assert.equal(resolveVietnameseOperationalState({ isLoadingData: true }).labelVi, 'Đang tải dữ liệu');
+  assert.equal(resolveVietnameseOperationalState({ isStaleData: true }).labelVi, 'Dữ liệu đã cũ');
+  assert.equal(resolveVietnameseOperationalState({ sseConnected: false, hasAnyTickerData: false }).labelVi, 'Đang kết nối');
+  assert.equal(resolveVietnameseOperationalState({ sseConnected: true, hasAnyTickerData: true }).labelVi, 'Dữ liệu mới');
 });
 
 

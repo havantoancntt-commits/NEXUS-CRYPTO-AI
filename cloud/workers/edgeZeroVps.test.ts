@@ -1051,6 +1051,118 @@ test('Full Zero-VPS Edge E2E + Fault Injection Suite (no ORIGIN_BACKEND_URL requ
   }
 });
 
+test('Part 3.1 Rate Limit Concurrency Matrix (10, 100, 500, 1000 simultaneous) across Neon HTTP and Supabase PostgREST + window expiry + outage fail-closed', async () => {
+  const { consumeEdgeRateLimit } = await import('./edgeDbClient');
+  const originalFetch = globalThis.fetch;
+
+  const tiers = [
+    { concurrency: 10, limit: 4 },
+    { concurrency: 100, limit: 25 },
+    { concurrency: 500, limit: 60 },
+    { concurrency: 1000, limit: 120 },
+  ];
+
+  const neonBuckets = new Map<string, number[]>();
+  const supabaseBuckets = new Map<string, number[]>();
+  let simulateOutage = false;
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (simulateOutage) {
+      return new Response('DB connection terminated', { status: 503 });
+    }
+    if (urlStr.startsWith('https://neon.matrix.test/sql')) {
+      const parsed = JSON.parse(String(init?.body || '{}')) as { query?: string; params?: unknown[] };
+      const params = parsed.params || [];
+      const key = String(params[0]);
+      const nowTs = Number(params[1]);
+      const windowMs = Number(params[2]);
+      const maxReq = Number(params[3]);
+      const cutoff = nowTs - windowMs;
+      const recent = (neonBuckets.get(key) || []).filter((t) => t > cutoff);
+      const allowed = recent.length < maxReq;
+      const next = allowed ? [...recent, nowTs] : recent;
+      neonBuckets.set(key, next);
+      return new Response(JSON.stringify({ rows: [{ allowed, timestamps: next }] }), { status: 200 });
+    }
+    if (urlStr.includes('/rest/v1/rpc/nexus_consume_rate_limit')) {
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        p_bucket_key: string;
+        p_now: number;
+        p_window_ms: number;
+        p_max_requests: number;
+      };
+      const cutoff = body.p_now - body.p_window_ms;
+      const recent = (supabaseBuckets.get(body.p_bucket_key) || []).filter((t) => t > cutoff);
+      const allowed = recent.length < body.p_max_requests;
+      const next = allowed ? [...recent, body.p_now] : recent;
+      supabaseBuckets.set(body.p_bucket_key, next);
+      return new Response(JSON.stringify([{ allowed, timestamps: next }]), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const neonEnv = {
+    NEON_HTTP_SQL_ENDPOINT: 'https://neon.matrix.test/sql',
+    DATABASE_URL: 'postgres://user:pass@neon.matrix.test/nexus',
+  };
+  const supabaseEnv = {
+    SUPABASE_URL: 'https://supabase.matrix.test',
+    SUPABASE_SERVICE_ROLE_KEY: 'srv-role-secret-matrix',
+  };
+
+  try {
+    const baseNow = 1_770_000_000_000;
+    const windowMs = 60_000;
+
+    for (const [idx, tier] of tiers.entries()) {
+      for (const [providerName, env] of [
+        ['NEON_HTTP', neonEnv],
+        ['SUPABASE_REST', supabaseEnv],
+      ] as const) {
+        const bucket = `tier:${providerName}:${tier.concurrency}:${idx}`;
+        const batch = await Promise.all(
+          Array.from({ length: tier.concurrency }, (_, i) =>
+            consumeEdgeRateLimit(env, bucket, tier.limit, windowMs, baseNow + i)
+          )
+        );
+        const allowedCount = batch.filter((r) => r.allowed).length;
+        const rejectedCount = batch.filter((r) => !r.allowed).length;
+        assert.equal(
+          allowedCount,
+          tier.limit,
+          `${providerName} concurrency=${tier.concurrency} must admit exact limit=${tier.limit}`
+        );
+        assert.equal(rejectedCount, tier.concurrency - tier.limit);
+        assert.ok(batch.filter((r) => !r.allowed).every((r) => r.retryAfterSec >= 1));
+
+        // Window expiration check: after windowMs passes, full quota opens cleanly again
+        const afterExpiry = await consumeEdgeRateLimit(
+          env,
+          bucket,
+          tier.limit,
+          windowMs,
+          baseNow + windowMs + tier.concurrency + 5
+        );
+        assert.equal(afterExpiry.allowed, true);
+        assert.equal(afterExpiry.remaining, tier.limit - 1);
+      }
+    }
+
+    // Fail-closed on database transaction failure / 503 outage
+    simulateOutage = true;
+    const neonOutage = await consumeEdgeRateLimit(neonEnv, 'outage:test', 100, 60_000, baseNow);
+    const supaOutage = await consumeEdgeRateLimit(supabaseEnv, 'outage:test', 100, 60_000, baseNow);
+    assert.equal(neonOutage.allowed, false);
+    assert.equal(neonOutage.dbError, true);
+    assert.equal(supaOutage.allowed, false);
+    assert.equal(supaOutage.dbError, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
 test('Edge Security PoC: Missing ADMIN_CLAIM_PASSCODE fails closed on HTTPS, wrong passcode returns 403, and concurrent dual claim-admin permits at most 1 ADMIN', async () => {
   const originalFetch = globalThis.fetch;
   const users = new Map<string, SimUserRow>();

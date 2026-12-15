@@ -1,0 +1,2 @@
+-- Rollback 005_single_active_admin_and_atomic_guards
+DROP INDEX IF EXISTS idx_nexus_users_single_active_admin;

@@ -16,10 +16,39 @@ not_found_handling = "single-page-application"
 crons = ["*/5 * * * *"]
 
 [vars]
+ENVIRONMENT = "production"
 APP_URL = "https://nexus-crypto-ai.workers.dev"
 NEXUS_MAINTENANCE_MODE = "false"
 LIVE_TRADING_ENABLED = "false"
 ENABLE_LIVE_EXCHANGE_EXECUTION = "false"
+
+[env.staging]
+name = "nexus-crypto-ai-staging"
+workers_dev = true
+
+[env.staging.vars]
+ENVIRONMENT = "staging"
+APP_URL = "https://nexus-crypto-ai-staging.workers.dev"
+NEXUS_MAINTENANCE_MODE = "false"
+LIVE_TRADING_ENABLED = "false"
+ENABLE_LIVE_EXCHANGE_EXECUTION = "false"
+
+[env.staging.triggers]
+crons = ["*/5 * * * *"]
+
+[env.production]
+name = "nexus-crypto-ai"
+workers_dev = true
+
+[env.production.vars]
+ENVIRONMENT = "production"
+APP_URL = "https://nexus-crypto-ai.workers.dev"
+NEXUS_MAINTENANCE_MODE = "false"
+LIVE_TRADING_ENABLED = "false"
+ENABLE_LIVE_EXCHANGE_EXECUTION = "false"
+
+[env.production.triggers]
+crons = ["*/5 * * * *"]
 
 # Optional bindings — uncomment and insert real Cloudflare resource IDs after `wrangler kv namespace create` / `wrangler queues create`:
 # [[kv_namespaces]]
@@ -36,9 +65,14 @@ ENABLE_LIVE_EXCHANGE_EXECUTION = "false"
 # max_batch_timeout = 5
 # max_retries = 3
 #
-# Mandatory secrets via `npx wrangler secret put`:
+# Mandatory secrets via `npx wrangler secret put <NAME> --env <staging|production>`:
 # - SESSION_SECRET          (>= 32 random chars)
 # - NEON_HTTP_SQL_ENDPOINT  (or SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)
 # - DATABASE_URL
 # - GEMINI_API_KEY
 # - ADMIN_CLAIM_PASSCODE    (mandatory single-use admin bootstrap passcode)
+#
+# Optional Exchange Testnet secrets (leave unset until ready for live Testnet order verification):
+# - BINANCE_TESTNET_API_KEY / BINANCE_TESTNET_API_SECRET
+# - BYBIT_TESTNET_API_KEY / BYBIT_TESTNET_API_SECRET
+# - OKX_DEMO_API_KEY / OKX_DEMO_API_SECRET / OKX_DEMO_PASSPHRASE

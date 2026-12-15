@@ -131,6 +131,7 @@ export interface EdgeExecutionContext {
 }
 
 export interface EdgeGatewayEnv extends EdgeDbEnv {
+  ENVIRONMENT?: string;
   SESSION_SECRET?: string;
   APP_URL?: string;
   ALLOWED_ORIGINS?: string;
@@ -138,6 +139,9 @@ export interface EdgeGatewayEnv extends EdgeDbEnv {
   ADMIN_CLAIM_PASSCODE?: string;
   GEMINI_API_KEY?: string;
   NEXUS_MAINTENANCE_MODE?: string;
+  BINANCE_TESTNET_API_KEY?: string;
+  BYBIT_TESTNET_API_KEY?: string;
+  OKX_DEMO_API_KEY?: string;
   ORIGIN_BACKEND_URL?: string;
   NEXUS_CACHE_KV?: EdgeKvNamespace;
   NEXUS_EVENTS_QUEUE?: {
@@ -1172,6 +1176,33 @@ async function buildEdgeScannerAndOverview(
   ctx?: EdgeExecutionContext,
   forceRefresh = false
 ) {
+  const overviewHotKey = 'edge:market:overview:hot:v1';
+  if (!forceRefresh) {
+    const cachedOverview = await readKvJson<{
+      tickersCount: number;
+      btcTicker: MarketTicker | null;
+      ethTicker: MarketTicker | null;
+      global: GlobalMarketOverview;
+      regime: MarketRegimeResult;
+      dataQuality: DataQualityReport;
+      scannerRows: ScannerRow[];
+      earlyAlpha: ReturnType<typeof computeEarlyAlphaSnapshot>;
+      advancingPct: number;
+      tickers: MarketTicker[];
+      sourcesHealth: DataSourceHealth[];
+    }>(env, overviewHotKey);
+    if (cachedOverview && cachedOverview.dataQuality?.fetchedAt) {
+      const freshnessSec = Math.max(0, Math.round((Date.now() - cachedOverview.dataQuality.fetchedAt) / 1000));
+      return {
+        ...cachedOverview,
+        dataQuality: {
+          ...cachedOverview.dataQuality,
+          freshnessSec,
+        },
+      };
+    }
+  }
+
   const [tickerPayload, global, btcKlines] = await Promise.all([
     fetchEdgeMultiExchangeTickers(env, ctx, forceRefresh),
     fetchEdgeGlobalOverview(env, ctx),
@@ -1330,7 +1361,7 @@ async function buildEdgeScannerAndOverview(
     streamHealth: sourcesHealth,
   });
 
-  return {
+  const builtPayload = {
     tickersCount: tickers.length,
     btcTicker,
     ethTicker,
@@ -1354,6 +1385,8 @@ async function buildEdgeScannerAndOverview(
     tickers,
     sourcesHealth,
   };
+  writeKvJson(env, ctx, overviewHotKey, builtPayload, 15);
+  return builtPayload;
 }
 
 async function fetchEdgeHeatmap(
@@ -2447,6 +2480,7 @@ async function handleEdgeRequestInternal(
       {
         status: ready ? 'ok' : 'degraded',
         operationalState: state,
+        environment: env.ENVIRONMENT || 'production',
         ready,
         requestId,
         runtime: 'CLOUDFLARE_EDGE_WORKER',
@@ -2465,6 +2499,11 @@ async function handleEdgeRequestInternal(
           geminiConfigured,
           kvBound: Boolean(env.NEXUS_CACHE_KV),
           queueBound: Boolean(env.NEXUS_EVENTS_QUEUE),
+          testnetConnectorsConfigured: {
+            binance: Boolean(env.BINANCE_TESTNET_API_KEY?.trim()),
+            bybit: Boolean(env.BYBIT_TESTNET_API_KEY?.trim()),
+            okx: Boolean(env.OKX_DEMO_API_KEY?.trim()),
+          },
         },
         aiModelRegistry: updateSharedGeminiRegistryConfig(geminiConfigured),
       },

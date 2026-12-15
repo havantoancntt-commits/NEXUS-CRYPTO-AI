@@ -23,6 +23,11 @@ import {
   globalLiveExecutionStateMachine,
 } from './server/exchangeExecutionService';
 import {
+  cancelTestnetOrder,
+  pollTestnetOrderStatus,
+  submitTestnetOrder,
+} from './server/exchangeTestnetConnector';
+import {
   formatGeminiErrorVi,
   getGeminiCircuitStatus,
   getServerGeminiRegistrySnapshot,
@@ -896,6 +901,16 @@ async function startServer() {
     res.json(getExecutionReadinessStatus(ks));
   });
 
+  app.all(['/api/execution/live', '/api/execution/live/*'], (_req, res) => {
+    res.status(501).json({
+      error: 'LIVE EXECUTION NOT IMPLEMENTED: Signed real-money exchange execution is disabled.',
+      code: 'LIVE_EXECUTION_NOT_IMPLEMENTED',
+      liveTradingEnabled: false,
+      liveConnectorImplemented: false,
+      liveReadinessState: 'LOCKED',
+    });
+  });
+
   app.get('/api/execution/lifecycle', requireAuth, (req, res) => {
     const authReq = req as AuthenticatedRequest;
     const isAdmin = authReq.user!.role === 'ADMIN';
@@ -1024,6 +1039,153 @@ async function startServer() {
         res.status(500).json({
           error: 'Guarded execution lifecycle submission failed.',
         });
+      }
+    }
+  );
+
+  app.post(
+    '/api/execution/testnet/order',
+    requireDurablePersistenceForMutation,
+    requireAuth,
+    requireKillSwitchOff,
+    mutationLimiter.middleware('testnet_submit'),
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const userId = authReq.user!.id;
+        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+        const idempKey =
+          (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+          (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) ||
+          `tn-${crypto.randomUUID()}`;
+
+        const symbol = getValidatedSymbolParam(body.symbol || 'BTCUSDT');
+        if (!symbol) {
+          res.status(400).json({ error: 'Invalid symbol format.' });
+          return;
+        }
+        const exchange =
+          body.exchange === 'BYBIT' || body.exchange === 'OKX' ? body.exchange : 'BINANCE';
+        const side = body.side === 'SHORT' ? 'SHORT' : 'LONG';
+        const orderType = body.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET';
+        const entryPrice = Number(body.entryPrice);
+        const stopLoss = Number(body.stopLoss);
+        const takeProfit = Number(body.takeProfit);
+        const marginUsd = Number(body.marginUsd);
+        const leverage = Math.min(50, Math.max(1, Math.round(Number(body.leverage) || 1)));
+        if (
+          !Number.isFinite(entryPrice) ||
+          entryPrice <= 0 ||
+          !Number.isFinite(stopLoss) ||
+          stopLoss <= 0 ||
+          !Number.isFinite(takeProfit) ||
+          takeProfit <= 0 ||
+          !Number.isFinite(marginUsd) ||
+          marginUsd <= 0
+        ) {
+          res.status(400).json({ error: 'Invalid numeric order parameters for Testnet order.' });
+          return;
+        }
+
+        const { quality: marketQuality } = await fetchAllTickers().catch(() => ({
+          quality: { status: 'ERROR' as const, isIntegrityVerified: false, freshnessSec: 9999 },
+        }));
+
+        const result = await withUserExecutionLock(userId, async () => {
+          const dailyRisk = computeUserDailyRiskSnapshot(userId);
+          return submitTestnetOrder(
+            {
+              userId,
+              actorRole: authReq.user!.role,
+              exchange,
+              symbol,
+              side,
+              orderType,
+              entryPrice,
+              stopLoss,
+              takeProfit,
+              marginUsd,
+              leverage,
+              accountEquityUsd: dailyRisk.accountEquityUsd,
+              currentOpenExposureUsd: dailyRisk.openExposureUsd,
+              dailyRealizedLossPct: dailyRisk.dailyLossPct,
+              portfolioDrawdownPct: dailyRisk.portfolioDrawdownPct,
+              weeklyDrawdownPct: dailyRisk.weeklyDrawdownPct,
+              openPositionsCount: dailyRisk.openPositionsCount,
+              correlatedExposureUsd: dailyRisk.openExposureBySymbolUsd[symbol] ?? 0,
+              consecutiveLosses: dailyRisk.consecutiveLosses,
+              dataQualityStatus: marketQuality.status,
+              isIntegrityVerified: marketQuality.isIntegrityVerified,
+              freshnessSec: marketQuality.freshnessSec,
+              idempotencyKey: idempKey,
+            },
+            getKillSwitchState()
+          );
+        });
+
+        appendAuditLog({
+          actorUserId: userId,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: `TESTNET_ORDER_SUBMIT_${exchange}`,
+          resourceType: 'TESTNET_ORDER',
+          resourceId: result.exchangeOrderId || result.clientOrderId,
+          outcome: result.ok ? 'ALLOWED' : 'DENIED',
+          ipAddress: getClientIp(req),
+          details: `venueStatus=${result.venueStatus} status=${result.status} msg=${result.message}`,
+        });
+
+        res.status(result.httpStatus).json(result);
+      } catch {
+        res.status(500).json({ error: 'Exchange Testnet order submission failed.' });
+      }
+    }
+  );
+
+  app.get('/api/execution/testnet/order/:executionId', requireAuth, async (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const executionId = String(req.params.executionId || '').trim();
+      const rec = globalLiveExecutionStateMachine.getById(executionId);
+      if (!rec || (rec.userId !== authReq.user!.id && authReq.user!.role !== 'ADMIN')) {
+        res.status(404).json({ error: 'Testnet execution record not found.' });
+        return;
+      }
+      const result = await pollTestnetOrderStatus(executionId, authReq.user!.id);
+      res.status(result.httpStatus).json(result);
+    } catch {
+      res.status(500).json({ error: 'Exchange Testnet order poll failed.' });
+    }
+  });
+
+  app.post(
+    '/api/execution/testnet/order/:executionId/cancel',
+    requireDurablePersistenceForMutation,
+    requireAuth,
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const executionId = String(req.params.executionId || '').trim();
+        const rec = globalLiveExecutionStateMachine.getById(executionId);
+        if (!rec || (rec.userId !== authReq.user!.id && authReq.user!.role !== 'ADMIN')) {
+          res.status(404).json({ error: 'Testnet execution record not found.' });
+          return;
+        }
+        const result = await cancelTestnetOrder(executionId, authReq.user!.id);
+        appendAuditLog({
+          actorUserId: authReq.user!.id,
+          actorEmail: authReq.user!.email,
+          actorRole: authReq.user!.role,
+          action: `TESTNET_ORDER_CANCEL_${rec.exchange}`,
+          resourceType: 'TESTNET_ORDER',
+          resourceId: rec.exchangeOrderId || rec.executionId,
+          outcome: result.ok ? 'ALLOWED' : 'DENIED',
+          ipAddress: getClientIp(req),
+          details: result.message,
+        });
+        res.status(result.httpStatus).json(result);
+      } catch {
+        res.status(500).json({ error: 'Exchange Testnet order cancellation failed.' });
       }
     }
   );

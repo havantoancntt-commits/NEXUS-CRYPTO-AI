@@ -105,3 +105,87 @@ export function computeHealthMonitorSummary(
     overallStatus,
   };
 }
+
+export type VietnameseOperationalState =
+  | 'Đang kết nối'
+  | 'Đang tải dữ liệu'
+  | 'Dữ liệu mới'
+  | 'Dữ liệu đã cũ'
+  | 'Mất kết nối'
+  | 'Đang đồng bộ'
+  | 'Không thể giao dịch'
+  | 'Giao dịch đang chờ xác nhận';
+
+export interface VietnameseOperationalStateInfo {
+  labelVi: VietnameseOperationalState;
+  labelEn: string;
+  tone: 'emerald' | 'amber' | 'rose' | 'sky';
+}
+
+export function resolveVietnameseOperationalState(params: {
+  syncMode?: string;
+  sseConnected?: boolean;
+  isStaleData?: boolean;
+  isLoadingData?: boolean;
+  isSyncingQueue?: boolean;
+  offlineQueueCount?: number;
+  killSwitchEnabled?: boolean;
+  pendingOrderConfirmation?: boolean;
+  hasAnyTickerData?: boolean;
+}): VietnameseOperationalStateInfo {
+  if (params.killSwitchEnabled) {
+    return {
+      labelVi: 'Không thể giao dịch',
+      labelEn: 'Trading Halted',
+      tone: 'rose',
+    };
+  }
+  if (params.pendingOrderConfirmation) {
+    return {
+      labelVi: 'Giao dịch đang chờ xác nhận',
+      labelEn: 'Awaiting Order Confirmation',
+      tone: 'sky',
+    };
+  }
+  if (params.syncMode === 'OFFLINE') {
+    return {
+      labelVi: 'Mất kết nối',
+      labelEn: 'Disconnected',
+      tone: 'rose',
+    };
+  }
+  if (params.isSyncingQueue || (params.offlineQueueCount ?? 0) > 0) {
+    return {
+      labelVi: 'Đang đồng bộ',
+      labelEn: 'Syncing',
+      tone: 'sky',
+    };
+  }
+  if (params.isLoadingData) {
+    return {
+      labelVi: 'Đang tải dữ liệu',
+      labelEn: 'Loading Data',
+      tone: 'amber',
+    };
+  }
+  if (params.isStaleData || params.syncMode === 'CACHE_HYDRATED') {
+    return {
+      labelVi: 'Dữ liệu đã cũ',
+      labelEn: 'Stale Data',
+      tone: 'amber',
+    };
+  }
+  if (!params.hasAnyTickerData && !params.sseConnected) {
+    return {
+      labelVi: 'Đang kết nối',
+      labelEn: 'Connecting',
+      tone: 'amber',
+    };
+  }
+  return {
+    labelVi: 'Dữ liệu mới',
+    labelEn: 'Fresh Data',
+    tone: 'emerald',
+  };
+}
+
