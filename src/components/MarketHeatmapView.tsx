@@ -235,7 +235,9 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
           .text(
             areaMetric === 'volume24hUsd'
               ? `Vol ${formatCompactUsd(d.coin.volume24hUsd)}`
-              : `MCap ${formatCompactUsd(d.coin.marketCapUsd)}`
+              : d.coin.marketCapUsd > 0
+              ? `MCap ${formatCompactUsd(d.coin.marketCapUsd)}`
+              : 'MCap N/A'
           );
       } else if (d.width >= 58 && d.height >= 44) {
         g.append('text')
@@ -366,7 +368,8 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
             {formatCompactUsd(summary.totalVolume24hUsd)}
           </div>
           <div className="mt-0.5 text-[11px] text-stone-400 font-mono tabular-nums">
-            {t('Tổng vốn hóa', 'Total MCap')}: {formatCompactUsd(summary.totalMarketCapUsd)}
+            {t('Tổng vốn hóa', 'Total MCap')}:{' '}
+            {summary.totalMarketCapUsd > 0 ? formatCompactUsd(summary.totalMarketCapUsd) : t('Chưa có', 'N/A')}
           </div>
         </div>
 
@@ -616,7 +619,9 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
                 <div className="flex justify-between">
                   <span className="text-stone-400">{t('Vốn hóa:', 'Market Cap:')}</span>
                   <span className="text-stone-200">
-                    {formatCompactUsd(hoveredNode.node.coin.marketCapUsd)}
+                    {hoveredNode.node.coin.marketCapUsd > 0
+                      ? formatCompactUsd(hoveredNode.node.coin.marketCapUsd)
+                      : t('Chưa có', 'N/A')}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -642,7 +647,7 @@ export const MarketHeatmapView: React.FC<MarketHeatmapViewProps> = ({
                 #{selectedCoin.marketCapRank} {selectedCoin.name} ({selectedCoin.symbol})
               </span>{' '}
               · {t('Giá', 'Price')} {formatPrice(selectedCoin.price)} · Vol 24h {formatCompactUsd(selectedCoin.volume24hUsd)} · {t('Vốn hóa', 'MCap')}{' '}
-              {formatCompactUsd(selectedCoin.marketCapUsd)}
+              {selectedCoin.marketCapUsd > 0 ? formatCompactUsd(selectedCoin.marketCapUsd) : t('Chưa có', 'N/A')}
             </div>
             <span className="text-[11px] text-amber-300">
               {t('Chưa có cặp spot USDT trực tiếp trên cụm Binance/Bybit/OKX', 'No direct USDT spot pair on Binance/Bybit/OKX feeds')}

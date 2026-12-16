@@ -358,14 +358,16 @@ export async function fetchDirectMultiExchangeTickers(): Promise<{
           if (!usd || !Number.isFinite(usd.price) || usd.price <= 0) continue;
           const sym = item.symbol.toUpperCase();
           if (sym === 'USDT' || sym === 'USDC' || sym === 'DAI' || sym === 'FDUSD') continue;
+          const volQuote =
+            Number.isFinite(usd.volume_24h) && usd.volume_24h > 0 ? usd.volume_24h : 0;
           baseList.push({
             symbol: `${sym}USDT`,
             price: usd.price,
             changePct: Number((usd.percent_change_24h ?? 0).toFixed(2)),
             high: usd.price,
             low: usd.price,
-            volQuote: usd.volume_24h || 5_000_000,
-            volBase: usd.price > 0 ? (usd.volume_24h || 5_000_000) / usd.price : 0,
+            volQuote,
+            volBase: usd.price > 0 && volQuote > 0 ? volQuote / usd.price : 0,
             bid: usd.price,
             ask: usd.price,
             primaryVenue: 'CoinPaprika',
@@ -781,7 +783,7 @@ export async function fetchDirectGlobalOverview(): Promise<GlobalMarketOverview>
       fearGreedValue,
       fearGreedLabel,
       altcoinSeasonScore:
-        btcDominance > 0 ? Math.max(0, Math.min(100, Math.round((65 - btcDominance) * 3.2))) : 50,
+        btcDominance > 0 ? Math.max(0, Math.min(100, Math.round((65 - btcDominance) * 3.2))) : null,
       btcMempoolFastFeeSat,
       btcHashrateEh: null,
       btcTx24h: null,
@@ -813,7 +815,7 @@ function buildEmptyGlobalFallback(now: number): GlobalMarketOverview {
     marketCapChange24hPct: 0,
     fearGreedValue: null,
     fearGreedLabel: 'Chưa có dữ liệu',
-    altcoinSeasonScore: 50,
+    altcoinSeasonScore: null,
     btcMempoolFastFeeSat: null,
     btcHashrateEh: null,
     btcTx24h: null,
@@ -941,8 +943,16 @@ async function fetchDirectBootstrap() {
   const advancing = breadthList.filter((r) => r.ticker.priceChange24hPct > 0).length;
   const advancingPct = breadthList.length > 0 ? Number(((advancing / breadthList.length) * 100).toFixed(1)) : 50;
 
+  const fundingValues = topTickers
+    .map((t) => t.fundingRate)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const avgFundingRate =
+    fundingValues.length > 0
+      ? fundingValues.reduce((a, b) => a + b, 0) / fundingValues.length
+      : null;
+
   let regime: MarketRegimeResult;
-  if (btcKlines && btcKlines.candles.length >= 20) {
+  if (btcKlines && btcKlines.candles.length >= 25) {
     const btcSplit = splitClosedAndLiveCandle(btcKlines.candles, '1h');
     const btcAnalysis = btcSplit.analysisCandles.length >= 25 ? btcSplit.analysisCandles : btcKlines.candles;
     const btcTech = analyzeTechnicals(btcAnalysis, '1h');
@@ -951,6 +961,7 @@ async function fetchDirectBootstrap() {
       btcTech,
       btcQuant,
       global,
+      avgFundingRate,
       advancingPct,
     });
   } else {
@@ -1264,7 +1275,7 @@ export async function tryDirectMarketFallback<T>(url: string): Promise<T | null>
         symbol: tk.baseAsset.toUpperCase(),
         name: tk.baseAsset.toUpperCase(),
         marketCapRank: idx + 1,
-        marketCapUsd: Math.max(tk.volume24hQuote * 12, 1_000_000),
+        marketCapUsd: 0,
         price: tk.price,
         priceChange24hPct: tk.priceChange24hPct,
         volume24hUsd: tk.volume24hQuote,

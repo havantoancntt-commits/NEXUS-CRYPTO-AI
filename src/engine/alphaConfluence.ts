@@ -97,9 +97,9 @@ export function computeNexusAlphaCommand(input: {
   const quantScore = clamp(Math.round(avgClarity * 0.72 + trendingShare * 38));
 
   // 3. On-Chain & Capital Flow Pillar (20%)
-  let onChainScore = 52;
-  let onChainSignalVi = 'Cân bằng dòng tiền';
-  if (onChain) {
+  let onChainScore = 50;
+  let onChainSignalVi = 'Chưa kết nối On-chain';
+  if (onChain && onChain.dataAvailable !== false && (onChain.buyFlow24hUsd > 0 || onChain.sellFlow24hUsd > 0)) {
     const ratioEdge = (onChain.exchangeFlowRatio - 1) * 115;
     const stableEdge =
       onChain.stablecoinNet24hUsd > 40_000_000
@@ -112,14 +112,17 @@ export function computeNexusAlphaCommand(input: {
     onChainScore = clamp(Math.round(52 + ratioEdge + stableEdge));
     onChainSignalVi = `${onChain.flowRegime} (${onChain.exchangeFlowRatio.toFixed(2)}x)`;
   } else if (global?.onChainConnected) {
-    onChainScore = 58;
+    onChainScore = 55;
     onChainSignalVi = `Mempool ${global.btcMempoolFastFeeSat ?? '—'} sat/vB`;
   }
 
   // 4. Sentiment & Institutional Macro Pillar (15%)
-  const fg = sentiment?.compositeScore ?? global?.fearGreedValue ?? 50;
+  const rawFg = sentiment?.compositeScore ?? global?.fearGreedValue ?? null;
+  const fg = rawFg !== null && Number.isFinite(rawFg) ? rawFg : 50;
   const baseSentScore =
-    fg >= 25 && fg <= 72
+    rawFg === null
+      ? 50
+      : fg >= 25 && fg <= 72
       ? clamp(Math.round(62 + (fg - 45) * 0.45))
       : fg < 25
       ? clamp(Math.round(48 + fg * 0.5)) // contrarian value zone
@@ -127,25 +130,29 @@ export function computeNexusAlphaCommand(input: {
   const sentimentScore = macro?.dataAvailable
     ? clamp(Math.round(baseSentScore * 0.55 + macro.macroScore * 0.45))
     : baseSentScore;
+  const sentFgText = rawFg !== null ? `${fg}/100` : 'N/A';
   const sentimentSignalVi = macro?.dataAvailable
-    ? `${sentiment ? sentiment.tierLabel : global?.fearGreedLabel || 'Trung tính'} (${fg}) · Vĩ mô ${macro.macroScore}/100`
+    ? `${sentiment ? sentiment.tierLabel : global?.fearGreedLabel || 'Chưa có dữ liệu'} (${rawFg !== null ? fg : 'N/A'}) · Vĩ mô ${macro.macroScore}/100`
     : sentiment
-    ? `${sentiment.tierLabel} (${fg}/100)`
-    : `${global?.fearGreedLabel || 'Trung tính'} (${fg}/100)`;
+    ? `${sentiment.tierLabel} (${sentFgText})`
+    : `${global?.fearGreedLabel || 'Chưa có dữ liệu'} (${sentFgText})`;
 
   // 5. Volatility & Correlation Regime Pillar (10%) — use median so tail altcoins don't distort
   const sortedVols = [...scannerRows]
     .map((r) => r.volatilityPct)
     .filter((v) => Number.isFinite(v) && v >= 0)
     .sort((a, b) => a - b);
-  const medianVol =
-    sortedVols.length > 0 ? sortedVols[Math.floor(sortedVols.length / 2)] : 3.2;
-  let volatilityScore = clamp(Math.round(84 - Math.max(0, Math.abs(medianVol - 4.0) - 1.5) * 6.5));
+  const hasVols = sortedVols.length > 0;
+  const medianVol = hasVols ? sortedVols[Math.floor(sortedVols.length / 2)] : 0;
+  let volatilityScore = hasVols
+    ? clamp(Math.round(84 - Math.max(0, Math.abs(medianVol - 4.0) - 1.5) * 6.5))
+    : 50;
   if (regime?.riskAppetite === 'Risk-Off') volatilityScore = clamp(volatilityScore - 18);
-  const volatilitySignalVi = regime?.volatilityState ?? `Biến động TV ${medianVol.toFixed(1)}%`;
+  const volatilitySignalVi =
+    regime?.volatilityState ?? (hasVols ? `Biến động TV ${medianVol.toFixed(1)}%` : 'Chưa có dữ liệu');
 
   // 6. Execution Quality & Cross-Exchange Consensus Pillar (15%)
-  const completeness = dataQuality?.completenessPct ?? global?.dataQuality.completenessPct ?? 95;
+  const completeness = dataQuality?.completenessPct ?? global?.dataQuality.completenessPct ?? 0;
   const sortedSpreads = [...scannerRows]
     .map((r) => r.ticker.crossExchangeSpreadBps)
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0)
@@ -153,11 +160,11 @@ export function computeNexusAlphaCommand(input: {
   const medianCrossBps =
     sortedSpreads.length > 0
       ? sortedSpreads[Math.floor(sortedSpreads.length / 2)]
-      : dataQuality?.crossExchangeSpreadBps ?? global?.dataQuality.crossExchangeSpreadBps ?? 2.0;
+      : dataQuality?.crossExchangeSpreadBps ?? global?.dataQuality.crossExchangeSpreadBps ?? 0;
   const avgLiquidity =
     scannerRows.length > 0
       ? scannerRows.reduce((s, r) => s + r.liquidityScore, 0) / scannerRows.length
-      : 72;
+      : 0;
   const executionScore = clamp(
     Math.round(completeness * 0.45 + avgLiquidity * 0.42 - Math.min(18, medianCrossBps * 0.65) + 12)
   );

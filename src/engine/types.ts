@@ -100,7 +100,7 @@ export interface GlobalMarketOverview {
   marketCapChange24hPct: number;
   fearGreedValue: number | null;
   fearGreedLabel: string;
-  altcoinSeasonScore: number;
+  altcoinSeasonScore: number | null;
   btcMempoolFastFeeSat?: number | null;
   btcHashrateEh?: number | null;
   btcTx24h?: number | null;
@@ -1157,6 +1157,7 @@ export interface OnChainFlowSummary {
   provenanceNote: string;
   generatedAt: number;
   source: string;
+  dataAvailable?: boolean;
 }
 
 export type MacroAssetCategory = 'FX_INDEX' | 'YIELD' | 'EQUITY' | 'SPOT_ETF';

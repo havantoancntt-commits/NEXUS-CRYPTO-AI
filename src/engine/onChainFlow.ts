@@ -146,6 +146,7 @@ export function buildOnChainFlowSummary(input: {
       'Số liệu On-chain từ Mempool.space, Blockchain.info, DefiLlama Stablecoins kết hợp dòng lệnh Taker Buy/Sell đa sàn.',
     generatedAt: Date.now(),
     source: input.source || 'Mempool.space · DefiLlama · Binance Order Flow',
+    dataAvailable: true,
   };
 }
 
@@ -156,12 +157,12 @@ export function buildFallbackOnChainSummary(
   const btcPriceUsd = btcTicker?.price && btcTicker.price > 0 ? btcTicker.price : 0;
   return {
     btcPriceUsd,
-    exchangeFlowRatio: 1.0,
+    exchangeFlowRatio: 0,
     netExchangeFlow24hUsd: 0,
     buyFlow24hUsd: 0,
     sellFlow24hUsd: 0,
-    outflowDemandPct: 50,
-    inflowSupplyPct: 50,
+    outflowDemandPct: 0,
+    inflowSupplyPct: 0,
     stablecoinTotalUsd: 0,
     stablecoinNet24hUsd: 0,
     stablecoinNet7dUsd: 0,
@@ -183,10 +184,11 @@ export function buildFallbackOnChainSummary(
     },
     flowRegime: 'CÂN BẰNG DÒNG TIỀN',
     tradingDecisionVi:
-      'Đang đồng bộ dữ liệu khối Bitcoin mới nhất, biến động cung Stablecoin và dòng tiền nạp/rút sàn theo thời gian thực...',
+      'Chưa kết nối được nguồn dữ liệu dòng tiền On-chain (Mempool, DefiLlama, Order Flow) — hệ thống không giả lập số liệu.',
     provenanceNote:
-      'Đang kết nối Mempool.space, Blockchain.info, DefiLlama và Binance Flow.',
+      'Chưa có dữ liệu On-chain trực tiếp từ Mempool.space, Blockchain.info hoặc DefiLlama.',
     generatedAt: Date.now(),
-    source: 'Đang kết nối On-chain API',
+    source: 'Chưa kết nối On-chain API',
+    dataAvailable: false,
   };
 }

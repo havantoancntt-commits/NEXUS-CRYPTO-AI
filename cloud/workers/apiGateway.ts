@@ -1113,7 +1113,7 @@ async function fetchEdgeGlobalOverview(
     fearGreedValue,
     fearGreedLabel,
     altcoinSeasonScore:
-      btcDominance > 0 ? Math.max(0, Math.min(100, Math.round((65 - btcDominance) * 3.2))) : 50,
+      btcDominance > 0 ? Math.max(0, Math.min(100, Math.round((65 - btcDominance) * 3.2))) : null,
     btcMempoolFastFeeSat,
     btcHashrateEh: null,
     btcTx24h: null,
@@ -1322,6 +1322,14 @@ async function buildEdgeScannerAndOverview(
   const advancingPct =
     breadthList.length > 0 ? Number(((advancing / breadthList.length) * 100).toFixed(1)) : 50;
 
+  const fundingValues = topTickers
+    .map((t) => t.fundingRate)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const avgFundingRate =
+    fundingValues.length > 0
+      ? fundingValues.reduce((a, b) => a + b, 0) / fundingValues.length
+      : null;
+
   let regime: MarketRegimeResult;
   if (btcAnalysisCandles.length >= 25) {
     const btcTech = analyzeTechnicals(btcAnalysisCandles, '1h');
@@ -1330,6 +1338,7 @@ async function buildEdgeScannerAndOverview(
       btcTech,
       btcQuant,
       global,
+      avgFundingRate,
       advancingPct,
     });
   } else {
@@ -1488,7 +1497,7 @@ async function fetchEdgeHeatmap(
       symbol: tk.baseAsset.toUpperCase(),
       name: tk.baseAsset.toUpperCase(),
       marketCapRank: idx + 1,
-      marketCapUsd: Math.max(tk.volume24hQuote * 12, 1_000_000),
+      marketCapUsd: 0,
       price: tk.price,
       priceChange24hPct: tk.priceChange24hPct,
       volume24hUsd: tk.volume24hQuote,

@@ -100,9 +100,9 @@ export function normalizeTop50HeatmapCoins(
         : 0;
     const rawVol = Number.isFinite(c.volume24hUsd) && c.volume24hUsd > 0 ? c.volume24hUsd : 0;
     const exchVol = exch && Number.isFinite(exch.volume24hQuote) ? exch.volume24hQuote : 0;
-    // Prefer total global 24h volume when available; ensure strictly positive floor so D3 treemap always sizes cleanly
-    const volume24hUsd = Math.max(1, rawVol > 0 ? rawVol : exchVol, exchVol);
-    const marketCapUsd = Number.isFinite(c.marketCapUsd) && c.marketCapUsd > 0 ? c.marketCapUsd : volume24hUsd * 8;
+    // Prefer total global 24h volume when available; never fabricate synthetic volume or market cap
+    const volume24hUsd = Math.max(0, rawVol > 0 ? rawVol : exchVol, exchVol);
+    const marketCapUsd = Number.isFinite(c.marketCapUsd) && c.marketCapUsd > 0 ? c.marketCapUsd : 0;
 
     seenSymbols.add(sym);
     cleaned.push({
@@ -332,8 +332,13 @@ export function computeD3TreemapLayout(
     .hierarchy<HierarchyDatum>(rootData)
     .sum((d) => {
       if (!d.coin) return 0;
-      const val = areaMetric === 'marketCapUsd' ? d.coin.marketCapUsd : d.coin.volume24hUsd;
-      return Number.isFinite(val) && val > 0 ? val : 1;
+      const val =
+        areaMetric === 'marketCapUsd'
+          ? d.coin.marketCapUsd > 0
+            ? d.coin.marketCapUsd
+            : d.coin.volume24hUsd
+          : d.coin.volume24hUsd;
+      return Number.isFinite(val) && val > 0 ? val : 1e-6;
     })
     .sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
 

@@ -74,18 +74,27 @@ export async function buildPortfolioRiskAndHedgeReport(
 
   // Derive lightweight scanner rows from live tickers for proxy volatility fallback when klines unavailable
   const scannerRows = tickers.slice(0, 60).map((t) => {
-    const rangePct = t.low24h > 0 ? ((t.high24h - t.low24h) / t.low24h) * 100 : 3.2;
+    const rangePct = t.low24h > 0 ? ((t.high24h - t.low24h) / t.low24h) * 100 : 0;
+    const liqScore = Math.max(
+      15,
+      Math.min(100, Math.round(Math.log10(Math.max(1e6, t.volume24hQuote)) * 12 - 60))
+    );
+    const trend1h: 'TĂNG' | 'GIẢM' | 'ĐI NGANG' =
+      t.priceChange24hPct > 2.2 ? 'TĂNG' : t.priceChange24hPct < -2.2 ? 'GIẢM' : 'ĐI NGANG';
     return {
       ticker: t,
-      trend1h: 'ĐI NGANG' as const,
-      rsi14: 50,
+      trend1h,
+      rsi14: 0,
       volatilityPct: Number(rangePct.toFixed(2)),
-      breakoutScore: 50,
-      momentumScore: 50,
-      liquidityScore: 70,
+      breakoutScore: 0,
+      momentumScore: 0,
+      liquidityScore: liqScore,
       preliminaryBias: 'WAIT' as const,
-      confidenceEstimate: 50,
-      riskFlag: 'THẤP' as const,
+      confidenceEstimate: 0,
+      riskFlag: (rangePct > 11 ? 'CAO' : rangePct > 5.5 ? 'TRUNG BÌNH' : 'THẤP') as
+        | 'THẤP'
+        | 'TRUNG BÌNH'
+        | 'CAO',
     };
   });
 

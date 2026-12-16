@@ -4,10 +4,11 @@ export function detectMarketRegime(params: {
   btcTech: TechnicalMetrics;
   btcQuant: QuantMetrics;
   global: GlobalMarketOverview;
-  avgFundingRate?: number;
+  avgFundingRate?: number | null;
   advancingPct?: number;
 }): MarketRegimeResult {
-  const { btcTech, btcQuant, global, avgFundingRate = 0.0001, advancingPct = 50 } = params;
+  const { btcTech, btcQuant, global, avgFundingRate = null, advancingPct = 50 } = params;
+  const hasFunding = typeof avgFundingRate === 'number' && Number.isFinite(avgFundingRate);
   const fng = global.fearGreedValue;
   const entropy = btcQuant.advanced?.shannonEntropy ?? 0.6;
   const hurstRegime = btcQuant.advanced?.hurstRegime ?? 'RANDOM_WALK';
@@ -36,7 +37,7 @@ export function detectMarketRegime(params: {
     riskAppetite = 'Risk-Off';
     recommendedStrategy = 'Phòng thủ vốn, chờ Liquidity Sweep tạo đáy, hạn chế đòn bẩy';
     positionSizeMultiplier = 0.4;
-  } else if ((fng !== null && fng >= 80) || avgFundingRate > 0.0006) {
+  } else if ((fng !== null && fng >= 80) || (hasFunding && avgFundingRate > 0.0006)) {
     primaryRegime = 'Đầu cơ cực độ (Extreme Speculation)';
     riskAppetite = 'Risk-On';
     recommendedStrategy = 'Cảnh giác Long Squeeze, thắt chặt Trailing Stop, không FOMO breakout';
@@ -124,8 +125,8 @@ export function detectMarketRegime(params: {
     },
     {
       name: 'Funding trung bình',
-      value: `${(avgFundingRate * 100).toFixed(4)}% / 8h`,
-      status: Math.abs(avgFundingRate) > 0.0005 ? 'CẢNH BÁO' : 'TÍCH CỰC',
+      value: hasFunding ? `${(avgFundingRate * 100).toFixed(4)}% / 8h` : 'Chưa có dữ liệu',
+      status: hasFunding ? (Math.abs(avgFundingRate) > 0.0005 ? 'CẢNH BÁO' : 'TÍCH CỰC') : 'TRUNG TÍNH',
     },
     {
       name: 'Fear & Greed',

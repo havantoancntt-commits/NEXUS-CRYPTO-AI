@@ -83,8 +83,8 @@ export async function generateVolatilityForecast24h(
   );
 
   const ai = getGeminiClient();
-  if (!ai) {
-    forecastCache.set(symbol, { data: baseline, expiresAt: now + 90_000 });
+  if (!ai || baseline.historicalSeries.length === 0 || baseline.forecastSeries.length < 25) {
+    forecastCache.set(symbol, { data: baseline, expiresAt: now + (baseline.historicalSeries.length === 0 ? 20_000 : 90_000) });
     return baseline;
   }
 

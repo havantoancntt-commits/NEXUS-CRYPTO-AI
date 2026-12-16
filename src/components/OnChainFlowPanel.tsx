@@ -161,8 +161,12 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
             <h3 className="text-base font-semibold text-stone-100">
               {t('Chỉ số On-chain, Dòng tiền Sàn & Whale Transfers', 'On-chain Metrics, Exchange Flow & Whale Transfers')}
             </h3>
-            <span className={`text-xs font-mono font-bold ${getFlowRegimeClass(active.flowRegime)}`}>
-              · {td(active.flowRegime)}
+            <span
+              className={`text-xs font-mono font-bold ${
+                active.dataAvailable === false ? 'text-stone-400' : getFlowRegimeClass(active.flowRegime)
+              }`}
+            >
+              · {active.dataAvailable === false ? t('Chưa kết nối', 'Disconnected') : td(active.flowRegime)}
             </span>
           </div>
           <p className="mt-1 text-xs text-stone-400">
@@ -236,19 +240,35 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
               <ArrowDownUp className="w-3.5 h-3.5 text-amber-400" />
             </div>
             <div className="mt-1 text-base sm:text-lg font-bold font-mono tabular-nums text-amber-300">
-              {active.exchangeFlowRatio.toFixed(2)}x
+              {active.dataAvailable !== false && (active.buyFlow24hUsd > 0 || active.sellFlow24hUsd > 0)
+                ? `${active.exchangeFlowRatio.toFixed(2)}x`
+                : '—'}
             </div>
           </div>
           <div className="mt-2">
-            <div className="h-1.5 w-full rounded-full bg-rose-500/60 overflow-hidden">
-              <div
-                className="h-full bg-emerald-400 transition-all"
-                style={{ width: `${Math.max(10, Math.min(90, active.outflowDemandPct))}%` }}
-              />
+            <div className="h-1.5 w-full rounded-full bg-stone-800 overflow-hidden">
+              {active.dataAvailable !== false && (active.buyFlow24hUsd > 0 || active.sellFlow24hUsd > 0) && (
+                <div className="h-full w-full bg-rose-500/60">
+                  <div
+                    className="h-full bg-emerald-400 transition-all"
+                    style={{ width: `${Math.max(5, Math.min(95, active.outflowDemandPct))}%` }}
+                  />
+                </div>
+              )}
             </div>
             <div className="mt-1 flex items-center justify-between text-[10px] font-mono tabular-nums">
-              <span className="text-emerald-400">{t('Rút/Mua', 'Out/Buy')} {active.outflowDemandPct}%</span>
-              <span className="text-rose-400">{t('Nạp/Bán', 'In/Sell')} {active.inflowSupplyPct}%</span>
+              <span className="text-emerald-400">
+                {t('Rút/Mua', 'Out/Buy')}{' '}
+                {active.dataAvailable !== false && (active.buyFlow24hUsd > 0 || active.sellFlow24hUsd > 0)
+                  ? `${active.outflowDemandPct}%`
+                  : '—'}
+              </span>
+              <span className="text-rose-400">
+                {t('Nạp/Bán', 'In/Sell')}{' '}
+                {active.dataAvailable !== false && (active.buyFlow24hUsd > 0 || active.sellFlow24hUsd > 0)
+                  ? `${active.inflowSupplyPct}%`
+                  : '—'}
+              </span>
             </div>
           </div>
         </div>
@@ -261,13 +281,21 @@ export const OnChainFlowPanel: React.FC<OnChainFlowPanelProps> = ({
           </div>
           <div
             className={`mt-1 text-base sm:text-lg font-bold font-mono tabular-nums ${
-              active.netExchangeFlow24hUsd >= 0 ? 'text-emerald-300' : 'text-rose-300'
+              active.dataAvailable === false
+                ? 'text-stone-400'
+                : active.netExchangeFlow24hUsd >= 0
+                ? 'text-emerald-300'
+                : 'text-rose-300'
             }`}
           >
-            {formatSignedCompactUsd(active.netExchangeFlow24hUsd)}
+            {active.dataAvailable !== false && (active.buyFlow24hUsd > 0 || active.sellFlow24hUsd > 0)
+              ? formatSignedCompactUsd(active.netExchangeFlow24hUsd)
+              : '—'}
           </div>
           <div className="mt-1 text-[11px] font-mono tabular-nums text-stone-400 truncate">
-            {t('Mua', 'Buy')} {formatCompactUsd(active.buyFlow24hUsd)} · {t('Bán', 'Sell')} {formatCompactUsd(active.sellFlow24hUsd)}
+            {active.dataAvailable !== false && (active.buyFlow24hUsd > 0 || active.sellFlow24hUsd > 0)
+              ? `${t('Mua', 'Buy')} ${formatCompactUsd(active.buyFlow24hUsd)} · ${t('Bán', 'Sell')} ${formatCompactUsd(active.sellFlow24hUsd)}`
+              : t('Chưa có dữ liệu taker flow', 'Taker flow feed unavailable')}
           </div>
         </div>
 

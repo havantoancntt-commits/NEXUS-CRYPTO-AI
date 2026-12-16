@@ -103,20 +103,29 @@ export function buildQuantMarketSentimentBaseline(
     global?.fearGreedValue !== null && global?.fearGreedValue !== undefined
       ? clampScore(global.fearGreedValue)
       : null;
-  const fngScore = officialFng ?? 50;
+  const fngScore = officialFng ?? 0;
 
-  const altScore = clampScore(global?.altcoinSeasonScore ?? advancingPct ?? 50);
-  const breadthScore = clampScore(advancingPct * 0.68 + altScore * 0.32);
+  const hasAltScore =
+    global?.altcoinSeasonScore !== null &&
+    global?.altcoinSeasonScore !== undefined &&
+    Number.isFinite(global.altcoinSeasonScore);
+  const altScore = hasAltScore ? clampScore(global!.altcoinSeasonScore!) : null;
+  const breadthScore =
+    altScore !== null ? clampScore(advancingPct * 0.68 + altScore * 0.32) : clampScore(advancingPct);
 
   const btcChg = btcTicker?.priceChange24hPct ?? 0;
   const ethChg = ethTicker?.priceChange24hPct ?? btcChg;
   const avgMajorsChg = (btcChg + ethChg) / 2;
   const momentumScore = clampScore(50 + avgMajorsChg * 5.2);
 
-  const fundingPct = (btcTicker?.fundingRate ?? 0) * 100;
-  const lsRatio = btcTicker?.longShortRatio ?? 1.0;
-  const fundingPart = Math.max(-25, Math.min(25, fundingPct * 350));
-  const lsPart = Math.max(-20, Math.min(20, (lsRatio - 1.0) * 18));
+  const hasFunding =
+    typeof btcTicker?.fundingRate === 'number' && Number.isFinite(btcTicker.fundingRate);
+  const hasLsRatio =
+    typeof btcTicker?.longShortRatio === 'number' && Number.isFinite(btcTicker.longShortRatio);
+  const fundingPct = hasFunding ? btcTicker!.fundingRate! * 100 : 0;
+  const lsRatio = hasLsRatio ? btcTicker!.longShortRatio! : 1.0;
+  const fundingPart = hasFunding ? Math.max(-25, Math.min(25, fundingPct * 350)) : 0;
+  const lsPart = hasLsRatio ? Math.max(-20, Math.min(20, (lsRatio - 1.0) * 18)) : 0;
   const derivativesScore = clampScore(50 + fundingPart * 0.6 + lsPart * 0.4);
 
   const newsStats = computeNewsPolarityStats(news);
@@ -124,7 +133,7 @@ export function buildQuantMarketSentimentBaseline(
   // Average scanner RSI if available to verify breadth overbought/oversold
   const validRsis = scannerRows.map((r) => r.rsi14).filter((v) => Number.isFinite(v) && v > 0);
   const avgRsi =
-    validRsis.length > 0 ? validRsis.reduce((s, v) => s + v, 0) / validRsis.length : 50;
+    validRsis.length > 0 ? validRsis.reduce((s, v) => s + v, 0) / validRsis.length : null;
 
   // Composite blends Official F&G (35%), News Sentiment (20%), Breadth (20%), Momentum (15%), Derivatives (10%)
   const rawComposite =
@@ -147,12 +156,12 @@ export function buildQuantMarketSentimentBaseline(
     {
       id: 'fear_greed_official',
       labelVi: 'Fear & Greed Index (Gốc)',
-      score: fngScore,
+      score: officialFng ?? 0,
       signalVi:
         officialFng !== null
           ? `${officialFng}/100 · ${global?.fearGreedLabel || classifySentimentTier(officialFng)}`
-          : 'Đang đồng bộ',
-      status: pillarStatus(fngScore),
+          : 'Chưa có dữ liệu',
+      status: officialFng !== null ? pillarStatus(officialFng) : 'TRUNG TÍNH',
     },
     {
       id: 'news_polarity',
@@ -165,22 +174,27 @@ export function buildQuantMarketSentimentBaseline(
       id: 'market_breadth',
       labelVi: 'Độ rộng & Dòng tiền Altcoin',
       score: breadthScore,
-      signalVi: `Tăng giá ${Math.round(advancingPct)}% · AltScore ${altScore}`,
+      signalVi: `Tăng giá ${Math.round(advancingPct)}% · AltScore ${altScore !== null ? altScore : 'N/A'}`,
       status: pillarStatus(breadthScore),
     },
     {
       id: 'majors_momentum',
       labelVi: 'Động lượng BTC / ETH 24h',
       score: momentumScore,
-      signalVi: `BTC ${btcChg >= 0 ? '+' : ''}${btcChg.toFixed(2)}% · RSI TB ${avgRsi.toFixed(0)}`,
+      signalVi: `BTC ${btcChg >= 0 ? '+' : ''}${btcChg.toFixed(2)}% · RSI TB ${avgRsi !== null ? avgRsi.toFixed(0) : 'N/A'}`,
       status: pillarStatus(momentumScore),
     },
     {
       id: 'derivatives_crowding',
       labelVi: 'Vị thế Phái sinh (Funding/LS)',
       score: derivativesScore,
-      signalVi: `FR ${fundingPct >= 0 ? '+' : ''}${fundingPct.toFixed(4)}% · L/S ${lsRatio.toFixed(2)}`,
-      status: derivativesScore >= 72 || derivativesScore <= 25 ? 'CẢNH BÁO' : 'TRUNG TÍNH',
+      signalVi: `${hasFunding ? `FR ${fundingPct >= 0 ? '+' : ''}${fundingPct.toFixed(4)}%` : 'FR N/A'} · ${hasLsRatio ? `L/S ${lsRatio.toFixed(2)}` : 'L/S N/A'}`,
+      status:
+        !hasFunding && !hasLsRatio
+          ? 'TRUNG TÍNH'
+          : derivativesScore >= 72 || derivativesScore <= 25
+          ? 'CẢNH BÁO'
+          : 'TRUNG TÍNH',
     },
   ];
 
@@ -224,7 +238,7 @@ export function buildQuantMarketSentimentBaseline(
   return {
     compositeScore,
     officialFearGreedValue: officialFng,
-    officialFearGreedLabel: global?.fearGreedLabel || 'Trung tính',
+    officialFearGreedLabel: global?.fearGreedLabel || 'Chưa có dữ liệu',
     tierLabel,
     newsSentimentScore: newsStats.newsSentimentScore,
     positiveNewsCount: newsStats.positiveNewsCount,

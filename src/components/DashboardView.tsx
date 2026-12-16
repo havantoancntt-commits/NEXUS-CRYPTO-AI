@@ -299,7 +299,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="rounded-xl border border-stone-800 bg-[#12100E] p-3.5 sm:p-4 flex flex-col justify-between">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 text-xs text-stone-400">
               <span className="truncate">{t('Tâm lý & Altcoin', 'Sentiment & Altcoin')}</span>
-              <span className="font-mono tabular-nums whitespace-nowrap text-[11px] sm:text-xs">AltScore {global?.altcoinSeasonScore ?? 0}/100</span>
+              <span className="font-mono tabular-nums whitespace-nowrap text-[11px] sm:text-xs">
+                AltScore {global?.altcoinSeasonScore !== null && global?.altcoinSeasonScore !== undefined ? `${global.altcoinSeasonScore}/100` : '—'}
+              </span>
             </div>
             <div className="mt-1.5 text-lg sm:text-xl font-bold font-mono tabular-nums text-stone-50">
               {global?.fearGreedValue !== null && global?.fearGreedValue !== undefined

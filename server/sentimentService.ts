@@ -67,7 +67,7 @@ export async function generateAiMarketSentiment(
     `Hãy tổng hợp phân tích tâm lý thị trường Crypto (Fear & Greed Index & News Sentiment) từ các số liệu thực tế sau:`,
     `- Chỉ số Fear & Greed Index gốc: ${baseline.officialFearGreedValue ?? 'N/A'}/100 (${baseline.officialFearGreedLabel})`,
     `- Điểm Tâm lý Tổng hợp định lượng (baseline): ${baseline.compositeScore}/100 (${baseline.tierLabel})`,
-    `- Vốn hóa toàn thị trường: $${Math.round(overview.global.totalMarketCapUsd / 1e9)}B (${overview.global.marketCapChange24hPct.toFixed(2)}% 24h) | BTC.D: ${overview.global.btcDominance}% | Altcoin Season Score: ${overview.global.altcoinSeasonScore}/100`,
+    `- Vốn hóa toàn thị trường: $${Math.round(overview.global.totalMarketCapUsd / 1e9)}B (${overview.global.marketCapChange24hPct.toFixed(2)}% 24h) | BTC.D: ${overview.global.btcDominance}% | Altcoin Season Score: ${overview.global.altcoinSeasonScore !== null ? `${overview.global.altcoinSeasonScore}/100` : 'N/A'}`,
     `- Độ rộng thị trường: ${overview.advancingPct}% mã tăng giá | BTC 24h: ${overview.btcTicker ? `${overview.btcTicker.priceChange24hPct.toFixed(2)}% (Funding ${(overview.btcTicker.fundingRate ?? 0) * 100}%)` : 'N/A'}`,
     `- Thống kê Tin tức RSS: ${baseline.positiveNewsCount} Tích cực, ${baseline.negativeNewsCount} Tiêu cực, ${baseline.neutralNewsCount} Chưa rõ (Điểm tin tức: ${baseline.newsSentimentScore}/100)`,
     `- 8 Tiêu đề tin tức mới nhất: ${JSON.stringify(topNews)}`,

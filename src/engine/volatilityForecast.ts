@@ -84,42 +84,24 @@ export function buildQuantVolatilityForecast(
     candles.length > 0 ? candles[candles.length - 1].close : 0;
 
   if (realizedAll.length === 0) {
-    const fallbackVol = 42;
-    const historicalSeries: VolatilityForecastPoint[] = Array.from({ length: 25 }, (_, idx) => {
-      const hourOffset = idx - 24;
-      return {
-        hourOffset,
-        timestamp: anchorTimestamp + hourOffset * 3600_000,
-        kind: 'HISTORICAL',
-        volatilityPct: fallbackVol,
-        price: currentPrice,
-      };
-    });
-    const forecastSeries: VolatilityForecastPoint[] = Array.from({ length: 25 }, (_, h) => ({
-      hourOffset: h,
-      timestamp: anchorTimestamp + h * 3600_000,
-      kind: 'FORECAST',
-      volatilityPct: fallbackVol,
-      lowerBandPct: clampVol(fallbackVol - 6),
-      upperBandPct: clampVol(fallbackVol + 6),
-    }));
     return {
       symbol,
       currentPrice,
       generatedAt: Date.now(),
-      currentVolPct: fallbackVol,
-      historicalAvgVolPct: fallbackVol,
-      avgForecastVolPct: fallbackVol,
-      peak24hVolPct: fallbackVol,
+      currentVolPct: 0,
+      historicalAvgVolPct: 0,
+      avgForecastVolPct: 0,
+      peak24hVolPct: 0,
       peakHourOffset: 0,
-      min24hVolPct: fallbackVol,
-      regimeLabel: classifyVolatilityRegime(fallbackVol),
+      min24hVolPct: 0,
+      regimeLabel: 'NÉN BIẾN ĐỘNG',
       sourceMode: 'QUANT_EWMA_BASELINE',
       modelName: 'EWMA-Parkinson Baseline',
-      aiRationaleVi: 'Chưa đủ dữ liệu nến lịch sử để tính biến động chi tiết; đang áp dụng mức chuẩn cân bằng.',
-      drivers: ['Thiếu chuỗi nến 1h lịch sử đầy đủ'],
-      historicalSeries,
-      forecastSeries,
+      aiRationaleVi:
+        'Chưa đủ dữ liệu nến 1h lịch sử (cần tối thiểu 4 nến hợp lệ) để tính toán chỉ số biến động thực tế.',
+      drivers: ['Thiếu chuỗi nến 1h lịch sử đầy đủ — không giả lập đường cong biến động'],
+      historicalSeries: [],
+      forecastSeries: [],
       dataQuality: { candlesUsed: candles.length, source, isStale: true },
     };
   }
@@ -287,6 +269,10 @@ export function mergeAiVolatilityAdjustments(
   },
   modelName = 'gemini-4-hydrogen'
 ): VolatilityForecastResult {
+  if (baseline.forecastSeries.length < 25) {
+    return baseline;
+  }
+
   const rawArr = Array.isArray(aiPayload.hourlyForecastVolPct)
     ? aiPayload.hourlyForecastVolPct
     : [];

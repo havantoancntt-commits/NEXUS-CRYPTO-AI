@@ -739,7 +739,7 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
               <span className="font-mono text-stone-500">{forecast.symbol.replace('USDT', '')}</span>
             </div>
             <div className="mt-1 text-lg font-bold font-mono tabular-nums text-orange-400">
-              {forecast.currentVolPct.toFixed(1)}%
+              {forecast.historicalSeries.length > 0 ? `${forecast.currentVolPct.toFixed(1)}%` : '—'}
             </div>
             <div className="text-[11px] font-mono text-stone-300 flex items-center gap-1.5">
               <span className="text-stone-400">{t('Giá:', 'Price:')}</span>
@@ -750,27 +750,29 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
             <div className="text-stone-400">{t('Đỉnh dự báo 24h tới', '24h Forecast Peak')}</div>
             <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-400">
-              {forecast.peak24hVolPct.toFixed(1)}%
+              {forecast.forecastSeries.length > 0 ? `${forecast.peak24hVolPct.toFixed(1)}%` : '—'}
             </div>
             <div className="text-[11px] font-mono text-stone-400">
-              {t('Mốc đỉnh dự kiến:', 'Projected Peak:')} +{forecast.peakHourOffset}h
+              {t('Mốc đỉnh dự kiến:', 'Projected Peak:')}{' '}
+              {forecast.forecastSeries.length > 0 ? `+${forecast.peakHourOffset}h` : '—'}
             </div>
           </div>
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
             <div className="text-stone-400">{t('Trung bình 24h tới vs 24h qua', 'Next 24h Avg vs Past 24h')}</div>
             <div className="mt-1 text-lg font-bold font-mono tabular-nums text-stone-100">
-              {forecast.avgForecastVolPct.toFixed(1)}%
+              {forecast.forecastSeries.length > 0 ? `${forecast.avgForecastVolPct.toFixed(1)}%` : '—'}
             </div>
             <div className="text-[11px] font-mono text-stone-400">
-              {t('Quá khứ 24h:', 'Past 24h:')} {forecast.historicalAvgVolPct.toFixed(1)}%
+              {t('Quá khứ 24h:', 'Past 24h:')}{' '}
+              {forecast.historicalSeries.length > 0 ? `${forecast.historicalAvgVolPct.toFixed(1)}%` : '—'}
             </div>
           </div>
 
           <div className="rounded-lg border border-stone-800 bg-[#0A0908] p-3">
             <div className="text-stone-400">{t('Trạng thái Biến động', 'Volatility Regime')}</div>
-            <div className={`mt-1 text-base font-bold ${regimeColor}`}>
-              {td(forecast.regimeLabel)}
+            <div className={`mt-1 text-base font-bold ${forecast.historicalSeries.length > 0 ? regimeColor : 'text-stone-400'}`}>
+              {forecast.historicalSeries.length > 0 ? td(forecast.regimeLabel) : t('Chưa đủ dữ liệu', 'Insufficient Data')}
             </div>
             <div className="text-[11px] font-mono text-stone-400">
               {forecast.dataQuality.candlesUsed} {t('nến 1h', '1h bars')} · {forecast.dataQuality.source}
@@ -880,7 +882,14 @@ export const VolatilityForecastD3Chart: React.FC<VolatilityForecastD3ChartProps>
           </div>
         )}
 
-        {forecast && (
+        {forecast && (forecast.historicalSeries.length === 0 || forecast.forecastSeries.length === 0) ? (
+          <div
+            data-testid="d3-volatility-empty"
+            className="h-[240px] flex items-center justify-center text-xs text-stone-400 text-center px-4"
+          >
+            {td(forecast.aiRationaleVi)}
+          </div>
+        ) : forecast && (
           <>
             <svg
               ref={svgRef}

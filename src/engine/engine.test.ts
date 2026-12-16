@@ -151,6 +151,7 @@ import {
   computePearsonCorrelationFromCandles,
 } from './correlationMatrix';
 import {
+  buildFallbackOnChainSummary,
   buildOnChainFlowSummary,
   classifyOnChainFlowRegime,
   classifyWhaleTxPattern,
@@ -5870,6 +5871,131 @@ test('66. Vietnamese operational state resolver deterministically covers all 8 u
   assert.equal(resolveVietnameseOperationalState({ isStaleData: true }).labelVi, 'Dữ liệu đã cũ');
   assert.equal(resolveVietnameseOperationalState({ sseConnected: false, hasAnyTickerData: false }).labelVi, 'Đang kết nối');
   assert.equal(resolveVietnameseOperationalState({ sseConnected: true, hasAnyTickerData: true }).labelVi, 'Dữ liệu mới');
+});
+
+test('67. Anti-Synthetic Data Audit: missing feeds yield honest 0/null/unavailable states instead of fabricated numbers', () => {
+  // 1) Heatmap: missing upstream marketCapUsd stays 0 (no volume * 8 fabrication), yet layout remains finite
+  const rawNoCap: RawMarketCapCoin[] = [
+    {
+      id: 'btc',
+      symbol: 'BTC',
+      name: 'Bitcoin',
+      marketCapRank: 1,
+      marketCapUsd: 0,
+      price: 60000,
+      priceChange24hPct: 1.5,
+      volume24hUsd: 25_000_000_000,
+    },
+    {
+      id: 'eth',
+      symbol: 'ETH',
+      name: 'Ethereum',
+      marketCapRank: 2,
+      marketCapUsd: 0,
+      price: 3000,
+      priceChange24hPct: -0.5,
+      volume24hUsd: 12_000_000_000,
+    },
+  ];
+  const normalizedNoCap = normalizeTop50HeatmapCoins(rawNoCap, []);
+  assert.equal(normalizedNoCap.length, 2);
+  assert.equal(normalizedNoCap[0].marketCapUsd, 0);
+  assert.equal(normalizedNoCap[1].marketCapUsd, 0);
+  const mcapLayout = computeD3TreemapLayout(normalizedNoCap, 800, 400, 'marketCapUsd');
+  assert.equal(mcapLayout.length, 2);
+  assert.ok(mcapLayout.every((n) => n.width > 0 && n.height > 0));
+
+  // 2) Market Regime: omitted avgFundingRate must not fabricate 0.0100% / 8h
+  const candles = makeTrendingCandles(120, 60000, 120);
+  const tech = analyzeTechnicals(candles, '1h');
+  const quant = analyzeQuantMetrics(candles, '1h');
+  const regimeNoFunding = detectMarketRegime({
+    btcTech: tech,
+    btcQuant: quant,
+    global: {
+      totalMarketCapUsd: 2e12,
+      totalVolume24hUsd: 8e10,
+      btcDominance: 55,
+      ethDominance: 16,
+      total3MarketCapUsd: 6e11,
+      marketCapChange24hPct: 0.5,
+      fearGreedValue: null,
+      fearGreedLabel: 'Chưa có dữ liệu',
+      altcoinSeasonScore: null,
+      onChainConnected: false,
+      onChainNote: 'Disconnected',
+      dataQuality: {
+        source: 'Test',
+        fetchedAt: Date.now(),
+        latencyMs: 10,
+        freshnessSec: 1,
+        isStale: false,
+        hasMissingValues: true,
+        hasOutliers: false,
+        completenessPct: 50,
+        status: 'STALE',
+        warnings: [],
+      },
+    },
+    advancingPct: 52,
+  });
+  const fundingFactor = regimeNoFunding.factors.find((f) => f.name === 'Funding trung bình');
+  assert.equal(fundingFactor?.value, 'Chưa có dữ liệu');
+  assert.equal(fundingFactor?.status, 'TRUNG TÍNH');
+
+  // 3) Volatility Forecast: < 4 candles returns empty series & 0 vols (no fallbackVol = 42)
+  const emptyVol = buildQuantVolatilityForecast('BTCUSDT', candles.slice(0, 2), 'Binance');
+  assert.equal(emptyVol.historicalSeries.length, 0);
+  assert.equal(emptyVol.forecastSeries.length, 0);
+  assert.equal(emptyVol.currentVolPct, 0);
+  assert.equal(emptyVol.avgForecastVolPct, 0);
+  const safeMerged = mergeAiVolatilityAdjustments(emptyVol, {
+    hourlyForecastVolPct: Array.from({ length: 24 }, () => 50),
+  });
+  assert.equal(safeMerged.forecastSeries.length, 0);
+
+  // 4) On-Chain fallback: unavailable state reports dataAvailable=false and zero ratios (no 1.00x / 50%)
+  const fallbackOnChain = buildFallbackOnChainSummary(null, null);
+  assert.equal(fallbackOnChain.dataAvailable, false);
+  assert.equal(fallbackOnChain.exchangeFlowRatio, 0);
+  assert.equal(fallbackOnChain.outflowDemandPct, 0);
+  assert.equal(fallbackOnChain.inflowSupplyPct, 0);
+
+  // 5) Sentiment & Alpha Confluence: missing feeds report N/A without crashing or scoring fallback On-Chain as live
+  const sent = buildQuantMarketSentimentBaseline({
+    global: null,
+    btcTicker: {
+      symbol: 'BTCUSDT',
+      baseAsset: 'BTC',
+      quoteAsset: 'USDT',
+      exchange: 'Binance',
+      price: 60000,
+      priceChange24hPct: 1.2,
+      high24h: 61000,
+      low24h: 59000,
+      volume24hQuote: 1_000_000_000,
+      volume24hBase: 16666,
+    },
+    ethTicker: null,
+    advancingPct: 55,
+    scannerRows: [],
+    news: [],
+  });
+  assert.equal(sent.officialFearGreedValue, null);
+  assert.equal(sent.officialFearGreedLabel, 'Chưa có dữ liệu');
+  assert.ok(sent.pillars.find((p) => p.id === 'market_breadth')?.signalVi.includes('AltScore N/A'));
+  assert.ok(sent.pillars.find((p) => p.id === 'majors_momentum')?.signalVi.includes('RSI TB N/A'));
+  assert.ok(sent.pillars.find((p) => p.id === 'derivatives_crowding')?.signalVi.includes('FR N/A'));
+
+  const alpha = computeNexusAlphaCommand({
+    global: null,
+    regime: null,
+    dataQuality: null,
+    advancingPct: 55,
+    scannerRows: [],
+    onChain: fallbackOnChain,
+  });
+  assert.equal(alpha.pillars.find((p) => p.key === 'onchain')?.signalVi, 'Chưa kết nối On-chain');
 });
 
 

@@ -184,10 +184,10 @@ export function buildFallbackVolatilityFromScanner(
     const rangePct =
       t.price > 0 && t.high24h >= t.low24h
         ? Number((((t.high24h - t.low24h) / t.price) * 100).toFixed(2))
-        : Math.max(0.5, row.volatilityPct * 0.08);
+        : Number(Math.max(0, row.volatilityPct).toFixed(2));
     // Empirical 24h hourly-close std dev is roughly range24h / 3.464 blended with scanner vol
     const stdPct = Number(
-      Math.max(0.15, 0.7 * (rangePct / 3.464) + 0.3 * (row.volatilityPct / 38)).toFixed(2)
+      Math.max(0, 0.7 * (rangePct / 3.464) + 0.3 * (row.volatilityPct / 38)).toFixed(2)
     );
     const stdUsd = roundPriceAware((t.price * stdPct) / 100, t.price);
 
@@ -205,7 +205,7 @@ export function buildFallbackVolatilityFromScanner(
       volume24hQuote: t.volume24hQuote,
       zScoreFromMean: 0,
       regime: classifyVolatility24hRegime(stdPct),
-      candlesCount: 24,
+      candlesCount: 0,
     };
   });
 

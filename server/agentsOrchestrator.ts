@@ -517,7 +517,9 @@ function buildDeterministicAgentReports(params: {
       confidence: microstructure.available ? Math.min(88, Math.max(58, Math.round(microstructure.executionQualityScore * 0.88))) : 68,
       thesis: microstructure.available
         ? `Spread L2 ${microstructure.spreadBps} bps (${microstructure.executionQualityScore}/100 chất lượng thực thi). Trượt giá mô phỏng $100K: Mua ${microstructure.slippage100k.buySlippageBps} bps / Bán ${microstructure.slippage100k.sellSlippageBps} bps; $500K: Mua ${microstructure.slippage500k.buySlippageBps} bps.`
-        : `Spread hiện tại ${(ticker.spreadPct ?? 0.05).toFixed(3)}%. Khuyến nghị chia lệnh Limit trong Entry Zone để giảm trượt giá.`,
+        : typeof ticker.spreadPct === 'number' && Number.isFinite(ticker.spreadPct)
+        ? `Spread hiện tại ${ticker.spreadPct.toFixed(3)}%. Khuyến nghị chia lệnh Limit trong Entry Zone để giảm trượt giá.`
+        : 'Chưa có dữ liệu spread L1/L2 trực tiếp. Khuyến nghị chia lệnh Limit trong Entry Zone để giảm trượt giá.',
       evidence: [
         `ATR=${primaryTech.atr14.toPrecision(5)} phù hợp chia TP1/TP2/TP3 theo cấu trúc.`,
         ...(microstructure.available

@@ -1505,7 +1505,7 @@ export async function fetchGlobalOverview(): Promise<GlobalMarketOverview> {
         : 'Chưa kết nối API On-chain chuyên sâu — hệ thống không giả lập số liệu.';
 
       const altcoinSeasonScore =
-        btcDominance > 0 ? Math.max(0, Math.min(100, Math.round((65 - btcDominance) * 3.2))) : 50;
+        btcDominance > 0 ? Math.max(0, Math.min(100, Math.round((65 - btcDominance) * 3.2))) : null;
       const completeness =
         (totalMarketCapUsd > 0 ? 50 : 0) +
         (fearGreedValue !== null ? 30 : 0) +
@@ -1629,23 +1629,9 @@ export async function buildScannerAndOverview() {
     const btcTicker = tickers.find((t) => t.symbol === 'BTCUSDT') || tickers[0];
     const btcSplit = splitClosedAndLiveCandle(btcKlinesRes.candles, '1h');
     const btcAnalysisCandles = btcSplit.analysisCandles;
-    const btcTech =
-      btcAnalysisCandles.length >= 25
-        ? analyzeTechnicals(btcAnalysisCandles, '1h')
-        : analyzeTechnicals(
-            [
-              {
-                time: Date.now(),
-                open: btcTicker?.price || 0,
-                high: btcTicker?.price || 0,
-                low: btcTicker?.price || 0,
-                close: btcTicker?.price || 0,
-                volume: 0,
-              },
-            ],
-            '1h'
-          );
-    const btcQuant = analyzeQuantMetrics(btcAnalysisCandles, '1h', btcAnalysisCandles);
+    const hasBtcHistory = btcAnalysisCandles.length >= 25;
+    const btcTech = hasBtcHistory ? analyzeTechnicals(btcAnalysisCandles, '1h') : null;
+    const btcQuant = hasBtcHistory ? analyzeQuantMetrics(btcAnalysisCandles, '1h', btcAnalysisCandles) : null;
 
     const fundingValues = topTickers
       .map((t) => t.fundingRate)
@@ -1653,7 +1639,7 @@ export async function buildScannerAndOverview() {
     const avgFundingRate =
       fundingValues.length > 0
         ? fundingValues.reduce((a, b) => a + b, 0) / fundingValues.length
-        : 0.0001;
+        : null;
 
     const klineTop = topTickers.slice(0, 14);
     const klineResults = await Promise.allSettled(
@@ -1785,13 +1771,61 @@ export async function buildScannerAndOverview() {
     const advancing = activeBreadthList.filter((r) => r.ticker.priceChange24hPct > 0).length;
     const advancingPct = activeBreadthList.length > 0 ? (advancing / activeBreadthList.length) * 100 : 50;
 
-    const regime: MarketRegimeResult = detectMarketRegime({
-      btcTech,
-      btcQuant,
-      global,
-      avgFundingRate,
-      advancingPct,
-    });
+    const regime: MarketRegimeResult =
+      btcTech && btcQuant
+        ? detectMarketRegime({
+            btcTech,
+            btcQuant,
+            global,
+            avgFundingRate,
+            advancingPct,
+          })
+        : {
+            primaryRegime:
+              advancingPct >= 60
+                ? 'Xu hướng tăng (Bull)'
+                : advancingPct <= 35
+                ? 'Xu hướng giảm (Bear)'
+                : 'Đi ngang (Sideways)',
+            volatilityState: 'Biến động trung bình',
+            riskAppetite:
+              advancingPct >= 60 ? 'Risk-On' : advancingPct <= 35 ? 'Risk-Off' : 'Trung tính',
+            recommendedStrategy:
+              'Dữ liệu nến 1H BTC đang đồng bộ — tạm đánh giá theo độ rộng thị trường thực tế',
+            positionSizeMultiplier: 0.75,
+            summaryVi: `Độ rộng thị trường đạt ${advancingPct.toFixed(1)}% cặp tăng 24h (đang chờ đủ ≥25 nến 1H BTC để kích hoạt đầy đủ bộ định lượng).`,
+            factors: [
+              {
+                name: 'Độ rộng thị trường',
+                value: `${advancingPct.toFixed(1)}% cặp tăng 24h`,
+                status:
+                  advancingPct >= 55 ? 'TÍCH CỰC' : advancingPct <= 40 ? 'CẢNH BÁO' : 'TRUNG TÍNH',
+              },
+              {
+                name: 'Funding trung bình',
+                value:
+                  avgFundingRate !== null
+                    ? `${(avgFundingRate * 100).toFixed(4)}% / 8h`
+                    : 'Chưa có dữ liệu',
+                status:
+                  avgFundingRate !== null && Math.abs(avgFundingRate) > 0.0005
+                    ? 'CẢNH BÁO'
+                    : 'TRUNG TÍNH',
+              },
+              {
+                name: 'Fear & Greed',
+                value:
+                  global.fearGreedValue !== null
+                    ? `${global.fearGreedValue}/100 (${global.fearGreedLabel})`
+                    : 'Chưa có dữ liệu',
+                status:
+                  global.fearGreedValue !== null &&
+                  (global.fearGreedValue > 78 || global.fearGreedValue < 22)
+                    ? 'CẢNH BÁO'
+                    : 'TRUNG TÍNH',
+              },
+            ],
+          };
 
     // Attach latest source health telemetry to global dataQuality too
     const enrichedGlobal: GlobalMarketOverview = {
@@ -2355,7 +2389,7 @@ export async function fetchTop50HeatmapCoins(forceRefresh = false): Promise<Mark
         symbol: t.baseAsset.toUpperCase(),
         name: t.baseAsset.toUpperCase(),
         marketCapRank: idx + 1,
-        marketCapUsd: Math.max(t.volume24hQuote * 12, 1_000_000),
+        marketCapUsd: 0,
         price: t.price,
         priceChange24hPct: t.priceChange24hPct,
         volume24hUsd: t.volume24hQuote,
